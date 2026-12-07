@@ -1,0 +1,684 @@
+import { Head, Link, router, useForm } from '@inertiajs/react';
+import { type FormEvent, useMemo, useState } from 'react';
+import { StatCard } from '@/components/cards/stat-card';
+import { toast } from '@/components/feedback/toast';
+import { FormActions } from '@/components/forms/form-actions';
+import { SelectSearch, type SelectSearchOption } from '@/components/forms/select-search';
+import { TextField } from '@/components/forms/text-field';
+import { AppShell } from '@/components/layout/app-shell';
+import { PageHeader } from '@/components/layout/page-header';
+import { PermissionGate } from '@/components/shared/permission-gate';
+import { StatusBadge } from '@/components/shared/status-badge';
+import { type ColumnDef, DataTable } from '@/components/tables/data-table';
+import { Button } from '@/components/ui/button';
+import { Icon } from '@/components/ui/icon';
+import { Modal } from '@/components/ui/modal';
+import { formatDateId, formatNumber, formatRupiah } from '@/lib/formatters';
+
+interface PatientRow {
+    id: string;
+    patientCode: string;
+    name: string;
+    birthDate: string | null;
+    gender: string | null;
+    maritalStatus: string | null;
+    nik: string | null;
+    address: string | null;
+    guardianName: string | null;
+    phone: string | null;
+    email: string | null;
+    memberPosition: string;
+    referredByPatientId: string | null;
+    referrerName: string | null;
+    rewardBalance: number;
+    totalVisits: number;
+    lastVisitAt: string | null;
+}
+
+interface ConsultantOption {
+    id: string;
+    name: string;
+}
+
+interface PatientsPageProps {
+    patients: PatientRow[];
+    consultants?: ConsultantOption[];
+    summary: {
+        totalPatients: number;
+        memberCount: number;
+        totalRewardBalance: number;
+        totalVisits: number;
+    };
+    filters: { search: string | null; position: string | null };
+}
+
+const GENDER_OPTIONS: SelectSearchOption[] = [
+    { value: 'Perempuan', label: 'Perempuan' },
+    { value: 'Laki-laki', label: 'Laki-laki' },
+];
+
+const MARITAL_OPTIONS: SelectSearchOption[] = [
+    { value: 'Belum Menikah', label: 'Belum Menikah' },
+    { value: 'Menikah', label: 'Menikah' },
+    { value: 'Lainnya', label: 'Lainnya' },
+];
+
+const VISIT_PURPOSE_OPTIONS: SelectSearchOption[] = [
+    { value: '', label: 'Pilih (Opsional — Hanya Simpan Pasien)' },
+    { value: 'pharmacy', label: 'Apotek Cabang' },
+    { value: 'doctor', label: 'Dokter' },
+    { value: 'treatment', label: 'Perawatan' },
+];
+
+const MEMBER_POSITION_OPTIONS: SelectSearchOption[] = [
+    { value: 'umum', label: 'Umum', description: 'Pasien reguler tanpa diskon posisi anggota' },
+    { value: 'anggota', label: 'Anggota', description: 'Potongan Rp 5.000 per produk' },
+    { value: 'keluarga', label: 'Keluarga', description: 'Potongan Rp 15.000 per produk' },
+    { value: 'reseller', label: 'Reseller', description: 'Diskon berjenjang (tiering) per total order' },
+];
+
+const POSITION_FILTER_OPTIONS: SelectSearchOption[] = [
+    { value: 'all', label: 'Semua Posisi' },
+    { value: 'umum', label: 'Umum' },
+    { value: 'anggota', label: 'Anggota' },
+    { value: 'keluarga', label: 'Keluarga' },
+    { value: 'reseller', label: 'Reseller' },
+];
+
+function positionTone(pos: string): 'neutral' | 'info' | 'primary' | 'treatment' {
+    if (pos === 'reseller') return 'treatment';
+    if (pos === 'keluarga') return 'primary';
+    if (pos === 'anggota') return 'info';
+    return 'neutral';
+}
+
+function positionLabel(pos: string): string {
+    if (pos === 'reseller') return 'Reseller';
+    if (pos === 'keluarga') return 'Keluarga';
+    if (pos === 'anggota') return 'Anggota';
+    return 'Umum';
+}
+
+export default function PatientsIndex({ patients, consultants = [], summary, filters }: PatientsPageProps) {
+    const [showCreateModal, setShowCreateModal] = useState(false);
+    const [showReferrerPicker, setShowReferrerPicker] = useState(false);
+    const [referrerSearch, setReferrerSearch] = useState('');
+    const [editingMember, setEditingMember] = useState<PatientRow | null>(null);
+    const [search, setSearch] = useState(filters.search ?? '');
+    const [positionFilter, setPositionFilter] = useState(filters.position ?? 'all');
+    const [visitDateDisplay] = useState(() => new Date().toISOString().slice(0, 16).replace('T', ' '));
+    const [photoName, setPhotoName] = useState('');
+
+    const createForm = useForm({
+        name: '',
+        guardian_name: '',
+        birth_date: '',
+        gender: 'Perempuan',
+        marital_status: 'Belum Menikah',
+        nik: '',
+        phone: '',
+        email: '',
+        address: '',
+        member_position: 'umum',
+        referred_by_patient_id: '',
+        visit_purpose: '',
+        consultant_id: '',
+        visit_notes: '',
+    });
+
+    const membershipForm = useForm({
+        member_position: 'umum',
+        referred_by_patient_id: '',
+    });
+
+    const referrerOptions: SelectSearchOption[] = useMemo(
+        () =>
+            patients
+                .filter((p) => !editingMember || p.id !== editingMember.id)
+                .map((p) => ({
+                    value: p.id,
+                    label: `${p.patientCode} — ${p.name}`,
+                    description: positionLabel(p.memberPosition),
+                })),
+        [patients, editingMember],
+    );
+
+    const applyFilter = (nextSearch: string, nextPos: string) => {
+        router.get(
+            '/patients',
+            { search: nextSearch || undefined, position: nextPos === 'all' ? undefined : nextPos },
+            { preserveState: true },
+        );
+    };
+
+    const handleSearch = (e: FormEvent) => {
+        e.preventDefault();
+        applyFilter(search, positionFilter);
+    };
+
+    const handleCreate = (e: FormEvent) => {
+        e.preventDefault();
+        createForm.post('/patients', {
+            onSuccess: () => {
+                createForm.reset();
+                setShowCreateModal(false);
+                toast.success('Pasien tersimpan', 'Data pasien baru berhasil ditambahkan.');
+            },
+            onError: () => {
+                toast.error('Gagal menyimpan pasien', 'Periksa kembali input nama atau data pasien.');
+            },
+        });
+    };
+
+    const openEditMembership = (patient: PatientRow) => {
+        setEditingMember(patient);
+        membershipForm.setData({
+            member_position: patient.memberPosition || 'umum',
+            referred_by_patient_id: patient.referredByPatientId ?? '',
+        });
+    };
+
+    const handleMembershipSave = (e: FormEvent) => {
+        e.preventDefault();
+        if (!editingMember) return;
+        membershipForm.post(`/patients/${editingMember.id}/membership`, {
+            onSuccess: () => {
+                setEditingMember(null);
+                toast.success('Posisi anggota diperbarui', 'Status keanggotaan dan perekomendasi berhasil disimpan.');
+            },
+            onError: () => {
+                toast.error('Gagal memperbarui posisi anggota');
+            },
+        });
+    };
+
+    const columns: ColumnDef<PatientRow>[] = [
+        { key: 'name', header: 'Nama Pasien', render: (row) => <span className="font-medium">{row.name}</span> },
+        {
+            key: 'patientCode',
+            header: 'ID Pasien',
+            render: (row) => (
+                <span className="font-mono text-xs font-semibold text-[var(--color-primary)]">{row.patientCode}</span>
+            ),
+        },
+        {
+            key: 'phone',
+            header: 'Telepon HP',
+            render: (row) => <span className="tabular-nums">{row.phone ?? '—'}</span>,
+        },
+        {
+            key: 'birthDate',
+            header: 'Tgl Lahir',
+            render: (row) => (
+                <span className="text-xs tabular-nums">{row.birthDate ? formatDateId(row.birthDate) : '—'}</span>
+            ),
+        },
+        { key: 'gender', header: 'Jenis Kelamin', render: (row) => row.gender ?? '—' },
+        {
+            key: 'memberPosition',
+            header: 'Keanggotaan',
+            render: (row) => (
+                <StatusBadge label={positionLabel(row.memberPosition)} tone={positionTone(row.memberPosition)} />
+            ),
+        },
+        { key: 'guardianName', header: 'Nama Penjamin', render: (row) => row.guardianName ?? '—' },
+        {
+            key: 'address',
+            header: 'Alamat',
+            render: (row) => (
+                <span className="line-clamp-1 max-w-[180px] text-xs text-slate-600">{row.address ?? '—'}</span>
+            ),
+        },
+        { key: 'lastVisitAt', header: 'Terakhir Kunjungan', render: (row) => formatDateId(row.lastVisitAt) },
+        {
+            key: 'totalVisits',
+            header: 'Total Kunjungan',
+            align: 'right',
+            render: (row) => formatNumber(row.totalVisits),
+        },
+        {
+            key: 'actions',
+            header: 'Aksi',
+            render: (row) => (
+                <div className="flex items-center gap-1.5">
+                    <Link
+                        href={`/clinical/history?patient=${encodeURIComponent(row.patientCode)}`}
+                        className="inline-flex min-h-8 items-center rounded-[var(--radius-control)] border border-slate-200 bg-white px-2.5 text-xs font-medium text-teal-700 hover:bg-teal-50"
+                    >
+                        History Pasien
+                    </Link>
+                    <PermissionGate permission="patients.create">
+                        <Button type="button" size="sm" variant="outline" onClick={() => openEditMembership(row)}>
+                            Atur Anggota
+                        </Button>
+                    </PermissionGate>
+                </div>
+            ),
+        },
+    ];
+
+    return (
+        <AppShell>
+            <Head title="Master Data Pasien — Rahmie Clinic" />
+
+            <PageHeader
+                title="Master Data Pasien"
+                description="Database identitas pasien terintegrasi lintas cabang Rahmie Clinic."
+                actions={
+                    <PermissionGate permission="patients.create">
+                        <Button className="whitespace-nowrap" onClick={() => setShowCreateModal(true)}>
+                            <Icon name="plus" size={18} />
+                            <span>Pasien Baru</span>
+                        </Button>
+                    </PermissionGate>
+                }
+            />
+
+            <section className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <StatCard
+                    label="Total Pasien"
+                    value={formatNumber(summary.totalPatients)}
+                    periodLabel="Terdaftar lintas cabang"
+                    icon="users"
+                    tone="info"
+                />
+                <StatCard
+                    label="Anggota & Reseller"
+                    value={formatNumber(summary.memberCount)}
+                    periodLabel="Anggota, Keluarga, Reseller"
+                    icon="tag"
+                    tone="treatment"
+                />
+                <StatCard
+                    label="Total Saldo Reward"
+                    value={formatRupiah(summary.totalRewardBalance)}
+                    periodLabel="Saldo anggota aktif"
+                    icon="wallet"
+                    tone="primary"
+                />
+                <StatCard
+                    label="Total Kunjungan"
+                    value={formatNumber(summary.totalVisits)}
+                    periodLabel="Akumulasi histori"
+                    icon="calendar"
+                    tone="warning"
+                />
+            </section>
+
+            {/* Filter Bar Khusus Master Pasien */}
+            <form
+                onSubmit={handleSearch}
+                className="mb-4 grid grid-cols-1 gap-3 rounded-[var(--radius-card)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:grid-cols-[1fr_220px_auto] sm:items-end"
+            >
+                <TextField
+                    name="search"
+                    label="Cari Pasien"
+                    value={search}
+                    onChange={setSearch}
+                    placeholder="Ketik ID Pasien (PL-...), nama, atau No. HP..."
+                    leftIcon="search"
+                />
+                <SelectSearch
+                    id="filter_position"
+                    label="Filter Posisi Anggota"
+                    value={positionFilter}
+                    onChange={(v) => {
+                        setPositionFilter(v);
+                        applyFilter(search, v);
+                    }}
+                    options={POSITION_FILTER_OPTIONS}
+                />
+                <Button type="submit" variant="secondary" className="min-h-11 md:min-h-10">
+                    <Icon name="search" size={16} />
+                    <span>Terapkan</span>
+                </Button>
+            </form>
+
+            <DataTable<PatientRow>
+                caption="Master data pasien Rahmie Clinic"
+                columns={columns}
+                rows={patients}
+                getRowId={(r) => r.id}
+                emptyTitle="Belum ada data pasien"
+                emptyDescription="Tambahkan pasien baru atau ubah filter pencarian."
+            />
+
+            {/* Modal: Pasien Baru (xl) */}
+            <Modal
+                open={showCreateModal}
+                onClose={() => setShowCreateModal(false)}
+                title="Pasien Baru"
+                description="ID Pasien (PL-xxxxxx) diterbitkan otomatis. Isi panel kanan jika pasien langsung mendaftar kunjungan hari ini."
+                size="xl"
+            >
+                <form onSubmit={handleCreate} className="space-y-4">
+                    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                        {/* Kiri: Data Identitas Pasien */}
+                        <div className="space-y-3 lg:col-span-8">
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <TextField
+                                    name="name"
+                                    label="Nama Sesuai KTP *"
+                                    value={createForm.data.name}
+                                    onChange={(v) => createForm.setData('name', v)}
+                                    placeholder="Nama lengkap sesuai KTP"
+                                    required
+                                    error={createForm.errors.name}
+                                />
+                                <TextField
+                                    name="guardian_name"
+                                    label="Nama Penjamin"
+                                    value={createForm.data.guardian_name}
+                                    onChange={(v) => createForm.setData('guardian_name', v)}
+                                    placeholder="Nama penjamin / keluarga"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                <div>
+                                    <label className="mb-1 block text-xs font-medium text-slate-700">
+                                        Tanggal Lahir
+                                    </label>
+                                    <input
+                                        type="date"
+                                        value={createForm.data.birth_date}
+                                        onChange={(e) => createForm.setData('birth_date', e.target.value)}
+                                        className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-teal-600 focus:outline-none"
+                                    />
+                                </div>
+                                <SelectSearch
+                                    id="create_gender"
+                                    label="Jenis Kelamin *"
+                                    value={createForm.data.gender}
+                                    onChange={(v) => createForm.setData('gender', v)}
+                                    options={GENDER_OPTIONS}
+                                    error={createForm.errors.gender}
+                                />
+                                <SelectSearch
+                                    id="create_marital_status"
+                                    label="Status"
+                                    value={createForm.data.marital_status}
+                                    onChange={(v) => createForm.setData('marital_status', v)}
+                                    options={MARITAL_OPTIONS}
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div>
+                                    <div className="mb-1 flex items-center justify-between">
+                                        <label className="text-xs font-medium text-slate-700">Referensi Dari</label>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setReferrerSearch('');
+                                                setShowReferrerPicker(true);
+                                            }}
+                                            className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline"
+                                        >
+                                            <Icon name="search" size={12} />
+                                            Cari
+                                        </button>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setReferrerSearch('');
+                                                setShowReferrerPicker(true);
+                                            }}
+                                            className="flex h-10 flex-1 items-center justify-between rounded-lg border border-slate-300 bg-slate-50 px-3 text-left text-xs text-slate-700 hover:border-teal-500"
+                                        >
+                                            <span className="truncate">
+                                                {(() => {
+                                                    const ref = patients.find(
+                                                        (p) => p.id === createForm.data.referred_by_patient_id,
+                                                    );
+                                                    if (!ref) return 'Klik untuk pilih dari tabel pasien...';
+                                                    return `${ref.name} : ${ref.patientCode} : ${ref.birthDate ?? '-'} : ${positionLabel(ref.memberPosition)}`;
+                                                })()}
+                                            </span>
+                                        </button>
+                                        {createForm.data.referred_by_patient_id && (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="secondary"
+                                                onClick={() => createForm.setData('referred_by_patient_id', '')}
+                                            >
+                                                ×
+                                            </Button>
+                                        )}
+                                    </div>
+                                </div>
+                                <TextField
+                                    name="nik"
+                                    label="No. KTP"
+                                    value={createForm.data.nik}
+                                    onChange={(v) => createForm.setData('nik', v)}
+                                    placeholder="16 digit NIK"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <TextField
+                                    name="phone"
+                                    label="Telepon HP *"
+                                    type="tel"
+                                    value={createForm.data.phone}
+                                    onChange={(v) => createForm.setData('phone', v)}
+                                    placeholder="0812..."
+                                    error={createForm.errors.phone}
+                                />
+                                <TextField
+                                    name="email"
+                                    label="Email"
+                                    type="email"
+                                    value={createForm.data.email}
+                                    onChange={(v) => createForm.setData('email', v)}
+                                    placeholder="email@contoh.com"
+                                    error={createForm.errors.email}
+                                />
+                            </div>
+
+                            <div>
+                                <label className="mb-1 block text-xs font-medium text-slate-700">Alamat</label>
+                                <textarea
+                                    rows={2}
+                                    value={createForm.data.address}
+                                    onChange={(e) => createForm.setData('address', e.target.value)}
+                                    placeholder="Alamat lengkap pasien..."
+                                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div>
+                                    <label className="mb-1 block text-xs font-medium text-slate-700">Pasien Foto</label>
+                                    <label className="flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 text-xs text-slate-500 hover:border-teal-500">
+                                        <Icon name="file-text" size={14} />
+                                        <span className="truncate">{photoName || 'Pilih foto pasien (opsional)'}</span>
+                                        <input
+                                            type="file"
+                                            accept="image/*"
+                                            className="hidden"
+                                            onChange={(e) => setPhotoName(e.target.files?.[0]?.name ?? '')}
+                                        />
+                                    </label>
+                                </div>
+                                <SelectSearch
+                                    id="create_member_position"
+                                    label="Status Keanggotaan *"
+                                    value={createForm.data.member_position}
+                                    onChange={(v) => createForm.setData('member_position', v)}
+                                    options={MEMBER_POSITION_OPTIONS}
+                                    required
+                                    error={createForm.errors.member_position}
+                                />
+                            </div>
+                        </div>
+
+                        {/* Kanan: Langsung Kunjungan Pertama */}
+                        <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 lg:col-span-4">
+                            <div>
+                                <label className="mb-1 block text-xs font-medium text-slate-700">
+                                    Tanggal Kunjungan *
+                                </label>
+                                <input
+                                    readOnly
+                                    value={visitDateDisplay}
+                                    className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm tabular-nums text-slate-700"
+                                />
+                            </div>
+
+                            <SelectSearch
+                                id="create_visit_purpose"
+                                label="Tujuan Pasien"
+                                value={createForm.data.visit_purpose}
+                                onChange={(v) => createForm.setData('visit_purpose', v)}
+                                options={VISIT_PURPOSE_OPTIONS}
+                            />
+
+                            <SelectSearch
+                                id="create_consultant"
+                                label="Konsultan"
+                                value={createForm.data.consultant_id}
+                                onChange={(v) => createForm.setData('consultant_id', v)}
+                                options={[
+                                    { value: '', label: 'Pilih' },
+                                    ...consultants.map((c) => ({ value: c.id, label: c.name })),
+                                ]}
+                            />
+
+                            <div>
+                                <label className="mb-1 block text-xs font-medium text-slate-700">Catatan Pesan</label>
+                                <textarea
+                                    rows={4}
+                                    value={createForm.data.visit_notes}
+                                    onChange={(e) => createForm.setData('visit_notes', e.target.value)}
+                                    placeholder="Catatan kunjungan awal..."
+                                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+                                />
+                            </div>
+                        </div>
+                    </div>
+
+                    <FormActions
+                        submitLabel="Simpan"
+                        submitting={createForm.processing}
+                        onCancel={() => setShowCreateModal(false)}
+                    />
+                </form>
+            </Modal>
+
+            {/* Modal: Atur Posisi Anggota & Perekomendasi */}
+            <Modal
+                open={Boolean(editingMember)}
+                onClose={() => setEditingMember(null)}
+                title={`Atur Keanggotaan — ${editingMember?.name ?? ''}`}
+                description="Tetapkan Posisi Anggota (Umum, Anggota, Keluarga, Reseller) dan pasien perekomendasi."
+                size="md"
+            >
+                {editingMember && (
+                    <form onSubmit={handleMembershipSave} className="grid grid-cols-1 gap-4">
+                        <SelectSearch
+                            id="edit_member_position"
+                            label="Posisi Anggota"
+                            value={membershipForm.data.member_position}
+                            onChange={(v) => membershipForm.setData('member_position', v)}
+                            options={MEMBER_POSITION_OPTIONS}
+                            required
+                            error={membershipForm.errors.member_position}
+                        />
+                        <SelectSearch
+                            id="edit_referrer"
+                            label="Direkomendasikan Oleh"
+                            value={membershipForm.data.referred_by_patient_id}
+                            onChange={(v) => membershipForm.setData('referred_by_patient_id', v)}
+                            options={referrerOptions}
+                            emptyOptionLabel="— Tidak Ada Perekomendasi —"
+                            error={membershipForm.errors.referred_by_patient_id}
+                            searchPlaceholder="Cari nama atau kode PL..."
+                        />
+                        <FormActions
+                            submitLabel="Simpan Keanggotaan"
+                            submitting={membershipForm.processing}
+                            onCancel={() => setEditingMember(null)}
+                        />
+                    </form>
+                )}
+            </Modal>
+
+            {/* Modal: Pilih Referensi Pasien dari Tabel */}
+            <Modal
+                open={showReferrerPicker}
+                onClose={() => setShowReferrerPicker(false)}
+                title="Data Pasien Rahmie Clinic"
+                description="Klik salah satu baris pasien untuk dipilih sebagai Referensi Dari."
+                size="2xl"
+            >
+                <div className="space-y-3">
+                    <TextField
+                        name="referrer_search"
+                        label="Cari Pasien"
+                        value={referrerSearch}
+                        onChange={setReferrerSearch}
+                        placeholder="Search... (nama, ID pasien, telepon, alamat)"
+                        leftIcon="search"
+                    />
+                    <div className="max-h-[55vh] overflow-auto rounded-lg border border-slate-200">
+                        <table className="w-full border-collapse text-left text-xs">
+                            <thead className="sticky top-0 bg-slate-800 text-white">
+                                <tr>
+                                    <th className="px-3 py-2 font-semibold">Nama Pasien</th>
+                                    <th className="px-3 py-2 font-semibold">ID Pasien</th>
+                                    <th className="px-3 py-2 font-semibold">Telepon HP</th>
+                                    <th className="px-3 py-2 font-semibold">Tgl Lahir</th>
+                                    <th className="px-3 py-2 font-semibold">Jenis Kelamin</th>
+                                    <th className="px-3 py-2 font-semibold">Keanggotaan</th>
+                                    <th className="px-3 py-2 font-semibold">Nama Penjamin</th>
+                                    <th className="px-3 py-2 font-semibold">Alamat</th>
+                                    <th className="px-3 py-2 font-semibold">Email</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 bg-white">
+                                {patients
+                                    .filter((p) => {
+                                        const q = referrerSearch.trim().toLowerCase();
+                                        if (!q) return true;
+                                        return (
+                                            p.name.toLowerCase().includes(q) ||
+                                            p.patientCode.toLowerCase().includes(q) ||
+                                            (p.phone ?? '').toLowerCase().includes(q) ||
+                                            (p.address ?? '').toLowerCase().includes(q)
+                                        );
+                                    })
+                                    .map((p) => (
+                                        <tr
+                                            key={p.id}
+                                            onClick={() => {
+                                                createForm.setData('referred_by_patient_id', p.id);
+                                                setShowReferrerPicker(false);
+                                            }}
+                                            className="cursor-pointer hover:bg-teal-50"
+                                        >
+                                            <td className="px-3 py-2 font-semibold text-teal-700">{p.name}</td>
+                                            <td className="px-3 py-2 font-mono">{p.patientCode}</td>
+                                            <td className="px-3 py-2 tabular-nums">{p.phone ?? '—'}</td>
+                                            <td className="px-3 py-2 tabular-nums">
+                                                {p.birthDate ? formatDateId(p.birthDate) : '—'}
+                                            </td>
+                                            <td className="px-3 py-2">{p.gender ?? '—'}</td>
+                                            <td className="px-3 py-2">{positionLabel(p.memberPosition)}</td>
+                                            <td className="px-3 py-2">{p.guardianName ?? '—'}</td>
+                                            <td className="px-3 py-2">{p.address ?? '—'}</td>
+                                            <td className="px-3 py-2">{p.email ?? '—'}</td>
+                                        </tr>
+                                    ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </Modal>
+        </AppShell>
+    );
+}

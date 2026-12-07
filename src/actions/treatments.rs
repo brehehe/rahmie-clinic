@@ -1,0 +1,619 @@
+use std::collections::HashMap;
+
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::numeric::Decimal;
+use laravel::str::Uuid;
+use serde::Serialize;
+use serde_json::json;
+
+use crate::actions::audit_logs::{AuditEntry, record_audit_log};
+use crate::models::{
+    Branch, Commission, Treatment, TreatmentCategory, TreatmentOrder, TreatmentOrderItem,
+};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreatmentOrderRow {
+    pub id: String,
+    pub order_number: String,
+    pub status: String,
+    pub patient_name: String,
+    pub patient_code: String,
+    pub doctor_name: String,
+    pub items_summary: String,
+    pub total_amount: f64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutorOption {
+    pub id: String,
+    pub name: String,
+    pub role_label: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreatmentsSummary {
+    pub pending: i64,
+    pub in_progress: i64,
+    pub completed: i64,
+    pub total: i64,
+}
+
+pub struct TreatmentOrdersPageData {
+    pub orders: Vec<TreatmentOrderRow>,
+    pub executors: Vec<ExecutorOption>,
+    pub summary: TreatmentsSummary,
+    pub branch_name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MasterTreatmentRow {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub category_name: String,
+    pub service_type: String,
+    pub base_price: f64,
+    pub duration_minutes: i32,
+    pub requires_doctor: bool,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreatmentCategoryOption {
+    pub id: String,
+    pub name: String,
+}
+
+pub struct MasterTreatmentsPageData {
+    pub treatments: Vec<MasterTreatmentRow>,
+    pub categories: Vec<TreatmentCategoryOption>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommissionRow {
+    pub id: String,
+    pub employee_name: String,
+    pub source_type: String,
+    pub reference_number: String,
+    pub base_amount: f64,
+    pub commission_rate: f64,
+    pub commission_amount: f64,
+    pub status: String,
+    pub notes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommissionSummary {
+    pub total_earned: f64,
+    pub total_reversed: f64,
+    pub total_records: i64,
+}
+
+pub struct CommissionsPageData {
+    pub commissions: Vec<CommissionRow>,
+    pub summary: CommissionSummary,
+}
+
+fn decimal_to_f64(val: impl std::fmt::Display) -> f64 {
+    val.to_string().parse::<f64>().unwrap_or(0.0)
+}
+
+pub async fn list_treatment_orders_data(
+    branch_id: Option<Uuid>,
+    search: Option<&str>,
+    status_filter: Option<&str>,
+) -> laravel::Result<TreatmentOrdersPageData> {
+    let search_pattern = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let st_filter = status_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .map(|s| s.to_lowercase());
+
+    let (branch_name_res, order_rows, summary_row, executors) = tokio::join!(
+        async {
+            if let Some(bid) = branch_id {
+                Ok(Branch::query()
+                    .filter(Branch::id.eq(bid) & Branch::deleted_at.is_null())
+                    .first()
+                    .await?
+                    .map(|b| format!("{} — {}", b.code, b.name))
+                    .unwrap_or_else(|| "Cabang Aktif".to_string()))
+            } else {
+                Ok::<_, laravel::Error>("Semua Cabang".to_string())
+            }
+        },
+        async {
+            db::query!(
+                "SELECT o.id, o.id::text AS id_str, o.order_number, o.status, o.created_at::text AS created_at,
+                        COALESCE(p.name, 'Pasien') AS patient_name,
+                        COALESCE(p.patient_code, '—') AS patient_code,
+                        COALESCE(doc.name, 'Dokter') AS doctor_name
+                 FROM treatment_orders o
+                 LEFT JOIN patients p ON p.id = o.patient_id
+                 LEFT JOIN users doc ON doc.id = o.doctor_id
+                 WHERE ({branch_id}::uuid IS NULL OR o.branch_id = {branch_id})
+                   AND ({st_filter}::text IS NULL OR LOWER(o.status) = {st_filter})
+                   AND (
+                     {search_pattern}::text IS NULL
+                     OR o.order_number ILIKE {search_pattern}
+                     OR p.name ILIKE {search_pattern}
+                     OR p.patient_code ILIKE {search_pattern}
+                   )
+                 ORDER BY o.created_at DESC
+                 LIMIT 60"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
+        },
+        async {
+            db::query!(
+                "SELECT
+                    COUNT(*) FILTER (WHERE status IN ('pending', 'ordered'))::bigint AS pending,
+                    COUNT(*) FILTER (WHERE status = 'in_progress')::bigint AS in_progress,
+                    COUNT(*) FILTER (WHERE status = 'completed')::bigint AS completed,
+                    COUNT(*)::bigint AS total
+                 FROM treatment_orders
+                 WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})"
+            )
+            .select()
+            .await
+            .ok()
+            .and_then(|rows| rows.into_iter().next())
+        },
+        fetch_clinical_executors(),
+    );
+
+    let branch_name = branch_name_res?;
+
+    let order_ids: Vec<Uuid> = order_rows
+        .iter()
+        .filter_map(|r| r.try_get::<Uuid>("id").ok())
+        .collect();
+
+    let mut items_by_order: HashMap<Uuid, (f64, Vec<String>)> = HashMap::new();
+    if !order_ids.is_empty() {
+        let item_rows = db::query!(
+            "SELECT toi.treatment_order_id, toi.qty,
+                    COALESCE(toi.subtotal, 0)::float8 AS subtotal,
+                    COALESCE(t.name, 'Tindakan') AS treatment_name
+             FROM treatment_order_items toi
+             LEFT JOIN treatments t ON t.id = toi.treatment_id
+             WHERE toi.treatment_order_id IN ({...order_ids})"
+        )
+        .select()
+        .await
+        .unwrap_or_default();
+
+        for item in item_rows {
+            if let Ok(oid) = item.try_get::<Uuid>("treatment_order_id") {
+                let subtotal: f64 = item.try_get("subtotal").unwrap_or(0.0);
+                let qty: i32 = item.try_get("qty").unwrap_or(1);
+                let name: String = item.try_get("treatment_name").unwrap_or_else(|_| "Tindakan".to_string());
+                let entry = items_by_order.entry(oid).or_insert_with(|| (0.0, Vec::new()));
+                entry.0 += subtotal;
+                entry.1.push(format!("{name} x{qty}"));
+            }
+        }
+    }
+
+    let orders: Vec<TreatmentOrderRow> = order_rows
+        .into_iter()
+        .map(|row| {
+            let oid = row.try_get::<Uuid>("id").unwrap_or_else(|_| Uuid::nil());
+            let (total_amount, names) = items_by_order.remove(&oid).unwrap_or((0.0, Vec::new()));
+            TreatmentOrderRow {
+                id: row.try_get("id_str").unwrap_or_default(),
+                order_number: row.try_get("order_number").unwrap_or_default(),
+                status: row.try_get("status").unwrap_or_default(),
+                patient_name: row.try_get("patient_name").unwrap_or_else(|_| "Pasien".to_string()),
+                patient_code: row.try_get("patient_code").unwrap_or_else(|_| "—".to_string()),
+                doctor_name: row.try_get("doctor_name").unwrap_or_else(|_| "Dokter".to_string()),
+                items_summary: if names.is_empty() {
+                    "Paket / Tindakan".to_string()
+                } else {
+                    names.join(", ")
+                },
+                total_amount,
+                created_at: row.try_get("created_at").unwrap_or_default(),
+            }
+        })
+        .collect();
+
+    let (pending, in_progress, completed, total) = match summary_row {
+        Some(r) => (
+            r.try_get("pending").unwrap_or(0),
+            r.try_get("in_progress").unwrap_or(0),
+            r.try_get("completed").unwrap_or(0),
+            r.try_get("total").unwrap_or(0),
+        ),
+        None => (0, 0, 0, 0),
+    };
+
+    Ok(TreatmentOrdersPageData {
+        orders,
+        executors,
+        summary: TreatmentsSummary {
+            pending,
+            in_progress,
+            completed,
+            total,
+        },
+        branch_name,
+    })
+}
+
+pub async fn start_treatment_order(
+    mut order: TreatmentOrder,
+    executor_id: Uuid,
+    actor_id: Uuid,
+) -> laravel::Result<TreatmentOrder> {
+    if order.status != "pending" && order.status != "ordered" {
+        return Err(laravel::abort(422));
+    }
+
+    let now = laravel::now();
+    let order_id = order.id;
+    db::query!(
+        "UPDATE treatment_order_items
+         SET assigned_executor_id = {executor_id},
+             status = 'in_progress',
+             started_at = {now}
+         WHERE treatment_order_id = {order_id}"
+    )
+    .update()
+    .await?;
+
+    update!(order {
+        status: "in_progress",
+    })
+    .await?;
+
+    let _ = record_audit_log(AuditEntry {
+        company_id: None,
+        branch_id: Some(order.branch_id),
+        actor_id: Some(actor_id),
+        action: "treatment_order.started".to_string(),
+        resource_type: "treatment_order".to_string(),
+        resource_id: Some(order.id),
+        request_id: None,
+        before_data: Some(json!({ "status": "pending" })),
+        after_data: Some(json!({ "status": "in_progress", "executor_id": executor_id })),
+        ip_address: None,
+        user_agent: None,
+        reason: None,
+    })
+    .await;
+
+    Ok(order)
+}
+
+pub async fn complete_treatment_order(
+    mut order: TreatmentOrder,
+    actor_id: Uuid,
+    recommended_by_employee_id: Option<Uuid>,
+    notes: Option<String>,
+) -> laravel::Result<TreatmentOrder> {
+    if order.status != "in_progress" && order.status != "pending" && order.status != "ordered" {
+        return Err(laravel::abort(422));
+    }
+
+    let now = laravel::now();
+    let order_id = order.id;
+    let items = TreatmentOrderItem::query()
+        .filter(TreatmentOrderItem::treatment_order_id.eq(order_id))
+        .get()
+        .await?;
+
+    let mut total_base = 0.0_f64;
+    let mut primary_executor = order.doctor_id;
+
+    for item in items {
+        total_base += decimal_to_f64(&item.subtotal);
+        if let Some(ex_id) = item.assigned_executor_id {
+            primary_executor = ex_id;
+        }
+    }
+
+    db::query!(
+        "UPDATE treatment_order_items
+         SET status = 'completed',
+             completed_at = {now}
+         WHERE treatment_order_id = {order_id}"
+    )
+    .update()
+    .await?;
+
+    update!(order {
+        status: "completed",
+    })
+    .await?;
+
+    // Record service commission (5% default on treatment execution) if base > 0
+    if total_base > 0.0 {
+        let rate = 5.0_f64;
+        let comm_amt = ((total_base * rate / 100.0) * 100.0).round() / 100.0;
+        let base_dec = format!("{total_base:.2}").parse::<Decimal>().unwrap_or_default();
+        let rate_dec = format!("{rate:.2}").parse::<Decimal>().unwrap_or_default();
+        let comm_dec = format!("{comm_amt:.2}").parse::<Decimal>().unwrap_or_default();
+
+        create!(Commission {
+            branch_id: order.branch_id,
+            employee_user_id: primary_executor,
+            source_type: "treatment_order",
+            source_id: order.id,
+            reference_number: order.order_number.clone(),
+            base_amount: base_dec,
+            commission_rate: rate_dec,
+            commission_amount: comm_dec,
+            status: "earned",
+            notes: notes.clone(),
+        })
+        .await?;
+    }
+
+    // Optional nurse/therapist product recommendation marker
+    if let Some(rec_emp_id) = recommended_by_employee_id {
+        create!(Commission {
+            branch_id: order.branch_id,
+            employee_user_id: rec_emp_id,
+            source_type: "product_recommendation",
+            source_id: order.id,
+            reference_number: order.order_number.clone(),
+            base_amount: Decimal::default(),
+            commission_rate: Decimal::default(),
+            commission_amount: Decimal::default(),
+            status: "earned",
+            notes: Some(notes.unwrap_or_else(|| "Rekomendasi produk ruang tindakan".to_string())),
+        })
+        .await?;
+    }
+
+    crate::actions::pharmacy_pos::bill_completed_treatment_order(order.id, actor_id).await?;
+
+    let _ = record_audit_log(AuditEntry {
+        company_id: None,
+        branch_id: Some(order.branch_id),
+        actor_id: Some(actor_id),
+        action: "treatment_order.completed".to_string(),
+        resource_type: "treatment_order".to_string(),
+        resource_id: Some(order.id),
+        request_id: None,
+        before_data: None,
+        after_data: Some(json!({ "status": "completed", "recommended_by": recommended_by_employee_id })),
+        ip_address: None,
+        user_agent: None,
+        reason: None,
+    })
+    .await;
+
+    Ok(order)
+}
+
+pub async fn list_master_treatments(
+    search: Option<&str>,
+    category_id: Option<&str>,
+) -> laravel::Result<MasterTreatmentsPageData> {
+    let search_pattern = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let cat_uuid = category_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .and_then(|s| s.parse::<Uuid>().ok());
+
+    let (categories, treatment_rows) = tokio::join!(
+        async {
+            TreatmentCategory::query()
+                .filter(TreatmentCategory::deleted_at.is_null())
+                .order_by(TreatmentCategory::name.asc())
+                .get()
+                .await
+                .unwrap_or_default()
+        },
+        async {
+            db::query!(
+                "SELECT t.id::text AS id, t.code, t.name,
+                        COALESCE(tc.name, 'Umum') AS category_name,
+                        t.service_type,
+                        COALESCE(t.base_price, 0)::float8 AS base_price,
+                        t.duration_minutes, t.requires_doctor, t.is_active
+                 FROM treatments t
+                 LEFT JOIN treatment_categories tc ON tc.id = t.category_id
+                 WHERE t.deleted_at IS NULL
+                   AND ({cat_uuid}::uuid IS NULL OR t.category_id = {cat_uuid})
+                   AND (
+                     {search_pattern}::text IS NULL
+                     OR t.name ILIKE {search_pattern}
+                     OR t.code ILIKE {search_pattern}
+                   )
+                 ORDER BY t.name ASC"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
+        },
+    );
+
+    let treatments: Vec<MasterTreatmentRow> = treatment_rows
+        .into_iter()
+        .map(|row| MasterTreatmentRow {
+            id: row.try_get("id").unwrap_or_default(),
+            code: row.try_get("code").unwrap_or_default(),
+            name: row.try_get("name").unwrap_or_default(),
+            category_name: row.try_get("category_name").unwrap_or_else(|_| "Umum".to_string()),
+            service_type: row.try_get("service_type").unwrap_or_default(),
+            base_price: row.try_get("base_price").unwrap_or(0.0),
+            duration_minutes: row.try_get("duration_minutes").unwrap_or(0),
+            requires_doctor: row.try_get("requires_doctor").unwrap_or(false),
+            is_active: row.try_get("is_active").unwrap_or(true),
+        })
+        .collect();
+
+    let category_options = categories
+        .into_iter()
+        .map(|c| TreatmentCategoryOption {
+            id: c.id.to_string(),
+            name: c.name,
+        })
+        .collect();
+
+    Ok(MasterTreatmentsPageData {
+        treatments,
+        categories: category_options,
+    })
+}
+
+pub async fn create_master_treatment(
+    company_id: Uuid,
+    code: String,
+    name: String,
+    category_id: Option<Uuid>,
+    service_type: String,
+    base_price: f64,
+    duration_minutes: i32,
+    requires_doctor: bool,
+) -> laravel::Result<Treatment> {
+    let price_dec = format!("{base_price:.2}").parse::<Decimal>().unwrap_or_default();
+    create!(Treatment {
+        company_id,
+        category_id,
+        code: code.trim().to_uppercase(),
+        name: name.trim().to_string(),
+        service_type,
+        base_price: price_dec,
+        duration_minutes: duration_minutes.max(5),
+        requires_doctor,
+        is_active: true,
+    })
+    .await
+}
+
+pub async fn list_commissions_data(
+    branch_id: Option<Uuid>,
+    search: Option<&str>,
+    status_filter: Option<&str>,
+) -> laravel::Result<CommissionsPageData> {
+    let search_pattern = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let st_filter = status_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .map(|s| s.to_lowercase());
+
+    let (commission_rows, summary_row) = tokio::join!(
+        async {
+            db::query!(
+                "SELECT c.id::text AS id,
+                        COALESCE(u.name, 'Karyawan') AS employee_name,
+                        c.source_type, c.reference_number,
+                        COALESCE(c.base_amount, 0)::float8 AS base_amount,
+                        COALESCE(c.commission_rate, 0)::float8 AS commission_rate,
+                        COALESCE(c.commission_amount, 0)::float8 AS commission_amount,
+                        c.status, c.notes, c.created_at::text AS created_at
+                 FROM commissions c
+                 LEFT JOIN users u ON u.id = c.employee_user_id
+                 WHERE ({branch_id}::uuid IS NULL OR c.branch_id = {branch_id})
+                   AND ({st_filter}::text IS NULL OR LOWER(c.status) = {st_filter})
+                   AND (
+                     {search_pattern}::text IS NULL
+                     OR u.name ILIKE {search_pattern}
+                     OR c.reference_number ILIKE {search_pattern}
+                   )
+                 ORDER BY c.created_at DESC
+                 LIMIT 100"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
+        },
+        async {
+            db::query!(
+                "SELECT
+                    COALESCE(SUM(CASE WHEN status IN ('earned', 'paid') THEN commission_amount ELSE 0 END), 0)::float8 AS total_earned,
+                    COALESCE(SUM(CASE WHEN status = 'reversed' THEN commission_amount ELSE 0 END), 0)::float8 AS total_reversed,
+                    COUNT(*)::bigint AS total_records
+                 FROM commissions
+                 WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})"
+            )
+            .select()
+            .await
+            .ok()
+            .and_then(|rows| rows.into_iter().next())
+        },
+    );
+
+    let commissions: Vec<CommissionRow> = commission_rows
+        .into_iter()
+        .map(|row| CommissionRow {
+            id: row.try_get("id").unwrap_or_default(),
+            employee_name: row.try_get("employee_name").unwrap_or_else(|_| "Karyawan".to_string()),
+            source_type: row.try_get("source_type").unwrap_or_default(),
+            reference_number: row.try_get("reference_number").unwrap_or_default(),
+            base_amount: row.try_get("base_amount").unwrap_or(0.0),
+            commission_rate: row.try_get("commission_rate").unwrap_or(0.0),
+            commission_amount: row.try_get("commission_amount").unwrap_or(0.0),
+            status: row.try_get("status").unwrap_or_default(),
+            notes: row.try_get::<Option<String>>("notes").ok().flatten(),
+            created_at: row.try_get("created_at").unwrap_or_default(),
+        })
+        .collect();
+
+    let (total_earned, total_reversed, total_records) = match summary_row {
+        Some(r) => (
+            r.try_get("total_earned").unwrap_or(0.0),
+            r.try_get("total_reversed").unwrap_or(0.0),
+            r.try_get("total_records").unwrap_or(0),
+        ),
+        None => (0.0, 0.0, 0),
+    };
+
+    Ok(CommissionsPageData {
+        commissions,
+        summary: CommissionSummary {
+            total_earned,
+            total_reversed,
+            total_records,
+        },
+    })
+}
+
+async fn fetch_clinical_executors() -> Vec<ExecutorOption> {
+    let rows = db::query!(
+        "SELECT DISTINCT u.id::text AS id, u.name, r.name AS role_name
+         FROM users u
+         INNER JOIN user_roles ur ON ur.user_id = u.id
+         INNER JOIN roles r ON r.id = ur.role_id
+         WHERE u.is_active = TRUE
+           AND u.deleted_at IS NULL
+           AND r.code IN ('dokter', 'doctor', 'perawat', 'beauty_therapist', 'super_admin')
+         ORDER BY u.name ASC"
+    )
+    .select()
+    .await
+    .unwrap_or_default();
+
+    rows.into_iter()
+        .map(|row| ExecutorOption {
+            id: row.try_get("id").unwrap_or_default(),
+            name: row.try_get("name").unwrap_or_default(),
+            role_label: row.try_get("role_name").unwrap_or_default(),
+        })
+        .collect()
+}

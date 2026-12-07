@@ -1,0 +1,221 @@
+use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
+use laravel::str::Uuid;
+
+use crate::actions::rbac::{user_has_branch_access, user_has_permission};
+use crate::actions::treatments::{
+    complete_treatment_order, create_master_treatment, list_commissions_data, list_master_treatments,
+    list_treatment_orders_data, start_treatment_order,
+};
+use crate::models::{Branch, TreatmentOrder, User};
+
+#[laravel::query]
+pub struct TreatmentFilters {
+    pub search: Option<String>,
+    pub status: Option<String>,
+    pub category_id: Option<String>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct StartTreatmentInput {
+    #[validate(required)]
+    pub executor_id: Uuid,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct CompleteTreatmentInput {
+    pub recommended_by_employee_id: Option<Uuid>,
+    pub notes: Option<String>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct StoreMasterTreatmentInput {
+    #[validate(required, max_length(32))]
+    pub code: String,
+    #[validate(required, max_length(255))]
+    pub name: String,
+    pub category_id: Option<Uuid>,
+    #[validate(required, max_length(32))]
+    pub service_type: String,
+    pub base_price: f64,
+    pub duration_minutes: i32,
+    #[serde(default)]
+    pub requires_doctor: bool,
+}
+
+fn active_branch_for_user(session: &Session, user: &User) -> Option<Uuid> {
+    session
+        .get::<String>("active_branch_id")
+        .and_then(|s| s.parse::<Uuid>().ok())
+        .or(user.default_branch_id)
+}
+
+pub async fn index(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Query(filters): Query<TreatmentFilters>,
+) -> laravel::Result<Page> {
+    if !user_has_permission(user.id, "treatments.view").await? {
+        return Err(laravel::abort(403));
+    }
+
+    let branch_id = active_branch_for_user(&session, &user);
+    if let Some(bid) = branch_id
+        && !user_has_branch_access(user.id, bid).await?
+    {
+        return Err(laravel::abort(403));
+    }
+
+    let data = list_treatment_orders_data(
+        branch_id,
+        filters.search.as_deref(),
+        filters.status.as_deref(),
+    )
+    .await?;
+
+    Ok(inertia::render(
+        "treatments/Index",
+        props! {
+            orders => data.orders,
+            executors => data.executors,
+            summary => data.summary,
+            branchName => data.branch_name,
+            filters => props! {
+                search => filters.search,
+                status => filters.status,
+            },
+        },
+    ))
+}
+
+pub async fn start(
+    Authenticated(user): Authenticated<User>,
+    order: TreatmentOrder,
+    Valid(input): Valid<StartTreatmentInput>,
+) -> laravel::Result<Redirect> {
+    if !user_has_permission(user.id, "treatments.view").await? {
+        return Err(laravel::abort(403));
+    }
+    if !user_has_branch_access(user.id, order.branch_id).await? {
+        return Err(laravel::abort(403));
+    }
+
+    start_treatment_order(order, input.executor_id, user.id).await?;
+    Ok(Redirect::back())
+}
+
+pub async fn complete(
+    Authenticated(user): Authenticated<User>,
+    order: TreatmentOrder,
+    Valid(input): Valid<CompleteTreatmentInput>,
+) -> laravel::Result<Redirect> {
+    if !user_has_permission(user.id, "treatments.view").await? {
+        return Err(laravel::abort(403));
+    }
+    if !user_has_branch_access(user.id, order.branch_id).await? {
+        return Err(laravel::abort(403));
+    }
+
+    complete_treatment_order(order, user.id, input.recommended_by_employee_id, input.notes).await?;
+    Ok(Redirect::back())
+}
+
+pub async fn master(
+    Authenticated(user): Authenticated<User>,
+    Query(filters): Query<TreatmentFilters>,
+) -> laravel::Result<Page> {
+    if !user_has_permission(user.id, "treatments.view").await? {
+        return Err(laravel::abort(403));
+    }
+
+    let data = list_master_treatments(filters.search.as_deref(), filters.category_id.as_deref()).await?;
+
+    Ok(inertia::render(
+        "treatments/Master",
+        props! {
+            treatments => data.treatments,
+            categories => data.categories,
+            filters => props! {
+                search => filters.search,
+                categoryId => filters.category_id,
+            },
+        },
+    ))
+}
+
+pub async fn store_master(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Valid(input): Valid<StoreMasterTreatmentInput>,
+) -> laravel::Result<Redirect> {
+    if !user_has_permission(user.id, "treatments.view").await? {
+        return Err(laravel::abort(403));
+    }
+
+    let company_id = if let Some(cid) = user.company_id {
+        cid
+    } else {
+        let bid = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(422))?;
+        Branch::query()
+            .filter(Branch::id.eq(bid))
+            .first()
+            .await?
+            .map(|b| b.company_id)
+            .ok_or_else(|| laravel::abort(404))?
+    };
+
+    create_master_treatment(
+        company_id,
+        input.code,
+        input.name,
+        input.category_id,
+        input.service_type,
+        input.base_price,
+        input.duration_minutes,
+        input.requires_doctor,
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn commissions(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Query(filters): Query<TreatmentFilters>,
+) -> laravel::Result<Page> {
+    if !user_has_permission(user.id, "treatments.view").await?
+        && !user_has_permission(user.id, "reports.view").await?
+    {
+        return Err(laravel::abort(403));
+    }
+
+    let branch_id = active_branch_for_user(&session, &user);
+    if let Some(bid) = branch_id
+        && !user_has_branch_access(user.id, bid).await?
+    {
+        return Err(laravel::abort(403));
+    }
+
+    let data = list_commissions_data(
+        branch_id,
+        filters.search.as_deref(),
+        filters.status.as_deref(),
+    )
+    .await?;
+
+    Ok(inertia::render(
+        "treatments/Commissions",
+        props! {
+            commissions => data.commissions,
+            summary => data.summary,
+            filters => props! {
+                search => filters.search,
+                status => filters.status,
+            },
+        },
+    ))
+}

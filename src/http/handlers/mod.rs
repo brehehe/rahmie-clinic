@@ -1,0 +1,17 @@
+pub mod auth;
+pub mod branch_switches;
+pub mod clinical;
+pub mod dashboard;
+pub mod deposits;
+pub mod ecommerce;
+pub mod finance;
+pub mod hr;
+pub mod inventory;
+pub mod marketing;
+pub mod patients;
+pub mod pharmacy;
+pub mod pos;
+pub mod registrations;
+pub mod reports;
+pub mod treatments;
+pub mod welcome;

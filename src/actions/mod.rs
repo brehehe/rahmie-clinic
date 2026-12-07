@@ -1,0 +1,17 @@
+pub mod audit_logs;
+pub mod clinical;
+pub mod dashboard;
+pub mod document_sequences;
+pub mod ecommerce;
+pub mod finance;
+pub mod hr;
+pub mod inventory;
+pub mod marketing;
+pub mod patients;
+pub mod pharmacy;
+pub mod pharmacy_pos;
+pub mod pos;
+pub mod rbac;
+pub mod registrations;
+pub mod reports;
+pub mod treatments;
