@@ -31,6 +31,7 @@ Audit kode 9 Desember 2026 menemukan sisa celah yang **tidak** bisa ditutup tanp
 | Persetujuan diskon manual | Alasan diskon manual kini **disimpan** (`discount_reason`, opsional, tampil di laporan transaksi), tetapi `discount_approved_by` tetap kosong dan tidak ada batas nominal | D10: apakah alasan wajib dan/atau perlu persetujuan di atas limit |
 | Reservasi stok | `stock_reservations`/`reserved_qty` tidak pernah ditulis | D25: kapan stok fisik berkurang |
 | Refund tunai tanpa shift terbuka | Diizinkan, tetapi tidak teratribusi ke shift | D20: apakah refund tunai wajib lewat shift kasir |
+| Pajak penjualan tidak pernah dihitung | `invoices.tax_total` default `0` dan tidak pernah ditulis; **0 dari 2.001 invoice** punya pajak > 0, padahal laporan POS dan struk menampilkan kolom TAX | Belum ada ID keputusan: apakah klinik memungut PPN, berapa tarifnya, dan apakah harga master sudah termasuk pajak |
 
 ## B. Keputusan `[TBD]` yang memblokir aktivasi
 
