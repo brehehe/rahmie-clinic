@@ -84,6 +84,7 @@ pub struct Visit {
     pub status: String,
     pub registered_by: Option<Uuid>,
     pub checked_in_at: Timestamp,
+    pub business_date: Option<Date>,
     pub called_at: Option<Timestamp>,
     pub completed_at: Option<Timestamp>,
     pub cancel_reason: Option<String>,

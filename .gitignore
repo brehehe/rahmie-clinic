@@ -15,3 +15,6 @@
 # Local environment
 .env
 /.cargo/config.local.toml
+
+# Database dumps produced by scripts/restore-drill.sh
+/storage/app/backups

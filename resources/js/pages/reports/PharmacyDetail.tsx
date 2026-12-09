@@ -71,6 +71,7 @@ export default function PharmacyDetailReport({
                 description="Rincian per item obat dan produk yang terjual di apotek maupun penjualan langsung."
             />
             <ReportToolbar
+                reportKey="pharmacydetail"
                 basePath="/reports/pharmacy-detail"
                 options={branches}
                 initialOptionId={filters.branch_id}

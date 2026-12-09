@@ -1,0 +1,234 @@
+//! A refund must move money, not just change a status (audit finding #5).
+//!
+//! Before this, approving a refund flipped the invoice to `refunded` while no cash left the drawer
+//! and no report mentioned the refund. The cashier's expected cash therefore stayed at the
+//! pre-refund figure, and every shift that refunded anything closed with a fake shortfall.
+
+use app::actions::pharmacy_pos::{ProcessPaymentInput, process_invoice_payment};
+use app::actions::pos::{PosInvoiceLineInput, close_cashier_session, create_pos_invoice, open_cashier_session};
+use app::actions::refunds::{RequestRefundInput, approve_refund, refundable_amount, request_refund};
+use app::models::{Branch, Invoice, Refund, Treatment, User};
+use laravel::db;
+use laravel::numeric::Decimal;
+use laravel::testing::prelude::*;
+
+struct Ctx {
+    cashier: User,
+    approver: User,
+    branch: Branch,
+    treatment: Treatment,
+}
+
+fn line(source_id: laravel::str::Uuid) -> PosInvoiceLineInput {
+    PosInvoiceLineInput {
+        item_type: "treatment".to_string(),
+        source_id,
+        description: "Perawatan uji refund".to_string(),
+        qty: 1,
+        discount_amount: None,
+    }
+}
+
+async fn ctx() -> laravel::Result<Ctx> {
+    let cashier = User::query()
+        .filter(User::username.eq("kasir.cerme"))
+        .first()
+        .await?
+        .unwrap();
+    // A different person, so maker ≠ checker holds.
+    let approver = User::query()
+        .filter(User::username.eq("admin.cerme"))
+        .first()
+        .await?
+        .unwrap();
+    let branch = Branch::query().filter(Branch::code.eq("01")).first().await?.unwrap();
+    let treatment = Treatment::query()
+        .filter(Treatment::code.eq("TRT-FAC-01"))
+        .first()
+        .await?
+        .unwrap();
+    Ok(Ctx {
+        cashier,
+        approver,
+        branch,
+        treatment,
+    })
+}
+
+/// Creates and fully pays a cash invoice, returning it.
+async fn paid_invoice(cx: &Ctx, key: &str) -> laravel::Result<Invoice> {
+    let invoice = create_pos_invoice(cx.branch.id, cx.cashier.id, None, vec![line(cx.treatment.id)]).await?;
+    process_invoice_payment(ProcessPaymentInput {
+        invoice_id: invoice.id,
+        branch_id: cx.branch.id,
+        cashier_id: cx.cashier.id,
+        payment_method: "cash".to_string(),
+        amount: invoice.grand_total.clone(),
+        cash_received: Some(invoice.grand_total.clone()),
+        reference_no: None,
+        idempotency_key: key.to_string(),
+        deposit_id: None,
+    })
+    .await?;
+    Invoice::query()
+        .filter(Invoice::id.eq(invoice.id))
+        .first()
+        .await?
+        .ok_or_else(|| laravel::abort(404))
+}
+
+#[laravel::test]
+async fn a_cash_refund_reduces_the_shifts_expected_cash() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+
+    app.scope(async || -> laravel::Result<()> {
+        let cx = ctx().await?;
+        let session = open_cashier_session(cx.branch.id, cx.cashier.id, Decimal::from(200_000))
+            .await?
+            .id;
+        let invoice = paid_invoice(&cx, "refund-shift-1").await?;
+        assert_eq!(invoice.grand_total, Decimal::from(100_000));
+
+        // Refund 40.000 of the 100.000 paid.
+        let requested = request_refund(RequestRefundInput {
+            invoice_id: invoice.id,
+            branch_id: cx.branch.id,
+            amount: Decimal::from(40_000),
+            reason: "Pasien membatalkan sebagian tindakan".to_string(),
+            requested_by: cx.cashier.id,
+        })
+        .await?;
+
+        // No shift is open for the approver yet. Approval must still succeed — refusing it would be a
+        // policy nobody agreed to — it just cannot attribute the payout to a shift.
+        approve_refund(requested, cx.approver.id, cx.branch.id).await?;
+
+        let stored = Refund::query()
+            .filter(Refund::invoice_id.eq(invoice.id))
+            .first()
+            .await?
+            .unwrap();
+        assert_eq!(stored.payment_method, "cash");
+        assert_eq!(stored.cashier_id, Some(cx.approver.id));
+        assert_eq!(stored.cashier_session_id, None);
+
+        // A second refund, this time with the approver's own shift open, is attributed to that shift.
+        let second = request_refund(RequestRefundInput {
+            invoice_id: invoice.id,
+            branch_id: cx.branch.id,
+            amount: Decimal::from(30_000),
+            reason: "Koreksi tindakan".to_string(),
+            requested_by: cx.cashier.id,
+        })
+        .await?;
+        let approver_session = open_cashier_session(cx.branch.id, cx.approver.id, Decimal::from(0))
+            .await?
+            .id;
+        approve_refund(second, cx.approver.id, cx.branch.id).await?;
+
+        let attributed = Refund::query()
+            .filter(Refund::invoice_id.eq(invoice.id) & Refund::amount.eq(Decimal::from(30_000)))
+            .first()
+            .await?
+            .unwrap();
+        assert_eq!(attributed.cashier_session_id, Some(approver_session));
+
+        // Closing the approver's shift must account for the 30.000 handed back: expected cash is
+        // 0 opening + 0 collected - 30.000 refunded = -30.000, so closing with 0 cash leaves a
+        // +30.000 variance instead of pretending nothing happened.
+        close_cashier_session(approver_session, cx.branch.id, cx.approver.id, Decimal::from(0), None).await?;
+
+        let variance: Option<Option<Decimal>> =
+            db::query!("SELECT variance_amount FROM cashier_sessions WHERE id = {approver_session}")
+                .scalar()
+                .await?;
+        assert_eq!(variance, Some(Some(Decimal::from(30_000))));
+
+        // The original cashier's shift is untouched by the other shift's refund.
+        let cashier_variance: Option<Option<Decimal>> =
+            db::query!("SELECT variance_amount FROM cashier_sessions WHERE id = {session}")
+                .scalar()
+                .await?;
+        assert_eq!(cashier_variance, Some(None));
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_refund_appears_in_the_cashier_report_as_money_out() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+
+    app.scope(async || -> laravel::Result<()> {
+        let cx = ctx().await?;
+        open_cashier_session(cx.branch.id, cx.cashier.id, Decimal::from(0)).await?;
+        let invoice = paid_invoice(&cx, "refund-report-1").await?;
+
+        let requested = request_refund(RequestRefundInput {
+            invoice_id: invoice.id,
+            branch_id: cx.branch.id,
+            amount: Decimal::from(25_000),
+            reason: "Kelebihan bayar".to_string(),
+            requested_by: cx.cashier.id,
+        })
+        .await?;
+        open_cashier_session(cx.branch.id, cx.approver.id, Decimal::from(0)).await?;
+        approve_refund(requested, cx.approver.id, cx.branch.id).await?;
+
+        let report = app::actions::reports::get_cashier_report(Some(cx.branch.id), None, None, None, None).await?;
+        let refund_row = report
+            .methods
+            .iter()
+            .find(|m| m.payment_method.starts_with("REFUND"))
+            .expect("baris refund harus muncul di laporan kasir");
+        assert_eq!(refund_row.tx_count, 1);
+        assert_eq!(refund_row.total_amount, -25_000.0);
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn refunds_cannot_exceed_what_was_paid() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+
+    app.scope(async || -> laravel::Result<()> {
+        let cx = ctx().await?;
+        open_cashier_session(cx.branch.id, cx.cashier.id, Decimal::from(0)).await?;
+        let invoice = paid_invoice(&cx, "refund-cap-1").await?;
+
+        let first = request_refund(RequestRefundInput {
+            invoice_id: invoice.id,
+            branch_id: cx.branch.id,
+            amount: Decimal::from(60_000),
+            reason: "Refund pertama".to_string(),
+            requested_by: cx.cashier.id,
+        })
+        .await?;
+        open_cashier_session(cx.branch.id, cx.approver.id, Decimal::from(0)).await?;
+        approve_refund(first, cx.approver.id, cx.branch.id).await?;
+
+        // Only 40.000 of the 100.000 is left, so asking for 50.000 must be refused.
+        let over = request_refund(RequestRefundInput {
+            invoice_id: invoice.id,
+            branch_id: cx.branch.id,
+            amount: Decimal::from(50_000),
+            reason: "Melebihi sisa".to_string(),
+            requested_by: cx.cashier.id,
+        })
+        .await;
+        assert!(over.is_err(), "refund melebihi sisa seharusnya ditolak");
+
+        let stored = Invoice::query()
+            .filter(Invoice::id.eq(invoice.id))
+            .first()
+            .await?
+            .unwrap();
+        assert_eq!(refundable_amount(&stored).await?, Decimal::from(40_000));
+        Ok(())
+    })
+    .await
+}

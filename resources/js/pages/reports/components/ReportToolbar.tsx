@@ -49,8 +49,10 @@ export function ReportToolbar({
     initialEndDate,
     showDateRange = true,
     exportScopeLabel = 'halaman ini',
+    reportKey,
     onExportPdf,
     onExportCsv,
+    rowCount,
 }: {
     basePath: string;
     options: Option[];
@@ -61,8 +63,10 @@ export function ReportToolbar({
     initialEndDate?: string | null;
     showDateRange?: boolean;
     exportScopeLabel?: string;
+    reportKey?: string;
     onExportPdf: () => void;
     onExportCsv: () => void;
+    rowCount?: number;
 }) {
     const { props } = usePage<SharedProps & { pagination?: ReportPagination }>();
     const { pagination } = props;
@@ -73,6 +77,32 @@ export function ReportToolbar({
     const currentPerPage = pagination?.perPage ?? 10;
     const [isFiltering, setIsFiltering] = useState(false);
     const requestId = useRef(0);
+
+    // The CSV/PDF is built in the browser, so log the access server-side for audit.
+    const traceExport = (format: 'csv' | 'pdf') => {
+        if (!reportKey) return;
+        router.post(
+            '/reports/export-log',
+            {
+                report_key: reportKey,
+                format,
+                branch_id: selectedId || null,
+                start_date: showDateRange && startDate ? startDate : null,
+                end_date: showDateRange && endDate ? endDate : null,
+                row_count: rowCount ?? pagination?.total ?? 0,
+            },
+            { preserveScroll: true, preserveState: true },
+        );
+    };
+
+    const handleExportCsv = () => {
+        onExportCsv();
+        traceExport('csv');
+    };
+    const handleExportPdf = () => {
+        onExportPdf();
+        traceExport('pdf');
+    };
 
     const applyFilter = (
         nextId: string,
@@ -135,10 +165,10 @@ export function ReportToolbar({
                         <span className="text-xs text-slate-600">
                             {isFiltering ? 'Memuat data…' : `Ekspor ${exportScopeLabel}`}
                         </span>
-                        <Button type="button" variant="outline" disabled={isFiltering} onClick={onExportCsv}>
+                        <Button type="button" variant="outline" disabled={isFiltering} onClick={handleExportCsv}>
                             Export CSV
                         </Button>
-                        <Button type="button" disabled={isFiltering} onClick={onExportPdf}>
+                        <Button type="button" disabled={isFiltering} onClick={handleExportPdf}>
                             <Icon name="file-text" size={15} />
                             Export PDF
                         </Button>

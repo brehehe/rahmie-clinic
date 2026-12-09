@@ -75,7 +75,11 @@ pub struct MemberDiscountRow {
     pub is_active: bool,
 }
 
-pub async fn list_events_data(status: Option<&str>, search: Option<&str>) -> laravel::Result<EventsPageData> {
+pub async fn list_events_data(
+    company_id: Uuid,
+    status: Option<&str>,
+    search: Option<&str>,
+) -> laravel::Result<EventsPageData> {
     let search_pattern = search
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -93,7 +97,8 @@ pub async fn list_events_data(status: Option<&str>, search: Option<&str>) -> lar
                         p.start_at::text AS start_at, p.end_at::text AS end_at, p.is_active,
                         (SELECT COUNT(*)::bigint FROM promotion_items pi WHERE pi.promotion_id = p.id) AS item_count
                  FROM promotions p
-                 WHERE ({active_filter}::bool IS NULL OR p.is_active = {active_filter})
+                 WHERE p.company_id = {company_id}
+                   AND ({active_filter}::bool IS NULL OR p.is_active = {active_filter})
                    AND (
                      {search_pattern}::text IS NULL
                      OR p.name ILIKE {search_pattern}
@@ -111,7 +116,8 @@ pub async fn list_events_data(status: Option<&str>, search: Option<&str>) -> lar
                 "SELECT COUNT(*)::bigint AS total_count,
                         COUNT(*) FILTER (WHERE is_active = TRUE)::bigint AS active_count,
                         (SELECT COUNT(*)::bigint FROM promotion_items) AS total_items
-                 FROM promotions"
+                 FROM promotions
+                 WHERE company_id = {company_id}"
             )
             .select()
             .await
@@ -149,7 +155,7 @@ pub async fn list_events_data(status: Option<&str>, search: Option<&str>) -> lar
     Ok(EventsPageData { promotions, summary })
 }
 
-pub async fn get_event_detail(promotion_id: Uuid) -> laravel::Result<PromotionDetailData> {
+pub async fn get_event_detail(promotion_id: Uuid, company_id: Uuid) -> laravel::Result<PromotionDetailData> {
     let (promo_opt, item_rows, prod_rows, treat_rows) = tokio::join!(
         async {
             db::query!(
@@ -158,6 +164,7 @@ pub async fn get_event_detail(promotion_id: Uuid) -> laravel::Result<PromotionDe
                         (SELECT COUNT(*)::bigint FROM promotion_items pi WHERE pi.promotion_id = p.id) AS item_count
                  FROM promotions p
                  WHERE p.id = {promotion_id}
+                   AND p.company_id = {company_id}
                  LIMIT 1"
             )
             .select()
@@ -178,6 +185,7 @@ pub async fn get_event_detail(promotion_id: Uuid) -> laravel::Result<PromotionDe
                  LEFT JOIN products pr ON pi.target_type = 'product' AND pr.id = pi.target_id
                  LEFT JOIN treatments tr ON pi.target_type = 'treatment' AND tr.id = pi.target_id
                  WHERE pi.promotion_id = {promotion_id}
+                   AND p.company_id = {company_id}
                  ORDER BY pi.target_type ASC, target_name ASC"
             )
             .select()
@@ -265,7 +273,11 @@ pub async fn create_promotion_event(
 
     let id = laravel::str::uuid7();
     let now = laravel::now();
-    let clean_desc = description.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let clean_desc = description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     db::query!(
         "INSERT INTO promotions (id, company_id, name, description, start_at, end_at, is_active, created_at, updated_at)
@@ -279,6 +291,7 @@ pub async fn create_promotion_event(
 
 pub async fn update_promotion_event(
     promotion_id: Uuid,
+    company_id: Uuid,
     name: String,
     description: Option<String>,
     start_at: String,
@@ -291,7 +304,11 @@ pub async fn update_promotion_event(
     }
 
     let now = laravel::now();
-    let clean_desc = description.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let clean_desc = description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let updated = db::query!(
         "UPDATE promotions
@@ -301,7 +318,8 @@ pub async fn update_promotion_event(
              end_at = {end_at}::timestamptz,
              is_active = {is_active},
              updated_at = {now}
-         WHERE id = {promotion_id}"
+         WHERE id = {promotion_id}
+           AND company_id = {company_id}"
     )
     .update()
     .await?;
@@ -312,10 +330,12 @@ pub async fn update_promotion_event(
     Ok(())
 }
 
-pub async fn toggle_promotion_event(promotion_id: Uuid) -> laravel::Result<()> {
+pub async fn toggle_promotion_event(promotion_id: Uuid, company_id: Uuid) -> laravel::Result<()> {
     let now = laravel::now();
     let updated = db::query!(
-        "UPDATE promotions SET is_active = NOT is_active, updated_at = {now} WHERE id = {promotion_id}"
+        "UPDATE promotions
+         SET is_active = NOT is_active, updated_at = {now}
+         WHERE id = {promotion_id} AND company_id = {company_id}"
     )
     .update()
     .await?;
@@ -327,6 +347,7 @@ pub async fn toggle_promotion_event(promotion_id: Uuid) -> laravel::Result<()> {
 }
 
 pub async fn list_event_discounts_data(
+    company_id: Uuid,
     promotion_id: Option<Uuid>,
     target_type: Option<&str>,
 ) -> laravel::Result<EventDiscountsPageData> {
@@ -348,7 +369,8 @@ pub async fn list_event_discounts_data(
                  INNER JOIN promotions p ON p.id = pi.promotion_id
                  LEFT JOIN products pr ON pi.target_type = 'product' AND pr.id = pi.target_id
                  LEFT JOIN treatments tr ON pi.target_type = 'treatment' AND tr.id = pi.target_id
-                 WHERE ({promotion_id}::uuid IS NULL OR pi.promotion_id = {promotion_id})
+                 WHERE p.company_id = {company_id}
+                   AND ({promotion_id}::uuid IS NULL OR pi.promotion_id = {promotion_id})
                    AND ({tt_filter}::text IS NULL OR LOWER(pi.target_type) = {tt_filter})
                  ORDER BY p.start_at DESC, target_name ASC
                  LIMIT 100"
@@ -358,10 +380,16 @@ pub async fn list_event_discounts_data(
             .unwrap_or_default()
         },
         async {
-            db::query!("SELECT id::text AS id, name, NULL::text AS extra FROM promotions ORDER BY start_at DESC LIMIT 80")
-                .select()
-                .await
-                .unwrap_or_default()
+            db::query!(
+                "SELECT id::text AS id, name, NULL::text AS extra
+                 FROM promotions
+                 WHERE company_id = {company_id}
+                 ORDER BY start_at DESC
+                 LIMIT 80"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
         },
         async {
             db::query!(
@@ -419,6 +447,7 @@ pub async fn list_event_discounts_data(
 }
 
 pub async fn create_promotion_item(
+    company_id: Uuid,
     promotion_id: Uuid,
     target_type: String,
     target_id: Uuid,
@@ -428,8 +457,22 @@ pub async fn create_promotion_item(
     if !matches!(target_type.as_str(), "product" | "treatment") {
         return Err(laravel::abort(422));
     }
+
+    let owns_promotion: bool =
+        db::query!("SELECT EXISTS(SELECT 1 FROM promotions WHERE id = {promotion_id} AND company_id = {company_id})")
+            .scalar()
+            .await?
+            .unwrap_or(false);
+    if !owns_promotion {
+        return Err(laravel::abort(404));
+    }
+
     let id = laravel::str::uuid7();
-    let dtype = if discount_type == "percent" { "percent" } else { "nominal" };
+    let dtype = if discount_type == "percent" {
+        "percent"
+    } else {
+        "nominal"
+    };
     db::query!(
         "INSERT INTO promotion_items (id, promotion_id, target_type, target_id, discount_type, discount_amount)
          VALUES ({id}, {promotion_id}, {target_type}, {target_id}, {dtype}, {discount_amount})"
@@ -440,23 +483,30 @@ pub async fn create_promotion_item(
     Ok(id)
 }
 
-pub async fn delete_promotion_item(item_id: Uuid) -> laravel::Result<()> {
-    let deleted = db::query!("DELETE FROM promotion_items WHERE id = {item_id}")
-        .update()
-        .await?;
+pub async fn delete_promotion_item(item_id: Uuid, company_id: Uuid) -> laravel::Result<()> {
+    let deleted = db::query!(
+        "DELETE FROM promotion_items pi
+         USING promotions p
+         WHERE pi.id = {item_id}
+           AND p.id = pi.promotion_id
+           AND p.company_id = {company_id}"
+    )
+    .update()
+    .await?;
     if deleted == 0 {
         return Err(laravel::abort(404));
     }
     Ok(())
 }
 
-pub async fn list_member_discounts_data() -> laravel::Result<Vec<MemberDiscountRow>> {
+pub async fn list_member_discounts_data(company_id: Uuid) -> laravel::Result<Vec<MemberDiscountRow>> {
     let rows = db::query!(
         "SELECT id::text AS id, membership_tier, target_type, discount_type,
                 COALESCE(discount_value, 0)::float8 AS discount_value,
                 COALESCE(min_spend, 0)::float8 AS min_spend,
                 is_active
          FROM member_tier_discounts
+         WHERE company_id = {company_id}
          ORDER BY membership_tier ASC, target_type ASC, created_at DESC"
     )
     .select()
@@ -493,7 +543,11 @@ pub async fn create_member_discount(
         "product" | "treatment" => target_type.as_str(),
         _ => "all",
     };
-    let dtype = if discount_type == "nominal" { "nominal" } else { "percent" };
+    let dtype = if discount_type == "nominal" {
+        "nominal"
+    } else {
+        "percent"
+    };
     let id = laravel::str::uuid7();
     let now = laravel::now();
 
@@ -509,10 +563,12 @@ pub async fn create_member_discount(
     Ok(id)
 }
 
-pub async fn toggle_member_discount(discount_id: Uuid) -> laravel::Result<()> {
+pub async fn toggle_member_discount(discount_id: Uuid, company_id: Uuid) -> laravel::Result<()> {
     let now = laravel::now();
     let updated = db::query!(
-        "UPDATE member_tier_discounts SET is_active = NOT is_active, updated_at = {now} WHERE id = {discount_id}"
+        "UPDATE member_tier_discounts
+         SET is_active = NOT is_active, updated_at = {now}
+         WHERE id = {discount_id} AND company_id = {company_id}"
     )
     .update()
     .await?;
@@ -522,10 +578,11 @@ pub async fn toggle_member_discount(discount_id: Uuid) -> laravel::Result<()> {
     Ok(())
 }
 
-pub async fn delete_member_discount(discount_id: Uuid) -> laravel::Result<()> {
-    let deleted = db::query!("DELETE FROM member_tier_discounts WHERE id = {discount_id}")
-        .update()
-        .await?;
+pub async fn delete_member_discount(discount_id: Uuid, company_id: Uuid) -> laravel::Result<()> {
+    let deleted =
+        db::query!("DELETE FROM member_tier_discounts WHERE id = {discount_id} AND company_id = {company_id}")
+            .update()
+            .await?;
     if deleted == 0 {
         return Err(laravel::abort(404));
     }

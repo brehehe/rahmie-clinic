@@ -4,20 +4,17 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 
 use crate::actions::inventory::{
-    CreateProductInput, CreatePurchaseInput, CreateSupplierInput, PurchaseLineInput,
-    approve_goods_receipt, approve_stock_opname, cancel_purchase_order, create_goods_receipt_from_po,
-    create_inventory_product, create_inventory_supplier, create_purchase_order_full,
-    create_stock_opname, create_stock_transfer, dispatch_stock_transfer, get_opname_detail,
-    get_product_detail, get_purchase_catalog, get_purchase_detail, get_receipt_detail,
-    get_supplier_detail, get_transfer_detail, list_mutations_data, list_opnames_data,
-    list_products_and_categories, list_purchases_data, list_receipts_data,
-    list_receivable_pos_data, list_stock_movements_filtered, list_stocks_workspace,
-    list_suppliers_data, receive_purchase_order, receive_stock_transfer,
-    record_manual_stock_movement, reject_goods_receipt, submit_purchase_order,
-    update_inventory_product, update_inventory_supplier, update_product_prices_only,
-    update_purchase_order,
+    CreateProductInput, CreatePurchaseInput, CreateSupplierInput, PurchaseLineInput, approve_goods_receipt,
+    approve_stock_opname, approve_stock_transfer, cancel_purchase_order, create_goods_receipt_from_po,
+    create_inventory_product, create_inventory_supplier, create_purchase_order_full, create_stock_opname,
+    create_stock_transfer, dispatch_stock_transfer, get_opname_detail, get_product_detail, get_purchase_catalog,
+    get_purchase_detail, get_receipt_detail, get_supplier_detail, get_transfer_detail, list_mutations_data,
+    list_opnames_data, list_products_and_categories, list_purchases_data, list_receipts_data, list_receivable_pos_data,
+    list_stock_movements_filtered, list_stocks_workspace, list_suppliers_data, receive_purchase_order,
+    receive_stock_transfer, record_manual_stock_movement, reject_goods_receipt, submit_purchase_order,
+    update_inventory_product, update_inventory_supplier, update_product_prices_only, update_purchase_order,
 };
-use crate::actions::rbac::user_has_permission;
+use crate::actions::rbac::{require_permission, require_warehouse_access, warehouse_ids_for_user};
 use crate::models::{Branch, StockOpname, StockTransfer, User};
 
 #[laravel::query]
@@ -175,11 +172,13 @@ pub async fn stocks(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<StockFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
 
-    let data = list_stocks_workspace(filters.warehouse_id, filters.search.as_deref()).await?;
+    if let Some(warehouse_id) = filters.warehouse_id {
+        require_warehouse_access(user.id, warehouse_id).await?;
+    }
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
+    let data = list_stocks_workspace(&allowed, filters.warehouse_id, filters.search.as_deref()).await?;
 
     Ok(inertia::render(
         "inventory/Stocks",
@@ -223,9 +222,7 @@ pub async fn products(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<StockFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
     let (products, categories) = list_products_and_categories(filters.search.as_deref()).await?;
     Ok(inertia::render(
         "inventory/Products",
@@ -238,9 +235,7 @@ pub async fn products(
 }
 
 pub async fn create_product(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
     let (_, categories) = list_products_and_categories(None).await?;
     Ok(inertia::render("inventory/ProductCreate", props! { categories }))
 }
@@ -249,9 +244,7 @@ pub async fn show_product(
     Authenticated(user): Authenticated<User>,
     Params(product): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
     let item = get_product_detail(product).await?;
     Ok(inertia::render("inventory/ProductDetail", props! { product => item }))
 }
@@ -260,13 +253,8 @@ pub async fn edit_product(
     Authenticated(user): Authenticated<User>,
     Params(product): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
-    let (item_res, cat_res) = tokio::join!(
-        get_product_detail(product),
-        list_products_and_categories(None),
-    );
+    require_permission(user.id, "inventory.manage").await?;
+    let (item_res, cat_res) = tokio::join!(get_product_detail(product), list_products_and_categories(None),);
     let item = item_res?;
     let (_, categories) = cat_res?;
     Ok(inertia::render(
@@ -281,9 +269,7 @@ pub async fn update_product(
     Params(product): Params<Uuid>,
     Valid(input): Valid<StoreProductForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
     let company_id = resolve_company_id(&session, &user).await?;
     update_inventory_product(
         product,
@@ -308,9 +294,7 @@ pub async fn prices(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<StockFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
     let (products, _) = list_products_and_categories(filters.search.as_deref()).await?;
     Ok(inertia::render(
         "inventory/Prices",
@@ -326,9 +310,7 @@ pub async fn update_price(
     Params(product): Params<Uuid>,
     Valid(input): Valid<UpdatePriceForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
     update_product_prices_only(product, input.purchase_price, input.sell_price).await?;
     Ok(Redirect::back())
 }
@@ -337,9 +319,7 @@ pub async fn suppliers(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<StockFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
     let suppliers = list_suppliers_data(filters.search.as_deref()).await?;
     Ok(inertia::render(
         "inventory/Suppliers",
@@ -351,9 +331,7 @@ pub async fn suppliers(
 }
 
 pub async fn create_supplier(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
     Ok(inertia::render("inventory/SupplierCreate", props! {}))
 }
 
@@ -361,9 +339,7 @@ pub async fn show_supplier(
     Authenticated(user): Authenticated<User>,
     Params(supplier): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
     let item = get_supplier_detail(supplier).await?;
     Ok(inertia::render("inventory/SupplierDetail", props! { supplier => item }))
 }
@@ -372,9 +348,7 @@ pub async fn edit_supplier(
     Authenticated(user): Authenticated<User>,
     Params(supplier): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
     let item = get_supplier_detail(supplier).await?;
     Ok(inertia::render("inventory/SupplierEdit", props! { supplier => item }))
 }
@@ -385,9 +359,7 @@ pub async fn update_supplier(
     Params(supplier): Params<Uuid>,
     Valid(input): Valid<StoreSupplierForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
     let company_id = resolve_company_id(&session, &user).await?;
     update_inventory_supplier(
         supplier,
@@ -410,9 +382,7 @@ pub async fn receipts(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<StockFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
     let receipts = list_receipts_data(filters.search.as_deref()).await?;
     Ok(inertia::render(
         "inventory/Receipts",
@@ -424,12 +394,9 @@ pub async fn receipts(
 }
 
 pub async fn create_receipt(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.receive").await?
-        && !user_has_permission(user.id, "inventory.view").await?
-    {
-        return Err(laravel::abort(403));
-    }
-    let pending_pos = list_receivable_pos_data().await?;
+    require_permission(user.id, "inventory.receive").await?;
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
+    let pending_pos = list_receivable_pos_data(&allowed).await?;
     Ok(inertia::render(
         "inventory/ReceiptCreate",
         props! { pendingPos => pending_pos },
@@ -440,11 +407,7 @@ pub async fn store_receipt(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<StoreReceiptForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.receive").await?
-        && !user_has_permission(user.id, "inventory.view").await?
-    {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.receive").await?;
     let gr_id = create_goods_receipt_from_po(input.purchase_order_id, user.id, input.delivery_note_no).await?;
     Ok(Redirect::to(format!("/inventory/receipts/{gr_id}")))
 }
@@ -453,11 +416,14 @@ pub async fn approve_receipt(
     Authenticated(user): Authenticated<User>,
     Params(receipt): Params<Uuid>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.receive").await?
-        && !user_has_permission(user.id, "inventory.view").await?
-    {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.receive").await?;
+    let detail = get_receipt_detail(receipt).await?;
+    let warehouse_id = detail
+        .receipt
+        .warehouse_id
+        .parse::<Uuid>()
+        .map_err(|_| laravel::abort(404))?;
+    require_warehouse_access(user.id, warehouse_id).await?;
     approve_goods_receipt(receipt, user.id).await?;
     Ok(Redirect::back())
 }
@@ -466,11 +432,14 @@ pub async fn reject_receipt(
     Authenticated(user): Authenticated<User>,
     Params(receipt): Params<Uuid>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.receive").await?
-        && !user_has_permission(user.id, "inventory.view").await?
-    {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.receive").await?;
+    let detail = get_receipt_detail(receipt).await?;
+    let warehouse_id = detail
+        .receipt
+        .warehouse_id
+        .parse::<Uuid>()
+        .map_err(|_| laravel::abort(404))?;
+    require_warehouse_access(user.id, warehouse_id).await?;
     reject_goods_receipt(receipt, user.id).await?;
     Ok(Redirect::back())
 }
@@ -479,21 +448,28 @@ pub async fn show_receipt(
     Authenticated(user): Authenticated<User>,
     Params(receipt): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
-    let (item, movements) = get_receipt_detail(receipt).await?;
+    require_permission(user.id, "inventory.receive").await?;
+    let detail = get_receipt_detail(receipt).await?;
+    let warehouse_id = detail
+        .receipt
+        .warehouse_id
+        .parse::<Uuid>()
+        .map_err(|_| laravel::abort(404))?;
+    require_warehouse_access(user.id, warehouse_id).await?;
     Ok(inertia::render(
         "inventory/ReceiptDetail",
-        props! { receipt => item, movements },
+        props! {
+            receipt => detail.receipt,
+            items => detail.items,
+            movements => detail.movements,
+        },
     ))
 }
 
 pub async fn create_transfer(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
-    let data = list_mutations_data().await?;
+    require_permission(user.id, "inventory.view").await?;
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
+    let data = list_mutations_data(&allowed).await?;
     Ok(inertia::render(
         "inventory/TransferCreate",
         props! { warehouses => data.warehouses, products => data.products },
@@ -504,18 +480,20 @@ pub async fn show_transfer(
     Authenticated(user): Authenticated<User>,
     Params(transfer): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
     let item = get_transfer_detail(transfer).await?;
+    let source = item
+        .source_warehouse_id
+        .parse::<Uuid>()
+        .map_err(|_| laravel::abort(404))?;
+    require_warehouse_access(user.id, source).await?;
     Ok(inertia::render("inventory/TransferDetail", props! { transfer => item }))
 }
 
 pub async fn create_opname(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
-    let data = list_opnames_data().await?;
+    require_permission(user.id, "inventory.adjust").await?;
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
+    let data = list_opnames_data(&allowed).await?;
     Ok(inertia::render(
         "inventory/OpnameCreate",
         props! { warehouses => data.warehouses, products => data.products },
@@ -526,10 +504,10 @@ pub async fn show_opname(
     Authenticated(user): Authenticated<User>,
     Params(opname): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
     let item = get_opname_detail(opname).await?;
+    let warehouse_id = item.warehouse_id.parse::<Uuid>().map_err(|_| laravel::abort(404))?;
+    require_warehouse_access(user.id, warehouse_id).await?;
     Ok(inertia::render("inventory/OpnameDetail", props! { opname => item }))
 }
 
@@ -537,11 +515,13 @@ pub async fn stock_in(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<StockFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
+    require_permission(user.id, "inventory.view").await?;
+    if let Some(warehouse_id) = filters.warehouse_id {
+        require_warehouse_access(user.id, warehouse_id).await?;
     }
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
     let (movements, warehouses, _) =
-        list_stock_movements_filtered("in", filters.warehouse_id, filters.search.as_deref()).await?;
+        list_stock_movements_filtered(&allowed, "in", filters.warehouse_id, filters.search.as_deref()).await?;
     Ok(inertia::render(
         "inventory/StockMovements",
         props! {
@@ -554,10 +534,9 @@ pub async fn stock_in(
 }
 
 pub async fn create_stock_in(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
-    let (_, warehouses, products) = list_stock_movements_filtered("in", None, None).await?;
+    require_permission(user.id, "inventory.adjust").await?;
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
+    let (_, warehouses, products) = list_stock_movements_filtered(&allowed, "in", None, None).await?;
     Ok(inertia::render(
         "inventory/StockAdjustmentCreate",
         props! { direction => "in", warehouses, products },
@@ -568,9 +547,8 @@ pub async fn store_stock_in(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<StoreManualMovementForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.adjust").await?;
+    require_warehouse_access(user.id, input.warehouse_id).await?;
     record_manual_stock_movement(
         input.warehouse_id,
         input.product_id,
@@ -587,11 +565,13 @@ pub async fn stock_out(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<StockFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
+    require_permission(user.id, "inventory.view").await?;
+    if let Some(warehouse_id) = filters.warehouse_id {
+        require_warehouse_access(user.id, warehouse_id).await?;
     }
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
     let (movements, warehouses, _) =
-        list_stock_movements_filtered("out", filters.warehouse_id, filters.search.as_deref()).await?;
+        list_stock_movements_filtered(&allowed, "out", filters.warehouse_id, filters.search.as_deref()).await?;
     Ok(inertia::render(
         "inventory/StockMovements",
         props! {
@@ -604,10 +584,9 @@ pub async fn stock_out(
 }
 
 pub async fn create_stock_out(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
-    let (_, warehouses, products) = list_stock_movements_filtered("out", None, None).await?;
+    require_permission(user.id, "inventory.adjust").await?;
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
+    let (_, warehouses, products) = list_stock_movements_filtered(&allowed, "out", None, None).await?;
     Ok(inertia::render(
         "inventory/StockAdjustmentCreate",
         props! { direction => "out", warehouses, products },
@@ -618,9 +597,8 @@ pub async fn store_stock_out(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<StoreManualMovementForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.adjust").await?;
+    require_warehouse_access(user.id, input.warehouse_id).await?;
     record_manual_stock_movement(
         input.warehouse_id,
         input.product_id,
@@ -638,9 +616,7 @@ pub async fn store_product(
     session: Session,
     Valid(input): Valid<StoreProductForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
     let company_id = resolve_company_id(&session, &user).await?;
     create_inventory_product(CreateProductInput {
         company_id,
@@ -663,9 +639,7 @@ pub async fn store_supplier(
     session: Session,
     Valid(input): Valid<StoreSupplierForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
     let company_id = resolve_company_id(&session, &user).await?;
     create_inventory_supplier(CreateSupplierInput {
         company_id,
@@ -685,11 +659,14 @@ pub async fn purchases(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<PurchaseFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
 
+    if let Some(warehouse_id) = filters.warehouse_id {
+        require_warehouse_access(user.id, warehouse_id).await?;
+    }
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
     let data = list_purchases_data(
+        &allowed,
         filters.warehouse_id,
         filters.status.as_deref(),
         filters.search.as_deref(),
@@ -713,13 +690,10 @@ pub async fn purchases(
 }
 
 pub async fn create_purchase(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await?
-        && !user_has_permission(user.id, "inventory.receive").await?
-    {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
 
-    let catalog = get_purchase_catalog().await?;
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
+    let catalog = get_purchase_catalog(&allowed).await?;
 
     Ok(inertia::render(
         "inventory/PurchaseCreate",
@@ -735,11 +709,8 @@ pub async fn store_purchase(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<StorePurchaseForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await?
-        && !user_has_permission(user.id, "inventory.receive").await?
-    {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
+    require_warehouse_access(user.id, input.warehouse_id).await?;
 
     let po_id = create_purchase_order_full(
         CreatePurchaseInput {
@@ -778,11 +749,11 @@ pub async fn show_purchase(
     Authenticated(user): Authenticated<User>,
     Params(purchase_order): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
 
     let purchase = get_purchase_detail(purchase_order).await?;
+    let warehouse_id = purchase.warehouse_id.parse::<Uuid>().map_err(|_| laravel::abort(404))?;
+    require_warehouse_access(user.id, warehouse_id).await?;
 
     Ok(inertia::render("inventory/PurchaseDetail", props! { purchase }))
 }
@@ -791,17 +762,14 @@ pub async fn edit_purchase(
     Authenticated(user): Authenticated<User>,
     Params(purchase_order): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await?
-        && !user_has_permission(user.id, "inventory.receive").await?
-    {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
 
-    let (purchase_res, catalog_res) = tokio::join!(
-        get_purchase_detail(purchase_order),
-        get_purchase_catalog(),
-    );
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
+    let (purchase_res, catalog_res) =
+        tokio::join!(get_purchase_detail(purchase_order), get_purchase_catalog(&allowed),);
     let purchase = purchase_res?;
+    let warehouse_id = purchase.warehouse_id.parse::<Uuid>().map_err(|_| laravel::abort(404))?;
+    require_warehouse_access(user.id, warehouse_id).await?;
     if !purchase.can_edit {
         return Err(laravel::abort(409));
     }
@@ -823,11 +791,8 @@ pub async fn update_purchase(
     Params(purchase_order): Params<Uuid>,
     Valid(input): Valid<StorePurchaseForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await?
-        && !user_has_permission(user.id, "inventory.receive").await?
-    {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
+    require_warehouse_access(user.id, input.warehouse_id).await?;
 
     update_purchase_order(
         purchase_order,
@@ -866,13 +831,9 @@ pub async fn order_purchase(
     Authenticated(user): Authenticated<User>,
     Params(purchase_order): Params<Uuid>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await?
-        && !user_has_permission(user.id, "inventory.receive").await?
-    {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.transfer").await?;
 
-    let _ = submit_purchase_order(purchase_order, user.id).await?;
+    submit_purchase_order(purchase_order, user.id).await?;
     Ok(Redirect::back())
 }
 
@@ -881,34 +842,28 @@ pub async fn receive_purchase(
     Params(purchase_order): Params<Uuid>,
     Valid(input): Valid<ReceivePurchaseForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.receive").await?
-        && !user_has_permission(user.id, "inventory.view").await?
-    {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.receive").await?;
 
-    let _ = receive_purchase_order(purchase_order, user.id, input.delivery_note_no).await?;
-    Ok(Redirect::back())
+    // "Terima" creates the pending receipt; stock is booked by its approval.
+    let gr_id = receive_purchase_order(purchase_order, user.id, input.delivery_note_no).await?;
+    Ok(Redirect::to(format!("/inventory/receipts/{gr_id}")))
 }
 
 pub async fn cancel_purchase(
     Authenticated(user): Authenticated<User>,
     Params(purchase_order): Params<Uuid>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.manage").await?;
 
     cancel_purchase_order(purchase_order, user.id).await?;
     Ok(Redirect::back())
 }
 
 pub async fn mutations(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
 
-    let data = list_mutations_data().await?;
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
+    let data = list_mutations_data(&allowed).await?;
 
     Ok(inertia::render(
         "inventory/Mutations",
@@ -924,11 +879,10 @@ pub async fn store_transfer(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<StoreTransferForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.transfer").await?
-        && !user_has_permission(user.id, "inventory.view").await?
-    {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.transfer").await?;
+    let user_id = user.id;
+    require_warehouse_access(user_id, input.source_warehouse_id).await?;
+    require_warehouse_access(user.id, input.destination_warehouse_id).await?;
 
     create_stock_transfer(
         input.source_warehouse_id,
@@ -941,13 +895,24 @@ pub async fn store_transfer(
     Ok(Redirect::back())
 }
 
+pub async fn approve_transfer(
+    Authenticated(user): Authenticated<User>,
+    transfer: StockTransfer,
+) -> laravel::Result<Redirect> {
+    require_permission(user.id, "inventory.approve").await?;
+    require_warehouse_access(user.id, transfer.source_warehouse_id).await?;
+
+    approve_stock_transfer(transfer.id, user.id).await?;
+
+    Ok(Redirect::back())
+}
+
 pub async fn dispatch_transfer(
     Authenticated(user): Authenticated<User>,
     transfer: StockTransfer,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.transfer").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.transfer").await?;
+    require_warehouse_access(user.id, transfer.source_warehouse_id).await?;
 
     dispatch_stock_transfer(transfer.id, user.id).await?;
 
@@ -958,9 +923,8 @@ pub async fn receive_transfer(
     Authenticated(user): Authenticated<User>,
     transfer: StockTransfer,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.receive").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.receive").await?;
+    require_warehouse_access(user.id, transfer.destination_warehouse_id).await?;
 
     receive_stock_transfer(transfer.id, user.id).await?;
 
@@ -968,11 +932,10 @@ pub async fn receive_transfer(
 }
 
 pub async fn opnames(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.view").await?;
 
-    let data = list_opnames_data().await?;
+    let allowed = warehouse_ids_for_user(user.id, None).await?;
+    let data = list_opnames_data(&allowed).await?;
 
     Ok(inertia::render(
         "inventory/Opnames",
@@ -988,18 +951,19 @@ pub async fn store_opname(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<StoreOpnameForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.opname").await?
-        && !user_has_permission(user.id, "inventory.view").await?
-    {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.adjust").await?;
+    require_warehouse_access(user.id, input.warehouse_id).await?;
 
     create_stock_opname(
         input.warehouse_id,
         input.pic_name,
         input.notes,
         user.id,
-        input.items.into_iter().map(|i| (i.product_id, i.physical_qty)).collect(),
+        input
+            .items
+            .into_iter()
+            .map(|i| (i.product_id, i.physical_qty))
+            .collect(),
     )
     .await?;
 
@@ -1010,9 +974,8 @@ pub async fn approve_opname(
     Authenticated(user): Authenticated<User>,
     opname: StockOpname,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.approve").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "inventory.approve").await?;
+    require_warehouse_access(user.id, opname.warehouse_id).await?;
 
     approve_stock_opname(opname.id, user.id).await?;
 

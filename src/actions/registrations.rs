@@ -382,6 +382,8 @@ pub async fn create_booking_appointment(input: CreateBookingInput) -> laravel::R
     let branch_id = input.branch.id;
     let branch_code = input.branch.code.clone();
 
+    let (period_year, period_month) =
+        crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
     let patient = if let Some(pid) = input.patient_id {
         Patient::query()
             .filter(Patient::id.eq(pid) & Patient::deleted_at.is_null())
@@ -394,8 +396,8 @@ pub async fn create_booking_appointment(input: CreateBookingInput) -> laravel::R
             branch_id,
             &branch_code,
             DocumentType::PatientCode,
-            2026,
-            12,
+            period_year,
+            period_month,
         )
         .await?;
         let name = input
@@ -475,10 +477,7 @@ pub async fn checkin_booking_appointment(mut appointment: Appointment, actor_id:
     })
     .await?;
 
-    update!(appointment {
-        status: "checked_in",
-    })
-    .await?;
+    update!(appointment { status: "checked_in" }).await?;
 
     let _ = record_audit_log(AuditEntry {
         company_id: Some(appointment.company_id),
@@ -504,10 +503,7 @@ pub async fn cancel_booking_appointment(mut appointment: Appointment, actor_id: 
         return Err(laravel::abort(422));
     }
 
-    update!(appointment {
-        status: "cancelled",
-    })
-    .await?;
+    update!(appointment { status: "cancelled" }).await?;
 
     let _ = record_audit_log(AuditEntry {
         company_id: Some(appointment.company_id),

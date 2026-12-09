@@ -5,6 +5,11 @@
 > - Konsep HR Terpisah: [detailbisnis_hr.md](../flow/detailbisnis_hr.md)
 > - Standar UI/UX: [DESIGN.md](../DESIGN.md) & [AGENTS_UI_UX.md](../AGENTS_UI_UX.md)
 > - Standar Backend & Keamanan: [AGENTS_BACKEND.md](../AGENTS_BACKEND.md)
+>
+> **Status implementasi terkini**: kolom *Status Kode* di bawah adalah ringkasan per menu. Sumber
+> kebenaran untuk status per fase (apa yang sudah *teruji* versus masih *rencana*) ada di
+> [01-new/README.md](./01-new/README.md), dan rincian perubahan per rilis ada di
+> [CHANGELOG.md](../technical/CHANGELOG.md).
 
 ---
 
@@ -55,10 +60,10 @@ Alur inti klinik kecantikan: **Dashboard → Pendaftaran (+ Monitor TV) → Pasi
 | 1 | **Dashboard** | `/dashboard` | Semua role (tampilan adaptif per role) | Selesai (`dashboard.rs` real DB + `Index.tsx` + Sidebar Submenu + Topbar + MobileNav) | [01-dashboard.md](./menus/01-dashboard.md) |
 | 2 | **Pendaftaran & Monitor Antrean TV** | `/registrations`, `/queue-display` | Resepsionis (`E`), Dokter (`V`/Panggil), Admin Cabang (`V/E`), Data Entry (`E` izin) | Selesai (`registrations.rs` service+handler, `doctor_schedules` + `doctor_duty_sessions`, `Panggil Pasien`, & `QueueDisplay.tsx`) | [02-pendaftaran-dan-monitor-antrean.md](./menus/02-pendaftaran-dan-monitor-antrean.md) |
 | 3 | **Data Pasien & Posisi Anggota** | `/patients` | Resepsionis (`E`), Dokter (`V`), Perawat/Therapist (`V`), Apoteker (`V`), Kasir (`V`), Admin Cabang (`V`) | Selesai (`patients.rs` service+handler, `member_position`, `referred_by_patient_id`, `member_reward_ledger`, 3 tab + Modal + SelectSearch + AlertToast) | [03-data-pasien-dan-anggota.md](./menus/03-data-pasien-dan-anggota.md) |
-| 4 | **Pemeriksaan Dokter, Rekam Medis & Foto Before–After** | `/clinical/queue`, `/clinical/visits/{visit}` | Dokter (`E`), Perawat/Therapist (`V/E` terbatas), Apoteker (`V` resep) | Baseline ada — perlu Foto Before & After (Private Storage), SOAP lengkap, & Addendum terkunci | *Akan dibuat saat masuk menu 4* |
+| 4 | **Pemeriksaan Dokter, Rekam Medis & Foto Before–After** | `/clinical/queue`, `/clinical/visits/{visit}` | Dokter (`E`), Perawat/Therapist (`V/E` terbatas), Apoteker (`V` resep) | Selesai (`clinical.rs` service+handler, SOAP lengkap, foto before–after di private storage, addendum terkunci, riwayat kunjungan) | — |
 | 5 | **Tindakan / Treatment & Komisi Rekomendasi** | `/treatments/orders`, `/treatments/master`, `/treatments/commissions` | Dokter (`E`), Perawat/Beauty Therapist (`E`), Admin Cabang (`V`) | Selesai (`treatments.rs` service+handler, `commissions`, 3 halaman mandiri + Modal + SelectSearch + AlertToast) | [05-tindakan-dan-komisi-perawat.md](./menus/05-tindakan-dan-komisi-perawat.md) |
 | 6 | **Apotek & Penjualan Langsung (`BP-02`)** | `/pharmacy/orders`, `/pharmacy/direct-sales`, `/pharmacy/handovers` | Apoteker (`E`), Kasir (`V`), Admin Cabang (`V`) | Selesai (`pharmacy.rs` service+handler, blokir obat wajib resep di BP-02, `recommended_by_employee_id`, Hard Gate `paid`, 3 halaman mandiri) | [06-apotek-dan-penjualan-langsung.md](./menus/06-apotek-dan-penjualan-langsung.md) |
-| 7 | **Kasir Shift & POS** | `/pos` | Kasir (`E`), Admin Cabang (`V/A`), Keuangan (`V/A`) | Baseline ada — perlu `Open Cashier (Shift)`, `Close Cashier (Shift)`, `List Open Close Cashier`, gabungan tagihan dokter+apotek, Diskon Keseluruhan/Event/Anggota, pemakaian Saldo Anggota (% maksimal), Deposit/Paket + item luar paket, Split Payment, Kwitansi | *Akan dibuat saat masuk menu 7* |
+| 7 | **Kasir Shift & POS** | `/pos` | Kasir (`E`), Admin Cabang (`V/A`), Keuangan (`V/A`) | Selesai (`pos.rs` + `pharmacy_pos.rs`, shift open/close, tagihan dokter+apotek, diskon per baris, split payment, refund maker-checker, deposit, kwitansi, export PDF) | [07-kasir-pos.md](./menus/07-kasir-pos.md) |
 
 ---
 
@@ -66,9 +71,9 @@ Alur inti klinik kecantikan: **Dashboard → Pendaftaran (+ Monitor TV) → Pasi
 
 | No | Menu / Modul | Route Utama | Role Utama (`E`/`V`/`A`) | Status Kode Saat Ini | Dokumen Detail |
 | :---: | :--- | :--- | :--- | :--- | :--- |
-| 8 | **Keuangan (Deposit, Paket, Pendapatan, Biaya, Rekonsiliasi)** | `/finance/deposits`, `/finance/incomes`, `/finance/expenses` | Keuangan/Akunting (`E/A`), Admin Cabang (`V`), Kasir (`E` pakai), Resepsionis (`V` saldo) | Baseline ada — perlu top-up Deposit BKM, beli Paket Treatment, rekonsiliasi shift kasir, & cegah duplikasi omzet POS | *Akan dibuat saat masuk menu 8* |
-| 9 | **Persediaan, Pembelian & Penerimaan (`BP-03`)** | `/inventory/stocks`, `/inventory/mutations`, `/inventory/opnames` | Gudang/Admin Gudang (`E/A`), Apoteker (`E` apotek), Keuangan (`V`) | Baseline stok/mutasi/opname ada — perlu Master Kategori, Gudang, Pemasok, Purchase Order (PO), Penerimaan Barang (`BTB` + batch/expiry), & Maker-Checker Opname | *Akan dibuat saat masuk menu 9* |
-| 10 | **Promo & Diskon by Posisi Anggota** | `/marketing/events` | Super Admin (`E/A`), Admin Cabang (`V`), Kasir (`V`), Admin Ecommerce (`E` izin) | Baseline events ada — perlu `Diskon by Event Produk`, `Diskon by Posisi Anggota` (tiering `Reseller`, nominal `Anggota`/`Keluarga`), & setting % maksimal pemakaian Saldo Anggota | *Akan dibuat saat masuk menu 10* |
+| 8 | **Keuangan (Deposit, Paket, Pendapatan, Biaya, Rekonsiliasi)** | `/finance/deposits`, `/finance/incomes`, `/finance/expenses` | Keuangan/Akunting (`E/A`), Admin Cabang (`V`), Kasir (`E` pakai), Resepsionis (`V` saldo) | Sebagian — top-up Deposit (BKM), Pendapatan, Biaya (maker-checker), dan rekonsiliasi kasir sudah jalan. **Belum ada**: Paket Perawatan (menunggu D15–D17) dan halaman rekonsiliasi bank | [07-kasir-pos.md](./menus/07-kasir-pos.md) (deposit) |
+| 9 | **Persediaan, Pembelian & Penerimaan (`BP-03`)** | `/inventory/stocks`, `/inventory/mutations`, `/inventory/opnames` | Gudang/Admin Gudang (`E/A`), Apoteker (`E` apotek), Keuangan (`V`) | Selesai (`inventory.rs`, PO → BTB/LPB dengan batch/expiry, BKB, transfer antar gudang, Stock Opname maker-checker, harga jual). **Belum ada**: Master Kategori Produk & Master Gudang | [08-persediaan-dan-pembelian.md](./menus/08-persediaan-dan-pembelian.md) |
+| 10 | **Promo & Diskon by Posisi Anggota** | `/marketing/events` | Super Admin (`E/A`), Admin Cabang (`V`), Kasir (`V`), Admin Ecommerce (`E` izin) | Sebagian — CRUD Event, Diskon Event Produk/Tindakan, Diskon Posisi Anggota, dan penerapan promo event otomatis di checkout POS, penjualan langsung Farmasi, resep, serta billing tindakan sudah ada. **Belum**: pengaturan maksimal pemakaian Saldo Anggota, dan diskon tier/posisi anggota belum memengaruhi harga (menunggu D06–D09) | [10-promo-dan-marketing.md](./menus/10-promo-dan-marketing.md) |
 
 ---
 
@@ -76,9 +81,9 @@ Alur inti klinik kecantikan: **Dashboard → Pendaftaran (+ Monitor TV) → Pasi
 
 | No | Menu / Modul | Route Utama | Role Utama (`E`/`V`/`A`) | Status Kode Saat Ini | Dokumen Detail |
 | :---: | :--- | :--- | :--- | :--- | :--- |
-| 11 | **Laporan & Unduh Lengkap** | `/reports/...` | Owner/Super Admin (`V/E`), Keuangan (`V/E`), Admin Cabang (`V/E`), plus laporan spesifik per role | Baru ada `/reports/pharmacy-summary` — perlu Laporan Perawatan/Tindakan, Kasir & Shift, Komisi Perawat/Dokter, Persediaan, Keuangan, & Export | *Akan dibuat saat masuk menu 11* |
-| 12 | **SDM Operasional (User, Role, Jadwal Dokter, Cabang)** | `/hr/employees` | Super Admin (`E`), HR (`E`), IT Admin (`E`), Admin Cabang (`V` cabang) | Baseline `/hr/employees` ada — perlu CRUD User/Role (15+ role Gambar 2), Master Cabang, `user_branches`, & Master Jadwal Dokter (`doctor_schedules`) | *Akan dibuat saat masuk menu 12* |
-| 13 | **Pengaturan Umum, Matriks Role-Menu, & Audit Log** | `/settings/...` | Super Admin (`E`), IT Admin (`E`), Keuangan (`E` keu), Admin Cabang (`V`) | Link `/settings/company` ada di sidebar namun **belum ada route/handler** — perlu Pengaturan Umum, Matriks Permission Role-Menu dinamis dari DB, Master Tindakan & Produk, Audit Log | *Akan dibuat saat masuk menu 13* |
+| 11 | **Laporan & Unduh Lengkap** | `/reports/...` | Owner/Super Admin (`V/E`), Keuangan (`V/E`), Admin Cabang (`V/E`), plus laporan spesifik per role | Selesai (`reports.rs`, 15 laporan: penjualan apotek, tindakan, kasir/shift, komisi, persediaan, keuangan, absensi, payroll, log export) + export CSV/PDF dengan audit trail di `export_requests` | [12-laporan-dan-analitik.md](./menus/12-laporan-dan-analitik.md) |
+| 12 | **SDM Operasional (User, Role, Jadwal Dokter, Cabang)** | `/hr/employees` | Super Admin (`E`), HR (`E`), IT Admin (`E`), Admin Cabang (`V` cabang) | Selesai (`hr.rs`, CRUD karyawan/akun user, 19 role, penempatan cabang `user_branches`, master cabang, jadwal dokter + sesi jaga) | [09-sdm-dan-karyawan.md](./menus/09-sdm-dan-karyawan.md) |
+| 13 | **Pengaturan Umum, Matriks Role-Menu, & Audit Log** | `/settings/...` | Super Admin (`E`), IT Admin (`E`), Keuangan (`E` keu), Admin Cabang (`V`) | Sebagian — Matriks Hak Akses sudah ada di `/branches/permissions`, Audit Log tersimpan di `audit_logs`. **Belum ada**: halaman Pengaturan Umum klinik (belum ada route `/settings/*`) | — |
 
 ---
 
@@ -86,7 +91,7 @@ Alur inti klinik kecantikan: **Dashboard → Pendaftaran (+ Monitor TV) → Pasi
 
 | No | Menu / Modul | Route Utama | Role Utama (`E`/`V`/`A`) | Status Kode Saat Ini | Dokumen Detail |
 | :---: | :--- | :--- | :--- | :--- | :--- |
-| 14 | **Ecommerce CMS** | `/ecommerce/allocations` | Admin Ecommerce (`E`), Super Admin (`V`) | Baseline alokasi ada — perlu sinkronisasi katalog & order online | *Akan dibuat saat masuk menu 14* |
+| 14 | **Ecommerce CMS** | `/ecommerce/allocations` | Admin Ecommerce (`E`), Super Admin (`V`) | Selesai (`ecommerce.rs`, katalog/CMS, alokasi stok ecommerce, order online + ubah status) | [11-ecommerce-dan-cms.md](./menus/11-ecommerce-dan-cms.md) |
 | 15 | **Sistem HR Penuh (Terpisah)** | Modul/Layanan Terpisah | HR (`E`), Owner (`V/A`) | Hanya dokumen konsep di [detailbisnis_hr.md](../flow/detailbisnis_hr.md) — **tidak diimplementasikan** di fase klinik inti | [detailbisnis_hr.md](../flow/detailbisnis_hr.md) |
 
 ---

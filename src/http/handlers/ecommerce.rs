@@ -5,12 +5,11 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 
 use crate::actions::ecommerce::{
-    CreateOnlineOrderLine, create_cms_content, create_online_order, delete_cms_content,
-    delete_online_allocation, get_online_order_detail, list_allocations_data,
-    list_cms_contents_data, list_online_order_products, list_online_orders_data,
-    toggle_cms_content, update_online_order_status, upsert_online_allocation,
+    CreateOnlineOrderLine, create_cms_content, create_online_order, delete_cms_content, delete_online_allocation,
+    get_online_order_detail, list_allocations_data, list_cms_contents_data, list_online_order_products,
+    list_online_orders_data, toggle_cms_content, update_online_order_status, upsert_online_allocation,
 };
-use crate::actions::rbac::user_has_permission;
+use crate::actions::rbac::{require_permission, require_warehouse_access, warehouse_ids_for_user};
 use crate::models::User;
 
 #[laravel::query]
@@ -105,11 +104,14 @@ pub async fn allocations(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<AllocationFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "ecommerce.manage").await?;
 
-    let data = list_allocations_data(filters.warehouse_id, filters.search.as_deref()).await?;
+    let company_id = resolve_company_id(&user).await?;
+    if let Some(warehouse_id) = filters.warehouse_id {
+        require_warehouse_access(user.id, warehouse_id).await?;
+    }
+    let allowed = warehouse_ids_for_user(user.id, Some(company_id)).await?;
+    let data = list_allocations_data(company_id, &allowed, filters.warehouse_id, filters.search.as_deref()).await?;
     Ok(inertia::render(
         "ecommerce/Allocations",
         props! {
@@ -129,11 +131,11 @@ pub async fn store_allocation(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<UpsertAllocationForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "ecommerce.manage").await?;
 
-    upsert_online_allocation(input.warehouse_id, input.product_id, input.allocated_qty).await?;
+    let company_id = resolve_company_id(&user).await?;
+    require_warehouse_access(user.id, input.warehouse_id).await?;
+    upsert_online_allocation(company_id, input.warehouse_id, input.product_id, input.allocated_qty).await?;
     Ok(Redirect::back())
 }
 
@@ -141,11 +143,10 @@ pub async fn delete_allocation(
     Authenticated(user): Authenticated<User>,
     Params(allocation): Params<Uuid>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "ecommerce.manage").await?;
 
-    delete_online_allocation(allocation).await?;
+    let company_id = resolve_company_id(&user).await?;
+    delete_online_allocation(allocation, company_id).await?;
     Ok(Redirect::back())
 }
 
@@ -153,11 +154,11 @@ pub async fn orders(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<OnlineOrderFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "ecommerce.manage").await?;
 
+    let company_id = resolve_company_id(&user).await?;
     let data = list_online_orders_data(
+        company_id,
         filters.payment_status.as_deref(),
         filters.fulfillment_status.as_deref(),
         filters.search.as_deref(),
@@ -179,11 +180,10 @@ pub async fn orders(
 }
 
 pub async fn create_order(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "ecommerce.manage").await?;
 
-    let products = list_online_order_products().await?;
+    let company_id = resolve_company_id(&user).await?;
+    let products = list_online_order_products(company_id).await?;
     Ok(inertia::render("ecommerce/OrderCreate", props! { products }))
 }
 
@@ -191,9 +191,7 @@ pub async fn store_order(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<StoreOnlineOrderForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "ecommerce.manage").await?;
 
     let company_id = resolve_company_id(&user).await?;
     let order_id = create_online_order(
@@ -219,11 +217,10 @@ pub async fn show_order(
     Authenticated(user): Authenticated<User>,
     Params(order): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "ecommerce.manage").await?;
 
-    let data = get_online_order_detail(order).await?;
+    let company_id = resolve_company_id(&user).await?;
+    let data = get_online_order_detail(order, company_id).await?;
     Ok(inertia::render(
         "ecommerce/OrderDetail",
         props! {
@@ -238,12 +235,12 @@ pub async fn update_order_status(
     Params(order): Params<Uuid>,
     Valid(input): Valid<UpdateOnlineOrderStatusForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "ecommerce.manage").await?;
 
+    let company_id = resolve_company_id(&user).await?;
     update_online_order_status(
         order,
+        company_id,
         input.payment_status,
         input.fulfillment_status,
         input.tracking_number,
@@ -252,15 +249,11 @@ pub async fn update_order_status(
     Ok(Redirect::back())
 }
 
-pub async fn cms(
-    Authenticated(user): Authenticated<User>,
-    Query(filters): Query<CmsFilters>,
-) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+pub async fn cms(Authenticated(user): Authenticated<User>, Query(filters): Query<CmsFilters>) -> laravel::Result<Page> {
+    require_permission(user.id, "ecommerce.manage").await?;
 
-    let contents = list_cms_contents_data(filters.content_type.as_deref()).await?;
+    let company_id = resolve_company_id(&user).await?;
+    let contents = list_cms_contents_data(company_id, filters.content_type.as_deref()).await?;
     Ok(inertia::render(
         "ecommerce/Cms",
         props! {
@@ -274,9 +267,7 @@ pub async fn store_cms(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<StoreCmsForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "ecommerce.manage").await?;
 
     let company_id = resolve_company_id(&user).await?;
     let _ = create_cms_content(
@@ -298,11 +289,10 @@ pub async fn toggle_cms(
     Authenticated(user): Authenticated<User>,
     Params(content): Params<Uuid>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "ecommerce.manage").await?;
 
-    toggle_cms_content(content).await?;
+    let company_id = resolve_company_id(&user).await?;
+    toggle_cms_content(content, company_id).await?;
     Ok(Redirect::back())
 }
 
@@ -310,10 +300,9 @@ pub async fn delete_cms(
     Authenticated(user): Authenticated<User>,
     Params(content): Params<Uuid>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "inventory.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "ecommerce.manage").await?;
 
-    delete_cms_content(content).await?;
+    let company_id = resolve_company_id(&user).await?;
+    delete_cms_content(content, company_id).await?;
     Ok(Redirect::back())
 }

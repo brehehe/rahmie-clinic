@@ -4,10 +4,9 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 
 use crate::actions::finance::{
-    create_expense_record, create_income_record, list_expenses_data, list_incomes_data,
-    update_expense_status,
+    create_expense_record, create_income_record, list_expenses_data, list_incomes_data, update_expense_status,
 };
-use crate::actions::rbac::{user_has_branch_access, user_has_permission};
+use crate::actions::rbac::{require_permission, user_has_branch_access, user_has_permission};
 use crate::models::{Branch, Expense, User};
 
 #[laravel::query]
@@ -52,7 +51,7 @@ pub async fn incomes(
     session: Session,
     Query(filters): Query<FinanceFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "deposits.view").await? {
+    if !user_has_permission(user.id, "finance.manage").await? && !user_has_permission(user.id, "deposits.view").await? {
         return Err(laravel::abort(403));
     }
 
@@ -63,12 +62,7 @@ pub async fn incomes(
         return Err(laravel::abort(403));
     }
 
-    let data = list_incomes_data(
-        branch_id,
-        filters.search.as_deref(),
-        filters.category_id.as_deref(),
-    )
-    .await?;
+    let data = list_incomes_data(branch_id, filters.search.as_deref(), filters.category_id.as_deref()).await?;
 
     Ok(inertia::render(
         "finance/Incomes",
@@ -90,9 +84,7 @@ pub async fn store_income(
     session: Session,
     Valid(input): Valid<StoreIncomeForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "deposits.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "finance.manage").await?;
 
     let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(422))?;
     if !user_has_branch_access(user.id, branch_id).await? {
@@ -124,7 +116,7 @@ pub async fn expenses(
     session: Session,
     Query(filters): Query<FinanceFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "deposits.view").await? {
+    if !user_has_permission(user.id, "finance.manage").await? && !user_has_permission(user.id, "deposits.view").await? {
         return Err(laravel::abort(403));
     }
 
@@ -164,9 +156,7 @@ pub async fn store_expense(
     session: Session,
     Valid(input): Valid<StoreExpenseForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "deposits.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "finance.manage").await?;
 
     let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(422))?;
     if !user_has_branch_access(user.id, branch_id).await? {
@@ -192,13 +182,8 @@ pub async fn store_expense(
     Ok(Redirect::back())
 }
 
-pub async fn approve_expense(
-    Authenticated(user): Authenticated<User>,
-    expense: Expense,
-) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "deposits.view").await? {
-        return Err(laravel::abort(403));
-    }
+pub async fn approve_expense(Authenticated(user): Authenticated<User>, expense: Expense) -> laravel::Result<Redirect> {
+    require_permission(user.id, "finance.approve").await?;
     if !user_has_branch_access(user.id, expense.branch_id).await? {
         return Err(laravel::abort(403));
     }
@@ -207,13 +192,8 @@ pub async fn approve_expense(
     Ok(Redirect::back())
 }
 
-pub async fn reject_expense(
-    Authenticated(user): Authenticated<User>,
-    expense: Expense,
-) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "deposits.view").await? {
-        return Err(laravel::abort(403));
-    }
+pub async fn reject_expense(Authenticated(user): Authenticated<User>, expense: Expense) -> laravel::Result<Redirect> {
+    require_permission(user.id, "finance.approve").await?;
     if !user_has_branch_access(user.id, expense.branch_id).await? {
         return Err(laravel::abort(403));
     }

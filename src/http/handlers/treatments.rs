@@ -2,7 +2,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 
-use crate::actions::rbac::{user_has_branch_access, user_has_permission};
+use crate::actions::rbac::{require_permission, user_has_branch_access, user_has_permission};
 use crate::actions::treatments::{
     complete_treatment_order, create_master_treatment, list_commissions_data, list_master_treatments,
     list_treatment_orders_data, start_treatment_order,
@@ -69,12 +69,7 @@ pub async fn index(
         return Err(laravel::abort(403));
     }
 
-    let data = list_treatment_orders_data(
-        branch_id,
-        filters.search.as_deref(),
-        filters.status.as_deref(),
-    )
-    .await?;
+    let data = list_treatment_orders_data(branch_id, filters.search.as_deref(), filters.status.as_deref()).await?;
 
     Ok(inertia::render(
         "treatments/Index",
@@ -96,9 +91,7 @@ pub async fn start(
     order: TreatmentOrder,
     Valid(input): Valid<StartTreatmentInput>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "treatments.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "treatments.execute").await?;
     if !user_has_branch_access(user.id, order.branch_id).await? {
         return Err(laravel::abort(403));
     }
@@ -112,9 +105,7 @@ pub async fn complete(
     order: TreatmentOrder,
     Valid(input): Valid<CompleteTreatmentInput>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "treatments.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "treatments.execute").await?;
     if !user_has_branch_access(user.id, order.branch_id).await? {
         return Err(laravel::abort(403));
     }
@@ -151,9 +142,7 @@ pub async fn store_master(
     session: Session,
     Valid(input): Valid<StoreMasterTreatmentInput>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "treatments.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "treatments.manage").await?;
 
     let company_id = if let Some(cid) = user.company_id {
         cid
@@ -187,9 +176,7 @@ pub async fn commissions(
     session: Session,
     Query(filters): Query<TreatmentFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "treatments.view").await?
-        && !user_has_permission(user.id, "reports.view").await?
-    {
+    if !user_has_permission(user.id, "treatments.view").await? && !user_has_permission(user.id, "reports.view").await? {
         return Err(laravel::abort(403));
     }
 
@@ -200,12 +187,7 @@ pub async fn commissions(
         return Err(laravel::abort(403));
     }
 
-    let data = list_commissions_data(
-        branch_id,
-        filters.search.as_deref(),
-        filters.status.as_deref(),
-    )
-    .await?;
+    let data = list_commissions_data(branch_id, filters.search.as_deref(), filters.status.as_deref()).await?;
 
     Ok(inertia::render(
         "treatments/Commissions",

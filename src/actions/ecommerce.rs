@@ -110,9 +110,16 @@ pub struct CmsContentRow {
 }
 
 pub async fn list_allocations_data(
+    company_id: Uuid,
+    allowed_warehouses: &[Uuid],
     warehouse_id: Option<Uuid>,
     search: Option<&str>,
 ) -> laravel::Result<AllocationsPageData> {
+    let scoped_warehouses = if allowed_warehouses.is_empty() {
+        None
+    } else {
+        Some(allowed_warehouses.to_vec())
+    };
     let search_pattern = search
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -136,9 +143,14 @@ pub async fn list_allocations_data(
                         osa.allocated_qty,
                         osa.updated_at::text AS updated_at
                  FROM online_stock_allocations osa
-                 LEFT JOIN warehouses w ON w.id = osa.warehouse_id
-                 LEFT JOIN products p ON p.id = osa.product_id
-                 WHERE ({warehouse_id}::uuid IS NULL OR osa.warehouse_id = {warehouse_id})
+                 INNER JOIN warehouses w ON w.id = osa.warehouse_id
+                 INNER JOIN products p ON p.id = osa.product_id
+                 WHERE w.company_id = {company_id}
+                   AND ({warehouse_id}::uuid IS NULL OR osa.warehouse_id = {warehouse_id})
+                   AND (
+                     {scoped_warehouses}::uuid[] IS NULL
+                     OR osa.warehouse_id = ANY({scoped_warehouses}::uuid[])
+                   )
                    AND (
                      {search_pattern}::text IS NULL
                      OR p.name ILIKE {search_pattern}
@@ -156,8 +168,14 @@ pub async fn list_allocations_data(
             db::query!(
                 "SELECT COUNT(*)::bigint AS total_skus,
                         COALESCE(SUM(allocated_qty), 0)::bigint AS total_allocated,
-                        COUNT(DISTINCT warehouse_id)::bigint AS total_warehouses
-                 FROM online_stock_allocations"
+                        COUNT(DISTINCT osa.warehouse_id)::bigint AS total_warehouses
+                 FROM online_stock_allocations osa
+                 INNER JOIN warehouses w ON w.id = osa.warehouse_id
+                 WHERE w.company_id = {company_id}
+                   AND (
+                     {scoped_warehouses}::uuid[] IS NULL
+                     OR osa.warehouse_id = ANY({scoped_warehouses}::uuid[])
+                   )"
             )
             .select()
             .await
@@ -167,7 +185,11 @@ pub async fn list_allocations_data(
         async {
             db::query!(
                 "SELECT id::text AS id, name, warehouse_type AS extra, 0.0::float8 AS price
-                 FROM warehouses WHERE is_active = TRUE AND deleted_at IS NULL ORDER BY name ASC"
+                 FROM warehouses
+                 WHERE is_active = TRUE AND deleted_at IS NULL
+                   AND company_id = {company_id}
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR id = ANY({scoped_warehouses}::uuid[]))
+                 ORDER BY name ASC"
             )
             .select()
             .await
@@ -176,7 +198,9 @@ pub async fn list_allocations_data(
         async {
             db::query!(
                 "SELECT id::text AS id, name, sku AS extra, COALESCE(sell_price, 0)::float8 AS price
-                 FROM products WHERE is_active = TRUE AND deleted_at IS NULL ORDER BY name ASC LIMIT 120"
+                 FROM products
+                 WHERE is_active = TRUE AND deleted_at IS NULL AND company_id = {company_id}
+                 ORDER BY name ASC LIMIT 120"
             )
             .select()
             .await
@@ -236,6 +260,7 @@ pub async fn list_allocations_data(
 }
 
 pub async fn upsert_online_allocation(
+    company_id: Uuid,
     warehouse_id: Uuid,
     product_id: Uuid,
     allocated_qty: i32,
@@ -243,6 +268,21 @@ pub async fn upsert_online_allocation(
     if allocated_qty < 0 {
         return Err(laravel::abort(422));
     }
+
+    let owns_warehouse: bool =
+        db::query!("SELECT EXISTS(SELECT 1 FROM warehouses WHERE id = {warehouse_id} AND company_id = {company_id})")
+            .scalar()
+            .await?
+            .unwrap_or(false);
+    let owns_product: bool =
+        db::query!("SELECT EXISTS(SELECT 1 FROM products WHERE id = {product_id} AND company_id = {company_id})")
+            .scalar()
+            .await?
+            .unwrap_or(false);
+    if !owns_warehouse || !owns_product {
+        return Err(laravel::abort(404));
+    }
+
     let id = laravel::str::uuid7();
     let now = laravel::now();
     db::query!(
@@ -257,10 +297,16 @@ pub async fn upsert_online_allocation(
     Ok(())
 }
 
-pub async fn delete_online_allocation(allocation_id: Uuid) -> laravel::Result<()> {
-    let deleted = db::query!("DELETE FROM online_stock_allocations WHERE id = {allocation_id}")
-        .update()
-        .await?;
+pub async fn delete_online_allocation(allocation_id: Uuid, company_id: Uuid) -> laravel::Result<()> {
+    let deleted = db::query!(
+        "DELETE FROM online_stock_allocations osa
+         USING warehouses w
+         WHERE osa.id = {allocation_id}
+           AND w.id = osa.warehouse_id
+           AND w.company_id = {company_id}"
+    )
+    .update()
+    .await?;
     if deleted == 0 {
         return Err(laravel::abort(404));
     }
@@ -268,6 +314,7 @@ pub async fn delete_online_allocation(allocation_id: Uuid) -> laravel::Result<()
 }
 
 pub async fn list_online_orders_data(
+    company_id: Uuid,
     payment_status: Option<&str>,
     fulfillment_status: Option<&str>,
     search: Option<&str>,
@@ -293,7 +340,8 @@ pub async fn list_online_orders_data(
                         payment_status, fulfillment_status, tracking_number,
                         created_at::text AS created_at
                  FROM online_orders
-                 WHERE ({ps_filter}::text IS NULL OR LOWER(payment_status) = {ps_filter})
+                 WHERE company_id = {company_id}
+                   AND ({ps_filter}::text IS NULL OR LOWER(payment_status) = {ps_filter})
                    AND ({fs_filter}::text IS NULL OR LOWER(fulfillment_status) = {fs_filter})
                    AND (
                      {search_pattern}::text IS NULL
@@ -314,7 +362,8 @@ pub async fn list_online_orders_data(
                         COUNT(*) FILTER (WHERE payment_status = 'pending')::bigint AS pending_payment_count,
                         COUNT(*) FILTER (WHERE fulfillment_status IN ('pending', 'packing'))::bigint AS packing_or_pending_count,
                         COALESCE(SUM(grand_total) FILTER (WHERE payment_status = 'paid'), 0)::float8 AS total_revenue
-                 FROM online_orders"
+                 FROM online_orders
+                 WHERE company_id = {company_id}"
             )
             .select()
             .await
@@ -356,10 +405,12 @@ pub async fn list_online_orders_data(
     Ok(OnlineOrdersPageData { orders, summary })
 }
 
-pub async fn list_online_order_products() -> laravel::Result<Vec<EcommerceOption>> {
+pub async fn list_online_order_products(company_id: Uuid) -> laravel::Result<Vec<EcommerceOption>> {
     let rows = db::query!(
         "SELECT id::text AS id, name, sku AS extra, COALESCE(sell_price, 0)::float8 AS price
-         FROM products WHERE is_active = TRUE AND deleted_at IS NULL ORDER BY name ASC LIMIT 120"
+         FROM products
+         WHERE is_active = TRUE AND deleted_at IS NULL AND company_id = {company_id}
+         ORDER BY name ASC LIMIT 120"
     )
     .select()
     .await
@@ -445,7 +496,7 @@ pub async fn create_online_order(
     Ok(order_id)
 }
 
-pub async fn get_online_order_detail(order_id: Uuid) -> laravel::Result<OnlineOrderDetailData> {
+pub async fn get_online_order_detail(order_id: Uuid, company_id: Uuid) -> laravel::Result<OnlineOrderDetailData> {
     let (order_opt, item_rows) = tokio::join!(
         async {
             db::query!(
@@ -453,7 +504,7 @@ pub async fn get_online_order_detail(order_id: Uuid) -> laravel::Result<OnlineOr
                         COALESCE(grand_total, 0)::float8 AS grand_total,
                         payment_status, fulfillment_status, tracking_number,
                         created_at::text AS created_at
-                 FROM online_orders WHERE id = {order_id} LIMIT 1"
+                 FROM online_orders WHERE id = {order_id} AND company_id = {company_id} LIMIT 1"
             )
             .select()
             .await
@@ -503,12 +554,17 @@ pub async fn get_online_order_detail(order_id: Uuid) -> laravel::Result<OnlineOr
 
 pub async fn update_online_order_status(
     order_id: Uuid,
+    company_id: Uuid,
     payment_status: Option<String>,
     fulfillment_status: Option<String>,
     tracking_number: Option<String>,
 ) -> laravel::Result<()> {
     let now = laravel::now();
-    let clean_resi = tracking_number.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let clean_resi = tracking_number
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let updated = db::query!(
         "UPDATE online_orders
@@ -516,7 +572,7 @@ pub async fn update_online_order_status(
              fulfillment_status = COALESCE({fulfillment_status}, fulfillment_status),
              tracking_number = COALESCE({clean_resi}, tracking_number),
              updated_at = {now}
-         WHERE id = {order_id}"
+         WHERE id = {order_id} AND company_id = {company_id}"
     )
     .update()
     .await?;
@@ -527,7 +583,10 @@ pub async fn update_online_order_status(
     Ok(())
 }
 
-pub async fn list_cms_contents_data(content_type: Option<&str>) -> laravel::Result<Vec<CmsContentRow>> {
+pub async fn list_cms_contents_data(
+    company_id: Uuid,
+    content_type: Option<&str>,
+) -> laravel::Result<Vec<CmsContentRow>> {
     let ct_filter = content_type
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "all")
@@ -537,7 +596,8 @@ pub async fn list_cms_contents_data(content_type: Option<&str>) -> laravel::Resu
         "SELECT id::text AS id, content_type, title, slug, summary, body, image_url,
                 sort_order, is_published, updated_at::text AS updated_at
          FROM cms_contents
-         WHERE ({ct_filter}::text IS NULL OR LOWER(content_type) = {ct_filter})
+         WHERE company_id = {company_id}
+           AND ({ct_filter}::text IS NULL OR LOWER(content_type) = {ct_filter})
          ORDER BY sort_order ASC, updated_at DESC
          LIMIT 100"
     )
@@ -562,6 +622,7 @@ pub async fn list_cms_contents_data(content_type: Option<&str>) -> laravel::Resu
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create_cms_content(
     company_id: Uuid,
     content_type: String,
@@ -589,9 +650,21 @@ pub async fn create_cms_content(
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                 .collect::<String>()
         });
-    let clean_summary = summary.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let clean_body = body.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let clean_img = image_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let clean_summary = summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_body = body
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_img = image_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let id = laravel::str::uuid7();
     let now = laravel::now();
 
@@ -609,10 +682,12 @@ pub async fn create_cms_content(
     Ok(id)
 }
 
-pub async fn toggle_cms_content(content_id: Uuid) -> laravel::Result<()> {
+pub async fn toggle_cms_content(content_id: Uuid, company_id: Uuid) -> laravel::Result<()> {
     let now = laravel::now();
     let updated = db::query!(
-        "UPDATE cms_contents SET is_published = NOT is_published, updated_at = {now} WHERE id = {content_id}"
+        "UPDATE cms_contents
+         SET is_published = NOT is_published, updated_at = {now}
+         WHERE id = {content_id} AND company_id = {company_id}"
     )
     .update()
     .await?;
@@ -622,8 +697,8 @@ pub async fn toggle_cms_content(content_id: Uuid) -> laravel::Result<()> {
     Ok(())
 }
 
-pub async fn delete_cms_content(content_id: Uuid) -> laravel::Result<()> {
-    let deleted = db::query!("DELETE FROM cms_contents WHERE id = {content_id}")
+pub async fn delete_cms_content(content_id: Uuid, company_id: Uuid) -> laravel::Result<()> {
+    let deleted = db::query!("DELETE FROM cms_contents WHERE id = {content_id} AND company_id = {company_id}")
         .update()
         .await?;
     if deleted == 0 {

@@ -233,6 +233,7 @@ pub struct StockOpnameItem {
     pub id: Uuid,
     pub stock_opname_id: Uuid,
     pub product_id: Uuid,
+    pub product_batch_id: Option<Uuid>,
     pub system_qty: i32,
     pub physical_qty: i32,
     pub variance_qty: i32,

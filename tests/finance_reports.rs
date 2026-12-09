@@ -96,5 +96,39 @@ async fn finance_report_preserves_totals_and_branch_scope() -> laravel::Result<(
         .has_count("rows", 0)
         .equals("pagination.total", 6);
 
+    app.scope(async || {
+        let actor_id = user.id;
+        db::query!(
+            "INSERT INTO payments (id, branch_id, payment_number, idempotency_key, payment_method,
+                                   amount, status, paid_at, processed_by)
+             SELECT gen_random_uuid(), {branch_id}, 'FIN-SPARSE-' || n || '-' || day_offset,
+                    'FIN-SPARSE-' || n || '-' || day_offset, 'cash', 2.25, 'succeeded',
+                    '2050-01-01'::timestamp + n * interval '5 days'
+                        + day_offset * interval '1 day' + paid_time, {actor_id}
+             FROM generate_series(0, 32) n
+             CROSS JOIN (VALUES (0, interval '7 hours'), (1, interval '06:59:59.999999'))
+                AS payments_by_day(day_offset, paid_time)"
+        )
+        .update()
+        .await
+    })
+    .await?;
+
+    app.get(format!(
+        "/reports/finance?branch_id={branch_id}&start_date=2050-01-01&end_date=2050-06-15"
+    ))
+    .acting_as(&user)
+    .await
+    .assert_ok()
+    .assert_inertia()
+    .equals("pagination.total", 66)
+    .equals("summary.invoiceRevenue", 148.5)
+    .equals("method_breakdown.0.txCount", 66)
+    .has_count("chart_series", 31)
+    .equals("chart_series.0.date", "2050-01-11")
+    .equals("chart_series.0.income", 4.5)
+    .equals("chart_series.30.date", "2050-06-10")
+    .equals("chart_series.30.income", 4.5);
+
     Ok(())
 }

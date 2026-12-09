@@ -8,9 +8,9 @@ use laravel::time::civil::Date;
 
 use crate::actions::clinical::{
     ExaminationInput, PhotoUploadLine, PrescriptionIngredient, PrescriptionLine, TreatmentOrderLine,
-    add_medical_record_addendum, add_medical_record_photo, delete_medical_record_photo,
-    get_examination_workspace, list_clinical_followups, list_clinical_history,
-    list_clinical_patients, list_clinical_prescriptions, save_examination,
+    add_medical_record_addendum, add_medical_record_photo, clinical_photo_for_view, delete_medical_record_photo,
+    get_examination_workspace, list_clinical_followups, list_clinical_history, list_clinical_patients,
+    list_clinical_prescriptions, save_examination,
 };
 use crate::actions::rbac::{user_has_branch_access, user_has_permission};
 use crate::models::{Branch, MedicalRecord, Treatment, User, Visit, VisitStatus};
@@ -179,10 +179,10 @@ async fn render_clinical_workspace(
         .and_then(|s| s.parse::<Uuid>().ok())
         .or(user.default_branch_id);
 
-    if let Some(bid) = branch_id {
-        if !user_has_branch_access(user.id, bid).await? {
-            return Err(laravel::abort(403));
-        }
+    if let Some(bid) = branch_id
+        && !user_has_branch_access(user.id, bid).await?
+    {
+        return Err(laravel::abort(403));
     }
 
     let (queue, history, patients, prescriptions, followups) = tokio::join!(
@@ -191,10 +191,7 @@ async fn render_clinical_workspace(
                 Visit::query()
                     .filter(
                         Visit::branch_id.eq(bid)
-                            & Visit::status.is_in([
-                                VisitStatus::Waiting.as_str(),
-                                VisitStatus::InExamination.as_str(),
-                            ]),
+                            & Visit::status.is_in([VisitStatus::Waiting.as_str(), VisitStatus::InExamination.as_str()]),
                     )
                     .with(Visit::patient)
                     .order_by(Visit::queue_number.asc())
@@ -258,9 +255,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, visit: Visit) -> lar
     let visit_with_patient = visit_res?.ok_or_else(|| laravel::abort(404))?;
     let record = record_res?;
     let record_id = record.as_ref().map(|r| r.id);
-    let branch_name = branch_res?
-        .map(|b| b.name)
-        .unwrap_or_else(|| "Klinik".to_string());
+    let branch_name = branch_res?.map(|b| b.name).unwrap_or_else(|| "Klinik".to_string());
 
     let workspace = get_examination_workspace(visit.id, visit.patient_id, record_id).await;
 
@@ -381,7 +376,7 @@ pub async fn store(
     })
     .await?;
 
-    Ok(Redirect::to(&format!("/clinical/visits/{visit_id}")))
+    Ok(Redirect::to(format!("/clinical/visits/{visit_id}")))
 }
 
 pub async fn store_photo(
@@ -405,7 +400,7 @@ pub async fn store_photo(
     )
     .await?;
 
-    Ok(Redirect::to(&format!("/clinical/visits/{}", visit.id)))
+    Ok(Redirect::to(format!("/clinical/visits/{}", visit.id)))
 }
 
 pub async fn destroy_photo(
@@ -420,7 +415,7 @@ pub async fn destroy_photo(
         return Err(laravel::abort(404));
     }
     delete_medical_record_photo(visit.id, input.photo_id).await?;
-    Ok(Redirect::to(&format!("/clinical/visits/{}", visit.id)))
+    Ok(Redirect::to(format!("/clinical/visits/{}", visit.id)))
 }
 
 pub async fn store_addendum(
@@ -445,5 +440,26 @@ pub async fn store_addendum(
     )
     .await?;
 
-    Ok(Redirect::to(&format!("/clinical/visits/{}", visit.id)))
+    Ok(Redirect::to(format!("/clinical/visits/{}", visit.id)))
+}
+
+/// Serves a clinical photo only to authorized clinical users of the visit's branch.
+pub async fn photo(
+    Authenticated(user): Authenticated<User>,
+    Params(photo_id): Params<Uuid>,
+) -> laravel::Result<laravel::http::Response> {
+    if !user_has_permission(user.id, "medical_records.view").await? {
+        return Err(laravel::abort(403));
+    }
+
+    let (branch_id, content_type, bytes) = clinical_photo_for_view(photo_id).await?;
+    if !user_has_branch_access(user.id, branch_id).await? {
+        return Err(laravel::abort(404));
+    }
+
+    Ok(laravel::storage::Bytes::from(bytes).into_response().with_headers([
+        ("content-type", content_type),
+        ("cache-control", "private, no-store".to_string()),
+        ("x-content-type-options", "nosniff".to_string()),
+    ]))
 }

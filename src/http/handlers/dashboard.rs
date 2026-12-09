@@ -14,11 +14,7 @@ pub struct DashboardQuery {
     pub month: Option<String>,
 }
 
-pub async fn show(
-    auth: Auth<User>,
-    session: Session,
-    Query(query): Query<DashboardQuery>,
-) -> laravel::Result<Page> {
+pub async fn show(auth: Auth<User>, session: Session, Query(query): Query<DashboardQuery>) -> laravel::Result<Page> {
     let user = auth
         .user()
         .await?

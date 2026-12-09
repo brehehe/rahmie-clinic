@@ -16,6 +16,9 @@ pub fn configure() -> ApplicationBuilder {
             ("BROADCAST_CONNECTION", "discard"),
             ("CACHE_STORE", "memory"),
             ("FEATURE_STORE", "memory"),
+            // Business rules still under a `[TBD]` decision ship switched off. The suite opts in
+            // per rule so the mechanism stays covered while production defaults to off.
+            ("FEATURE_REFERRAL_REWARD", "true"),
             ("INERTIA_SSR", "false"),
             ("MAIL_MAILER", "log"),
             ("OTEL_SDK_DISABLED", "true"),

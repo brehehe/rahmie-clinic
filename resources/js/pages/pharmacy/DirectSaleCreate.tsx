@@ -302,9 +302,14 @@ export default function DirectSaleCreate({
                     </div>
 
                     <div className="mt-5 flex items-center justify-between border-t border-[var(--color-border)] pt-4">
-                        <span className="text-sm font-medium text-[var(--color-text-secondary)]">
-                            Total Tagihan OTC
-                        </span>
+                        <div>
+                            <span className="text-sm font-medium text-[var(--color-text-secondary)]">
+                                Total Sebelum Diskon
+                            </span>
+                            <p className="text-xs text-[var(--color-text-secondary)]">
+                                Promo produk aktif diterapkan otomatis saat transaksi dibuat.
+                            </p>
+                        </div>
                         <span className="text-lg font-bold tabular-nums text-[var(--color-primary)]">
                             <Money amount={total} />
                         </span>

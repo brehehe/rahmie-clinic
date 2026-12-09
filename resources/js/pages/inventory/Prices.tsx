@@ -19,6 +19,11 @@ interface ProductPriceRow {
     sellPrice: number;
 }
 
+const marginPercent = new Intl.NumberFormat('id-ID', {
+    style: 'percent',
+    maximumFractionDigits: 2,
+});
+
 export default function InventoryPrices({
     products,
     filters,
@@ -97,8 +102,26 @@ export default function InventoryPrices({
             header: 'Margin',
             align: 'right',
             render: (r) => {
-                const d = drafts[r.id] ?? { buy: r.purchasePrice, sell: r.sellPrice };
-                return <Money amount={d.sell - d.buy} />;
+                const { buy, sell } = drafts[r.id] ?? {
+                    buy: Math.round(r.purchasePrice),
+                    sell: Math.round(r.sellPrice),
+                };
+                const margin = sell - buy;
+                return (
+                    <div className="whitespace-nowrap">
+                        <Money amount={margin} />
+                        <span className="block text-xs text-slate-600">
+                            {sell > 0 ? (
+                                marginPercent.format(margin / sell)
+                            ) : (
+                                <>
+                                    <span aria-hidden="true">—</span>
+                                    <span className="sr-only">Persentase margin tidak tersedia</span>
+                                </>
+                            )}
+                        </span>
+                    </div>
+                );
             },
         },
         {

@@ -333,7 +333,10 @@ export function PosInvoiceEditorModal({
                 </div>
 
                 <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm">
-                    <span className="font-medium text-slate-600">Total Tagihan</span>
+                    <div>
+                        <span className="font-medium text-slate-600">Total Sebelum Diskon</span>
+                        <p className="text-[11px] text-slate-500">Promo aktif diterapkan otomatis saat disimpan.</p>
+                    </div>
                     <span className="text-base font-bold text-[#1778c2] tabular-nums">
                         <Money amount={grandTotal} />
                     </span>

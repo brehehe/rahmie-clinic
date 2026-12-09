@@ -12,6 +12,7 @@ use crate::actions::audit_logs::{AuditEntry, record_audit_log};
 use crate::actions::document_sequences::next_document_number;
 use crate::models::{Branch, CashierSession, Deposit, Invoice, InvoiceItem, InvoiceStatus, Patient, ProductStock};
 use crate::support::document_number::DocumentType;
+use crate::support::promotions::{active_promotion_rules, resolve_discount};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -318,7 +319,7 @@ pub async fn get_pos_workspace_data(
             .await?;
         let mut search_filter = Invoice::invoice_number.like(&pattern);
         if !matching_patient_ids.is_empty() {
-            search_filter = search_filter | Invoice::patient_id.is_in(matching_patient_ids);
+            search_filter |= Invoice::patient_id.is_in(matching_patient_ids);
         }
         query = query.filter(search_filter);
     }
@@ -476,7 +477,11 @@ pub async fn get_pos_workspace_data(
                         {
                             parts.push(instr);
                         }
-                        if parts.is_empty() { None } else { Some(parts.join(" · ")) }
+                        if parts.is_empty() {
+                            None
+                        } else {
+                            Some(parts.join(" · "))
+                        }
                     } else if item_type == "pharmacy" {
                         let mut parts: Vec<String> = Vec::new();
                         if is_compounded {
@@ -565,7 +570,11 @@ pub async fn get_pos_workspace_data(
                                 parts.push(format!("{dur} hari"));
                             }
                         }
-                        if parts.is_empty() { None } else { Some(parts.join(" · ")) }
+                        if parts.is_empty() {
+                            None
+                        } else {
+                            Some(parts.join(" · "))
+                        }
                     } else {
                         None
                     };
@@ -643,10 +652,11 @@ pub async fn get_pos_workspace_data(
             Ok::<_, laravel::Error>(map)
         },
         async {
-            if let Some(bid) = branch_id {
-                if let Some(sess) = get_active_cashier_session(bid, cashier_id).await? {
-                    let sid = sess.id;
-                    let totals = db::query!(
+            if let Some(bid) = branch_id
+                && let Some(sess) = get_active_cashier_session(bid, cashier_id).await?
+            {
+                let sid = sess.id;
+                let totals = db::query!(
                         "SELECT
                             COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN amount ELSE 0 END), 0)::float8 AS cash_collected,
                             COALESCE(SUM(CASE WHEN payment_method <> 'cash' THEN amount ELSE 0 END), 0)::float8 AS non_cash_collected
@@ -658,23 +668,22 @@ pub async fn get_pos_workspace_data(
                     .ok()
                     .and_then(|rows| rows.into_iter().next());
 
-                    let (cash_collected, non_cash_collected) = match totals {
-                        Some(r) => (
-                            r.try_get("cash_collected").unwrap_or(0.0),
-                            r.try_get("non_cash_collected").unwrap_or(0.0),
-                        ),
-                        None => (0.0, 0.0),
-                    };
-                    let opening_cash = d2f(&sess.opening_cash);
-                    return Ok::<_, laravel::Error>(Some(PosSessionInfo {
-                        id: sess.id.to_string(),
-                        opened_at: sess.opened_at.to_string(),
-                        opening_cash,
-                        cash_collected,
-                        non_cash_collected,
-                        expected_cash: opening_cash + cash_collected,
-                    }));
-                }
+                let (cash_collected, non_cash_collected) = match totals {
+                    Some(r) => (
+                        r.try_get("cash_collected").unwrap_or(0.0),
+                        r.try_get("non_cash_collected").unwrap_or(0.0),
+                    ),
+                    None => (0.0, 0.0),
+                };
+                let opening_cash = d2f(&sess.opening_cash);
+                return Ok::<_, laravel::Error>(Some(PosSessionInfo {
+                    id: sess.id.to_string(),
+                    opened_at: sess.opened_at.to_string(),
+                    opening_cash,
+                    cash_collected,
+                    non_cash_collected,
+                    expected_cash: opening_cash + cash_collected,
+                }));
             }
             Ok::<_, laravel::Error>(None)
         },
@@ -1107,7 +1116,22 @@ pub async fn close_cashier_session(
     .flatten()
     .unwrap_or(0.0);
 
-    let expected_f = d2f(&sess.opening_cash) + cash_collected;
+    // Cash handed back to customers during this shift leaves the drawer, so it must reduce the
+    // expected amount. Without this every shift with a refund closes with a fake shortfall.
+    let cash_refunded: f64 = db::query!(
+        "SELECT COALESCE(SUM(amount), 0)::float8
+         FROM refunds
+         WHERE cashier_session_id = {session_id}
+           AND payment_method = 'cash'
+           AND status IN ('approved', 'processing', 'completed')"
+    )
+    .scalar::<f64>()
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(0.0);
+
+    let expected_f = d2f(&sess.opening_cash) + cash_collected - cash_refunded;
     let actual_f = d2f(&actual_cash);
     let variance_f = actual_f - expected_f;
 
@@ -1153,7 +1177,112 @@ pub struct PosInvoiceLineInput {
     pub source_id: Uuid,
     pub description: String,
     pub qty: i32,
-    pub unit_price: Decimal,
+    /// Manual per-line discount requested by the cashier. Zero when absent.
+    pub discount_amount: Option<Decimal>,
+}
+
+/// Price snapshot resolved on the server from the master record. `line_total` is
+/// `unit_price × qty` computed with `Decimal`, never through `f64`.
+#[derive(Clone)]
+struct PricedLine {
+    item_type: String,
+    source_id: Uuid,
+    description: String,
+    qty: i32,
+    unit_price: Decimal,
+    discount_amount: Decimal,
+    line_total: Decimal,
+    net_total: Decimal,
+    /// The promotion that produced the discount, when it beat the cashier's manual discount.
+    promotion_item_id: Option<Uuid>,
+    promotion_name: Option<String>,
+}
+
+fn qty_decimal(qty: i32) -> Decimal {
+    Decimal::from(qty)
+}
+
+/// Resolves each invoice line against its master record. `pharmacy` and `product` lines use the
+/// product's current sell price; `treatment` (and consultation) lines use the treatment base price.
+/// Unknown sources are rejected instead of trusting a client-supplied price.
+async fn resolve_priced_lines(
+    company_id: Uuid,
+    branch_id: Uuid,
+    items: &[PosInvoiceLineInput],
+) -> laravel::Result<Vec<PricedLine>> {
+    let mut resolved = Vec::with_capacity(items.len());
+    // Loaded once per checkout, not per line: a cart of 20 items should not run 20 identical
+    // promotion queries.
+    let promotions = active_promotion_rules(company_id).await?;
+
+    for line in items {
+        if line.qty <= 0 {
+            return Err(laravel::abort(422));
+        }
+
+        let unit_price = match line.item_type.as_str() {
+            "pharmacy" | "product" => {
+                let price: Option<Decimal> = db::query!(
+                    "SELECT sell_price FROM products
+                     WHERE id = {line.source_id}
+                       AND company_id = {company_id}
+                       AND is_active = TRUE
+                       AND deleted_at IS NULL"
+                )
+                .scalar()
+                .await?;
+                price.ok_or_else(|| laravel::abort(404))?
+            }
+            "treatment" => {
+                let price: Option<Decimal> = db::query!(
+                    "SELECT base_price FROM treatments
+                     WHERE id = {line.source_id}
+                       AND company_id = {company_id}
+                       AND is_active = TRUE
+                       AND deleted_at IS NULL"
+                )
+                .scalar()
+                .await?;
+                price.ok_or_else(|| laravel::abort(404))?
+            }
+            _ => return Err(laravel::abort(422)),
+        };
+
+        let _ = branch_id;
+        let line_total = unit_price.clone() * qty_decimal(line.qty);
+        // A discount can never turn a line negative.
+        let manual_discount = line
+            .discount_amount
+            .clone()
+            .unwrap_or_else(|| Decimal::from(0))
+            .clamp(Decimal::from(0), line_total.clone());
+
+        // The cashier's manual discount and an active promotion are alternatives, not additions:
+        // stacking them could discount a line twice for the same reason. The larger one wins.
+        let (discount, promotion) = resolve_discount(
+            &promotions,
+            &line.item_type,
+            line.source_id,
+            &line_total,
+            &manual_discount,
+        );
+
+        let net_total = line_total.clone() - discount.clone();
+        resolved.push(PricedLine {
+            item_type: line.item_type.clone(),
+            source_id: line.source_id,
+            description: line.description.clone(),
+            qty: line.qty,
+            unit_price,
+            discount_amount: discount,
+            line_total,
+            net_total,
+            promotion_item_id: promotion.as_ref().map(|p| p.promotion_item_id),
+            promotion_name: promotion.map(|p| p.promotion_name),
+        });
+    }
+
+    Ok(resolved)
 }
 
 async fn validate_pos_invoice_stock(items: &[PosInvoiceLineInput]) -> laravel::Result<()> {
@@ -1194,7 +1323,7 @@ pub async fn create_pos_invoice(
     patient_id: Option<Uuid>,
     items: Vec<PosInvoiceLineInput>,
 ) -> laravel::Result<Invoice> {
-    if items.is_empty() || items.iter().any(|i| i.qty <= 0 || i.unit_price < Decimal::from(0)) {
+    if items.is_empty() {
         return Err(laravel::abort(422));
     }
     validate_pos_invoice_stock(&items).await?;
@@ -1205,22 +1334,27 @@ pub async fn create_pos_invoice(
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
+    let priced = resolve_priced_lines(branch.company_id, branch.id, &items).await?;
+    let (period_year, period_month) =
+        crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
+
     let invoice_number = next_document_number(
         branch.company_id,
         branch.id,
         &branch.code,
         DocumentType::Invoice,
-        2026,
-        12,
+        period_year,
+        period_month,
     )
     .await?;
 
     let invoice = db::transaction(async |_tx| {
-        let mut subtotal_f = 0.0f64;
-        for line in &items {
-            subtotal_f += d2f(&line.unit_price) * f64::from(line.qty);
-        }
-        let subtotal = Decimal::from_str(&format!("{subtotal_f:.2}")).unwrap_or_else(|_| Decimal::from(0));
+        let subtotal = priced
+            .iter()
+            .fold(Decimal::from(0), |acc, line| acc + line.line_total.clone());
+        let discount_total = priced
+            .iter()
+            .fold(Decimal::from(0), |acc, line| acc + line.discount_amount.clone());
 
         let inv = create!(Invoice {
             company_id: branch.company_id,
@@ -1229,16 +1363,17 @@ pub async fn create_pos_invoice(
             visit_id: None,
             invoice_number,
             subtotal: subtotal.clone(),
-            grand_total: subtotal,
+            discount_total: discount_total.clone(),
+            grand_total: subtotal - discount_total,
             status: InvoiceStatus::Issued.as_str().to_string(),
+            discount_reason: None,
+            discount_approved_by: None,
             issued_by: Some(cashier_id),
             issued_at: Timestamp::now(),
         })
         .await?;
 
-        for line in items {
-            let line_total_f = d2f(&line.unit_price) * f64::from(line.qty);
-            let line_total = Decimal::from_str(&format!("{line_total_f:.2}")).unwrap_or_else(|_| Decimal::from(0));
+        for line in priced {
             create!(InvoiceItem {
                 invoice_id: inv.id,
                 item_type: line.item_type,
@@ -1246,7 +1381,10 @@ pub async fn create_pos_invoice(
                 description: line.description,
                 qty: line.qty,
                 unit_price: line.unit_price,
-                line_total,
+                discount_amount: line.discount_amount,
+                line_total: line.net_total,
+                promotion_item_id: line.promotion_item_id,
+                promotion_name: line.promotion_name,
             })
             .await?;
         }
@@ -1280,10 +1418,17 @@ pub async fn update_pos_invoice(
     actor_id: Uuid,
     items: Vec<PosInvoiceLineInput>,
 ) -> laravel::Result<Invoice> {
-    if items.is_empty() || items.iter().any(|i| i.qty <= 0 || i.unit_price < Decimal::from(0)) {
+    if items.is_empty() {
         return Err(laravel::abort(422));
     }
     validate_pos_invoice_stock(&items).await?;
+
+    let company_id: Option<Uuid> =
+        db::query!("SELECT company_id FROM invoices WHERE id = {invoice_id} AND branch_id = {branch_id} LIMIT 1")
+            .scalar()
+            .await?;
+    let company_id = company_id.ok_or_else(|| laravel::abort(404))?;
+    let priced = resolve_priced_lines(company_id, branch_id, &items).await?;
 
     let updated = db::transaction(async |tx| {
         let _locked: Option<Uuid> = db::query!(tx, "SELECT id FROM invoices WHERE id = {invoice_id} FOR UPDATE")
@@ -1296,10 +1441,11 @@ pub async fn update_pos_invoice(
             .await?
             .ok_or_else(|| laravel::abort(404))?;
 
-        if inv.status == InvoiceStatus::Paid.as_str()
-            || inv.status == InvoiceStatus::Voided.as_str()
-            || inv.paid_amount > Decimal::from(0)
-        {
+        // An invoice may only be repriced while nothing has been collected against it. Stating the
+        // allowed statuses positively keeps this correct even if `paid_amount` handling changes
+        // later: a refunded or voided invoice can never become editable again.
+        let editable = matches!(inv.status.as_str(), "draft" | "issued") && inv.paid_amount == Decimal::from(0);
+        if !editable {
             return Err(laravel::abort(409));
         }
 
@@ -1307,34 +1453,35 @@ pub async fn update_pos_invoice(
             .update()
             .await?;
 
-        let mut subtotal_f = 0.0f64;
-        for line in items {
-            let line_total_f = d2f(&line.unit_price) * f64::from(line.qty);
-            subtotal_f += line_total_f;
-            let line_total = Decimal::from_str(&format!("{line_total_f:.2}")).unwrap_or_else(|_| Decimal::from(0));
+        let mut subtotal = Decimal::from(0);
+        let mut discount_total = Decimal::from(0);
+        for line in &priced {
+            subtotal += line.line_total.clone();
+            discount_total += line.discount_amount.clone();
             create!(InvoiceItem {
                 invoice_id: inv.id,
-                item_type: line.item_type,
+                item_type: line.item_type.clone(),
                 source_id: line.source_id,
-                description: line.description,
+                description: line.description.clone(),
                 qty: line.qty,
-                unit_price: line.unit_price,
-                line_total,
+                unit_price: line.unit_price.clone(),
+                discount_amount: line.discount_amount.clone(),
+                line_total: line.net_total.clone(),
+                promotion_item_id: line.promotion_item_id,
+                promotion_name: line.promotion_name.clone(),
             })
             .await?;
         }
 
-        let subtotal = Decimal::from_str(&format!("{subtotal_f:.2}")).unwrap_or_else(|_| Decimal::from(0));
-        let disc_f = d2f(&inv.discount_total);
-        let tax_f = d2f(&inv.tax_total);
-        let grand_total = Decimal::from_str(&format!("{:.2}", (subtotal_f - disc_f + tax_f).max(0.0)))
-            .unwrap_or_else(|_| subtotal.clone());
+        let net = subtotal.clone() - discount_total.clone() + inv.tax_total.clone();
+        let grand_total = if net < Decimal::from(0) { Decimal::from(0) } else { net };
         let now = Timestamp::now();
 
         db::query!(
             tx,
             "UPDATE invoices
              SET subtotal = {subtotal},
+                 discount_total = {discount_total},
                  grand_total = {grand_total},
                  updated_at = {now}
              WHERE id = {invoice_id}"
@@ -1382,9 +1529,18 @@ pub async fn void_pos_invoice(invoice_id: Uuid, branch_id: Uuid, actor_id: Uuid)
 
     let voided = InvoiceStatus::Voided.as_str();
     let now = Timestamp::now();
-    db::query!("UPDATE invoices SET status = {voided}, updated_at = {now} WHERE id = {invoice_id}")
+    db::transaction(async |tx| {
+        db::query!(
+            tx,
+            "UPDATE invoices SET status = {voided}, updated_at = {now} WHERE id = {invoice_id}"
+        )
         .update()
         .await?;
+        // Commissions tied to this invoice are reversed, never deleted.
+        crate::actions::treatments::reverse_commissions_for_invoice(tx, invoice_id).await?;
+        Ok(())
+    })
+    .await?;
 
     let _ = record_audit_log(AuditEntry {
         company_id: Some(inv.company_id),

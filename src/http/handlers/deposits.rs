@@ -26,6 +26,8 @@ pub struct TopupDepositForm {
     pub amount: Decimal,
     #[serde(default)]
     pub qty_delta: i32,
+    /// Only used for top-ups; defaults to cash when omitted.
+    pub payment_method: Option<String>,
 }
 
 fn active_branch_for_user(session: &Session, user: &User) -> Option<Uuid> {
@@ -51,12 +53,7 @@ pub async fn index(
         return Err(laravel::abort(403));
     }
 
-    let data = list_deposits_data(
-        branch_id,
-        filters.search.as_deref(),
-        filters.service_type.as_deref(),
-    )
-    .await?;
+    let data = list_deposits_data(branch_id, filters.search.as_deref(), filters.service_type.as_deref()).await?;
 
     Ok(inertia::render(
         "finance/Deposits",
@@ -81,7 +78,7 @@ pub async fn store(
     session: Session,
     Valid(input): Valid<TopupDepositForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "deposits.view").await?
+    if !user_has_permission(user.id, "deposits.manage").await?
         && !user_has_permission(user.id, "payments.collect").await?
     {
         return Err(laravel::abort(403));
@@ -107,6 +104,7 @@ pub async fn store(
         label: input.label,
         amount: input.amount,
         qty_delta: input.qty_delta,
+        payment_method: input.payment_method,
     })
     .await?;
 

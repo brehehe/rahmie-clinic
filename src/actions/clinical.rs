@@ -6,11 +6,12 @@ use serde_json::json;
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
 use crate::actions::document_sequences::next_document_number;
+use crate::actions::visits_queue::{next_queue_number, poli_key};
 use crate::events::clinical::{PrescriptionCreated, TreatmentOrdered, VisitAssigned};
 use crate::models::{
-    Branch, MedicalRecord, Patient, Prescription, Treatment, TreatmentOrder, TreatmentOrderItem,
-    Visit, VisitStatus,
+    Branch, MedicalRecord, Patient, Prescription, Treatment, TreatmentOrder, TreatmentOrderItem, Visit, VisitStatus,
 };
+use crate::support::business_date::{clinic_date_now, document_period};
 use crate::support::document_number::DocumentType;
 
 pub struct RegisterVisitInput {
@@ -32,6 +33,8 @@ pub async fn register_visit(input: RegisterVisitInput) -> laravel::Result<Visit>
     let now = laravel::now();
     let branch_id = input.branch.id;
     let branch_code = input.branch.code.clone();
+    let business_date = clinic_date_now();
+    let (period_year, period_month) = document_period(business_date);
 
     let (patient_code, visit_number) = (
         if input.patient_id.is_none() {
@@ -41,18 +44,20 @@ pub async fn register_visit(input: RegisterVisitInput) -> laravel::Result<Visit>
                     branch_id,
                     &branch_code,
                     DocumentType::PatientCode,
-                    2026,
-                    12,
+                    period_year,
+                    period_month,
                 )
                 .await?,
             )
         } else {
             None
         },
+        // UUIDv7 prefixes share the millisecond timestamp, so a short prefix collides when visits
+        // are created in the same millisecond. The full hex keeps `visit_number` unique.
         format!(
             "VST-{}-{}",
             branch_code,
-            laravel::str::uuid7().to_string()[..8].to_uppercase()
+            laravel::str::uuid7().simple().to_string().to_uppercase()
         ),
     );
 
@@ -80,13 +85,8 @@ pub async fn register_visit(input: RegisterVisitInput) -> laravel::Result<Visit>
             .await?
         };
 
-        let next_queue: i32 = db::query!(
-            tx,
-            "SELECT COALESCE(MAX(queue_number), 0) + 1 FROM visits WHERE branch_id = {branch_id}"
-        )
-        .scalar()
-        .await?
-        .unwrap_or(1);
+        let queue_key = poli_key(input.poli_name.as_deref());
+        let next_queue = next_queue_number(tx, branch_id, &queue_key, business_date).await?;
 
         let visit = create!(Visit {
             company_id: input.company_id,
@@ -102,6 +102,7 @@ pub async fn register_visit(input: RegisterVisitInput) -> laravel::Result<Visit>
             status: VisitStatus::Waiting.as_str(),
             registered_by: Some(input.actor_id),
             checked_in_at: now.clone(),
+            business_date: Some(business_date),
         })
         .await?;
 
@@ -245,9 +246,7 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
 async fn persist_clinical_image(image_data: &str) -> laravel::Result<String> {
     let trimmed = image_data.trim();
     if let Some(rest) = trimmed.strip_prefix("data:image/") {
-        let (mime, b64) = rest
-            .split_once(";base64,")
-            .ok_or_else(|| laravel::abort(422))?;
+        let (mime, b64) = rest.split_once(";base64,").ok_or_else(|| laravel::abort(422))?;
         let ext = match mime.to_ascii_lowercase().as_str() {
             "jpeg" | "jpg" => "jpg",
             "png" => "png",
@@ -258,16 +257,14 @@ async fn persist_clinical_image(image_data: &str) -> laravel::Result<String> {
         if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
             return Err(laravel::abort(422));
         }
-        let dir = std::path::Path::new("public/uploads/clinical");
-        tokio::fs::create_dir_all(dir)
+        // Clinical photos are private: keep them off the public directory and serve them
+        // through the authorized `/clinical/photos/{id}` route.
+        let rel_path = format!("clinical/{}.{ext}", laravel::str::uuid7());
+        laravel::storage::disk("local")?
+            .put(&rel_path, bytes)
             .await
             .map_err(|_| laravel::abort(500))?;
-        let filename = format!("{}.{ext}", laravel::str::uuid7());
-        let file_path = dir.join(&filename);
-        tokio::fs::write(&file_path, bytes)
-            .await
-            .map_err(|_| laravel::abort(500))?;
-        return Ok(format!("/uploads/clinical/{filename}"));
+        return Ok(rel_path);
     }
 
     if trimmed.is_empty() {
@@ -295,6 +292,8 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
         persisted_photos.push((ptype, ph.body_area.clone(), url, ph.caption.clone()));
     }
 
+    let (period_year, period_month) =
+        crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
     let rx_number = if !input.prescriptions.is_empty() {
         Some(
             next_document_number(
@@ -302,8 +301,8 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 branch_id,
                 &input.branch_code,
                 DocumentType::Prescription,
-                2026,
-                12,
+                period_year,
+                period_month,
             )
             .await?,
         )
@@ -340,7 +339,7 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 differential_diagnosis: input.differential_diagnosis.clone(),
                 contraindications: input.contraindications.clone(),
                 plan: input.plan.clone(),
-                follow_up_date: input.follow_up_date.clone(),
+                follow_up_date: input.follow_up_date,
                 clinical_notes: input.clinical_notes.clone(),
                 status: if input.finalize { "finalized" } else { "draft" },
                 finalized_at: if input.finalize { Some(laravel::now()) } else { None },
@@ -373,7 +372,7 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 differential_diagnosis: input.differential_diagnosis.clone(),
                 contraindications: input.contraindications.clone(),
                 plan: input.plan.clone(),
-                follow_up_date: input.follow_up_date.clone(),
+                follow_up_date: input.follow_up_date,
                 clinical_notes: input.clinical_notes.clone(),
                 status: if input.finalize { "finalized" } else { "draft" },
                 finalized_at: if input.finalize { Some(laravel::now()) } else { None },
@@ -630,12 +629,73 @@ pub async fn delete_medical_record_photo(visit_id: Uuid, photo_id: Uuid) -> lara
         .await?
         .ok_or_else(|| laravel::abort(404))?;
     let mr_id = record.id;
-    db::query!(
-        "DELETE FROM medical_record_photos WHERE id = {photo_id} AND medical_record_id = {mr_id}"
+    let stored_path: Option<String> = db::query!(
+        "DELETE FROM medical_record_photos
+         WHERE id = {photo_id} AND medical_record_id = {mr_id}
+         RETURNING image_url"
     )
-    .update()
+    .scalar()
     .await?;
+
+    if let Some(path) = stored_path
+        && path.starts_with("clinical/")
+    {
+        let _ = laravel::storage::disk("local")?.delete(&path).await;
+    }
+
     Ok(())
+}
+
+/// Loads a photo for an authorized viewer. Legacy public uploads are moved into private storage
+/// on first read, because the public directory is no longer served for clinical images.
+pub async fn clinical_photo_for_view(photo_id: Uuid) -> laravel::Result<(Uuid, String, Vec<u8>)> {
+    let row = db::query!(
+        "SELECT mr.branch_id, photo.image_url
+         FROM medical_record_photos photo
+         INNER JOIN medical_records mr ON mr.id = photo.medical_record_id
+         WHERE photo.id = {photo_id}
+         LIMIT 1"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let branch_id: Uuid = row.try_get("branch_id")?;
+    let stored: String = row.try_get("image_url")?;
+
+    let relative = if let Some(legacy) = stored.strip_prefix("/uploads/clinical/") {
+        let private_path = format!("clinical/{legacy}");
+        let legacy_bytes =
+            laravel::storage::build(laravel::config::filesystems::LocalDisk::new("public/uploads/clinical"))?
+                .get(legacy)
+                .await
+                .map_err(|_| laravel::abort(404))?;
+        laravel::storage::disk("local")?
+            .put(&private_path, legacy_bytes.clone())
+            .await
+            .map_err(|_| laravel::abort(500))?;
+        db::query!("UPDATE medical_record_photos SET image_url = {private_path} WHERE id = {photo_id}")
+            .update()
+            .await?;
+        private_path
+    } else {
+        stored
+    };
+
+    let bytes = laravel::storage::disk("local")?
+        .get(&relative)
+        .await
+        .map_err(|_| laravel::abort(404))?;
+    let content_type = match relative.rsplit('.').next() {
+        Some("jpg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        _ => "application/octet-stream",
+    };
+
+    Ok((branch_id, content_type.to_string(), bytes.to_vec()))
 }
 
 pub async fn add_medical_record_addendum(
@@ -790,15 +850,7 @@ pub async fn get_examination_workspace(
     patient_id: Uuid,
     medical_record_id: Option<Uuid>,
 ) -> ExaminationWorkspaceData {
-    let (
-        allergy_rows,
-        product_rows,
-        trt_rows,
-        rx_rows,
-        photo_rows,
-        addendum_rows,
-        hist_rows,
-    ) = tokio::join!(
+    let (allergy_rows, product_rows, trt_rows, rx_rows, photo_rows, addendum_rows, hist_rows) = tokio::join!(
         async {
             db::query!(
                 "SELECT id::text AS id, allergen, severity, reaction
@@ -914,10 +966,7 @@ pub async fn get_examination_workspace(
         },
     );
 
-    let hist_mr_ids: Vec<Uuid> = hist_rows
-        .iter()
-        .filter_map(|r| r.try_get::<Uuid>("id").ok())
-        .collect();
+    let hist_mr_ids: Vec<Uuid> = hist_rows.iter().filter_map(|r| r.try_get::<Uuid>("id").ok()).collect();
     let hist_visit_ids: Vec<Uuid> = hist_rows
         .iter()
         .filter_map(|r| r.try_get::<Uuid>("visit_id").ok())
@@ -1001,7 +1050,7 @@ pub async fn get_examination_workspace(
             medical_record_id: mr_id,
             photo_type: r.try_get("photo_type").unwrap_or_default(),
             body_area: r.try_get::<Option<String>>("body_area").ok().flatten(),
-            image_url: r.try_get("image_url").unwrap_or_default(),
+            image_url: format!("/clinical/photos/{}", r.try_get::<String>("id").unwrap_or_default()),
             caption: r.try_get::<Option<String>>("caption").ok().flatten(),
             taken_at: r.try_get("taken_at").unwrap_or_default(),
         });
@@ -1102,7 +1151,7 @@ pub async fn get_examination_workspace(
                 medical_record_id: r.try_get("medical_record_id").unwrap_or_default(),
                 photo_type: r.try_get("photo_type").unwrap_or_default(),
                 body_area: r.try_get::<Option<String>>("body_area").ok().flatten(),
-                image_url: r.try_get("image_url").unwrap_or_default(),
+                image_url: format!("/clinical/photos/{}", r.try_get::<String>("id").unwrap_or_default()),
                 caption: r.try_get::<Option<String>>("caption").ok().flatten(),
                 taken_at: r.try_get("taken_at").unwrap_or_default(),
             })
@@ -1137,11 +1186,11 @@ pub struct ClinicalHistoryListItem {
     pub created_at: String,
 }
 
-pub async fn list_clinical_history(
-    branch_id: Option<Uuid>,
-    search: Option<&str>,
-) -> Vec<ClinicalHistoryListItem> {
-    let q = search.map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("%{s}%"));
+pub async fn list_clinical_history(branch_id: Option<Uuid>, search: Option<&str>) -> Vec<ClinicalHistoryListItem> {
+    let q = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
     let rows = if let Some(bid) = branch_id {
         db::query!(
             "WITH paged_mr AS (
@@ -1214,11 +1263,11 @@ pub struct ClinicalPatientItem {
     pub last_visit_at: Option<String>,
 }
 
-pub async fn list_clinical_patients(
-    branch_id: Option<Uuid>,
-    search: Option<&str>,
-) -> Vec<ClinicalPatientItem> {
-    let q = search.map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("%{s}%"));
+pub async fn list_clinical_patients(branch_id: Option<Uuid>, search: Option<&str>) -> Vec<ClinicalPatientItem> {
+    let q = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
     let Some(bid) = branch_id else {
         return Vec::new();
     };
@@ -1295,7 +1344,10 @@ pub async fn list_clinical_prescriptions(
     branch_id: Option<Uuid>,
     search: Option<&str>,
 ) -> Vec<ClinicalPrescriptionHistoryItem> {
-    let q = search.map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("%{s}%"));
+    let q = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
     let Some(bid) = branch_id else {
         return Vec::new();
     };

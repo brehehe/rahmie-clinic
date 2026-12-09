@@ -9,10 +9,13 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
+use crate::actions::document_sequences::next_document_number;
 use crate::models::{
-    OpnameStatus, Product, ProductBatch, ProductStock, StockMovement, StockOpname, StockOpnameItem,
-    StockTransfer, StockTransferItem, Supplier, TransferStatus, Warehouse,
+    OpnameStatus, Product, ProductBatch, ProductStock, StockMovement, StockOpname, StockOpnameItem, StockTransfer,
+    StockTransferItem, Supplier, TransferStatus, Warehouse,
 };
+use crate::support::business_date::{clinic_date_now, document_period};
+use crate::support::document_number::DocumentType;
 
 pub async fn dispatch_stock_transfer(transfer_id: Uuid, actor_id: Uuid) -> laravel::Result<StockTransfer> {
     let transfer = db::transaction(async |tx| {
@@ -22,7 +25,8 @@ pub async fn dispatch_stock_transfer(transfer_id: Uuid, actor_id: Uuid) -> larav
             .await?
             .ok_or_else(|| laravel::abort(404))?;
 
-        if !matches!(transfer.status.as_str(), "draft" | "approved") {
+        // Dispatch requires approval first.
+        if transfer.status != TransferStatus::Approved.as_str() {
             return Err(laravel::abort(409));
         }
 
@@ -228,13 +232,16 @@ pub async fn approve_stock_opname(opname_id: Uuid, approver_id: Uuid) -> laravel
             if item.variance_qty == 0 {
                 continue;
             }
-            if let Some(mut stock) = ProductStock::query()
-                .filter(
-                    ProductStock::warehouse_id.eq(opname.warehouse_id) & ProductStock::product_id.eq(item.product_id),
-                )
-                .first()
-                .await?
-            {
+            // Adjust the exact batch that was counted; older rows without a batch fall back to the
+            // product-level stock row.
+            let mut stock_query = ProductStock::query().filter(
+                ProductStock::warehouse_id.eq(opname.warehouse_id) & ProductStock::product_id.eq(item.product_id),
+            );
+            match item.product_batch_id {
+                Some(batch_id) => stock_query = stock_query.filter(ProductStock::product_batch_id.eq(batch_id)),
+                None => stock_query = stock_query.filter(ProductStock::product_batch_id.is_null()),
+            }
+            if let Some(mut stock) = stock_query.first().await? {
                 let new_on_hand = (stock.on_hand_qty + item.variance_qty).max(0);
                 update!(stock {
                     on_hand_qty: new_on_hand,
@@ -245,6 +252,7 @@ pub async fn approve_stock_opname(opname_id: Uuid, approver_id: Uuid) -> laravel
                 create!(StockMovement {
                     warehouse_id: opname.warehouse_id,
                     product_id: item.product_id,
+                    product_batch_id: item.product_batch_id,
                     movement_type: "adjustment",
                     qty_delta: item.variance_qty,
                     balance_after: new_on_hand,
@@ -444,9 +452,15 @@ fn parse_optional_date(raw: Option<&str>) -> Option<Date> {
 }
 
 pub async fn list_stocks_workspace(
+    allowed_warehouses: &[Uuid],
     warehouse_id: Option<Uuid>,
     search: Option<&str>,
 ) -> laravel::Result<StocksPageData> {
+    let scoped_warehouses = if allowed_warehouses.is_empty() {
+        None
+    } else {
+        Some(allowed_warehouses.to_vec())
+    };
     let search_pattern = search
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -478,6 +492,7 @@ pub async fn list_stocks_workspace(
                  LEFT JOIN warehouses w ON w.id = ps.warehouse_id
                  LEFT JOIN products p ON p.id = ps.product_id
                  WHERE ({warehouse_id}::uuid IS NULL OR ps.warehouse_id = {warehouse_id})
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR ps.warehouse_id = ANY({scoped_warehouses}::uuid[]))
                    AND (
                      {search_pattern}::text IS NULL
                      OR p.name ILIKE {search_pattern}
@@ -505,6 +520,7 @@ pub async fn list_stocks_workspace(
                  LEFT JOIN suppliers s ON s.id = po.supplier_id
                  LEFT JOIN users u ON u.id = po.ordered_by
                  WHERE ({warehouse_id}::uuid IS NULL OR po.warehouse_id = {warehouse_id})
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR po.warehouse_id = ANY({scoped_warehouses}::uuid[]))
                    AND (
                      {search_pattern}::text IS NULL
                      OR po.po_number ILIKE {search_pattern}
@@ -569,6 +585,7 @@ pub async fn list_stocks_workspace(
                  LEFT JOIN warehouses w ON w.id = sm.warehouse_id
                  LEFT JOIN products p ON p.id = sm.product_id
                  WHERE ({warehouse_id}::uuid IS NULL OR sm.warehouse_id = {warehouse_id})
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR sm.warehouse_id = ANY({scoped_warehouses}::uuid[]))
                    AND (
                      {search_pattern}::text IS NULL
                      OR sm.document_number ILIKE {search_pattern}
@@ -586,6 +603,7 @@ pub async fn list_stocks_workspace(
                 "SELECT id::text AS id, name, warehouse_type AS extra
                  FROM warehouses
                  WHERE is_active = TRUE AND deleted_at IS NULL
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR id = ANY({scoped_warehouses}::uuid[]))
                  ORDER BY name ASC"
             )
             .select()
@@ -610,7 +628,8 @@ pub async fn list_stocks_workspace(
                         COALESCE(SUM(ps.in_transit_qty), 0)::bigint AS in_transit_qty
                  FROM product_stocks ps
                  LEFT JOIN products p ON p.id = ps.product_id
-                 WHERE ({warehouse_id}::uuid IS NULL OR ps.warehouse_id = {warehouse_id})"
+                 WHERE ({warehouse_id}::uuid IS NULL OR ps.warehouse_id = {warehouse_id})
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR ps.warehouse_id = ANY({scoped_warehouses}::uuid[]))"
             )
             .select()
             .await
@@ -621,7 +640,8 @@ pub async fn list_stocks_workspace(
             db::query!(
                 "SELECT COUNT(*)::bigint
                  FROM purchase_orders
-                 WHERE ({warehouse_id}::uuid IS NULL OR warehouse_id = {warehouse_id})"
+                 WHERE ({warehouse_id}::uuid IS NULL OR warehouse_id = {warehouse_id})
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR warehouse_id = ANY({scoped_warehouses}::uuid[]))"
             )
             .scalar::<i64>()
             .await
@@ -845,146 +865,12 @@ pub struct CreatePurchaseInput {
     pub items: Vec<PurchaseLineInput>,
 }
 
-pub async fn create_purchase_and_receive(input: CreatePurchaseInput) -> laravel::Result<String> {
-    if input.items.is_empty() || input.items.iter().any(|i| i.qty <= 0) {
-        return Err(laravel::abort(422));
-    }
-
-    let warehouse = Warehouse::query()
-        .filter(Warehouse::id.eq(input.warehouse_id) & Warehouse::deleted_at.is_null())
-        .first()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
-
-    let ts = Timestamp::now().to_string();
-    let suffix: String = ts.chars().filter(|c| c.is_ascii_digit()).rev().take(6).collect();
-    let po_number = format!("PO-{suffix}");
-    let lpb_number = format!("LPB-{suffix}");
-
-    let mut total_f = 0.0_f64;
-    for line in &input.items {
-        let cost_f: f64 = line.unit_cost.to_string().parse().unwrap_or(0.0);
-        total_f += cost_f * f64::from(line.qty);
-    }
-    let total_dec = Decimal::from_str(&format!("{total_f:.2}")).unwrap_or_else(|_| Decimal::from(0));
-    let po_id = laravel::str::uuid7();
-    let gr_id = laravel::str::uuid7();
-    let now = laravel::now();
-    let company_id = warehouse.company_id;
-    let warehouse_id = input.warehouse_id;
-    let supplier_id = input.supplier_id;
-    let actor_id = input.actor_id;
-    let delivery_note = input.delivery_note_no.filter(|s| !s.trim().is_empty());
-
-    db::transaction(async |tx| {
-        db::query!(
-            tx,
-            "INSERT INTO purchase_orders (id, company_id, warehouse_id, supplier_id, po_number, status, total_amount, ordered_by, approved_by, created_at, updated_at)
-             VALUES ({po_id}, {company_id}, {warehouse_id}, {supplier_id}, {po_number}, 'received', {total_dec}, {actor_id}, {actor_id}, {now}, {now})"
-        )
-        .update()
-        .await?;
-
-        db::query!(
-            tx,
-            "INSERT INTO goods_receipts (id, purchase_order_id, warehouse_id, supplier_id, document_number, delivery_note_no, received_by, received_at, created_at, updated_at)
-             VALUES ({gr_id}, {po_id}, {warehouse_id}, {supplier_id}, {lpb_number}, {delivery_note}, {actor_id}, {now}, {now}, {now})"
-        )
-        .update()
-        .await?;
-
-        for line in input.items {
-            let batch_id = if let Some(bn) = line.batch_number.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let exp = parse_optional_date(line.expired_date.as_deref());
-                let batch = create!(ProductBatch {
-                    product_id: line.product_id,
-                    batch_number: bn.to_string(),
-                    expired_date: exp,
-                    cost_price: line.unit_cost.clone(),
-                })
-                .await?;
-                Some(batch.id)
-            } else {
-                None
-            };
-
-            let prod_id = line.product_id;
-            let _locked: Option<Uuid> = db::query!(
-                tx,
-                "SELECT id FROM product_stocks WHERE warehouse_id = {warehouse_id} AND product_id = {prod_id} FOR UPDATE"
-            )
-            .scalar()
-            .await?;
-
-            let existing_stock = ProductStock::query()
-                .filter(
-                    ProductStock::warehouse_id.eq(warehouse_id)
-                        & ProductStock::product_id.eq(prod_id)
-                        & ProductStock::product_batch_id.eq(batch_id),
-                )
-                .first()
-                .await?;
-
-            let new_on_hand = if let Some(mut st) = existing_stock {
-                let next_qty = st.on_hand_qty + line.qty;
-                update!(st {
-                    on_hand_qty: next_qty,
-                    updated_at: now.clone(),
-                })
-                .await?;
-                next_qty
-            } else {
-                create!(ProductStock {
-                    warehouse_id,
-                    product_id: prod_id,
-                    product_batch_id: batch_id,
-                    on_hand_qty: line.qty,
-                    updated_at: now.clone(),
-                })
-                .await?;
-                line.qty
-            };
-
-            create!(StockMovement {
-                warehouse_id,
-                product_id: prod_id,
-                product_batch_id: batch_id,
-                movement_type: "purchase_in",
-                qty_delta: line.qty,
-                balance_after: new_on_hand,
-                document_number: lpb_number.clone(),
-                reference_type: Some("goods_receipt".to_string()),
-                reference_id: Some(gr_id),
-                actor_id: Some(actor_id),
-                created_at: now.clone(),
-            })
-            .await?;
-        }
-
-        Ok(())
-    })
-    .await?;
-
-    let _ = record_audit_log(AuditEntry {
-        company_id: Some(company_id),
-        branch_id: warehouse.branch_id,
-        actor_id: Some(actor_id),
-        action: "purchase_order.received".to_string(),
-        resource_type: "purchase_order".to_string(),
-        resource_id: Some(po_id),
-        request_id: None,
-        before_data: None,
-        after_data: Some(json!({ "po_number": po_number, "lpb_number": lpb_number, "total": total_f })),
-        ip_address: None,
-        user_agent: None,
-        reason: None,
-    })
-    .await;
-
-    Ok(po_number)
-}
-
-pub async fn list_mutations_data() -> laravel::Result<MutationsPageData> {
+pub async fn list_mutations_data(allowed_warehouses: &[Uuid]) -> laravel::Result<MutationsPageData> {
+    let scoped_warehouses = if allowed_warehouses.is_empty() {
+        None
+    } else {
+        Some(allowed_warehouses.to_vec())
+    };
     let (transfer_rows, warehouse_rows, product_rows) = tokio::join!(
         async {
             db::query!(
@@ -997,6 +883,9 @@ pub async fn list_mutations_data() -> laravel::Result<MutationsPageData> {
                  LEFT JOIN warehouses src ON src.id = st.source_warehouse_id
                  LEFT JOIN warehouses dst ON dst.id = st.destination_warehouse_id
                  LEFT JOIN users u ON u.id = st.created_by
+                 WHERE ({scoped_warehouses}::uuid[] IS NULL
+                        OR st.source_warehouse_id = ANY({scoped_warehouses}::uuid[])
+                        OR st.destination_warehouse_id = ANY({scoped_warehouses}::uuid[]))
                  ORDER BY st.created_at DESC
                  LIMIT 50"
             )
@@ -1092,18 +981,21 @@ pub async fn create_stock_transfer(
         return Err(laravel::abort(422));
     }
 
-    let ts = Timestamp::now().to_string();
-    let suffix: String = ts.chars().filter(|c| c.is_ascii_digit()).rev().take(6).collect();
-    let doc_no = format!("BKB-{suffix}");
+    let doc_no = db::transaction(async |tx| {
+        next_inventory_document(tx, source_warehouse_id, DocumentType::StockTransferOut).await
+    })
+    .await?;
 
     db::transaction(async |_| {
+        // New transfers start as draft; a separate approver must approve before dispatch so the
+        // person who creates the document is not also the one who releases stock.
         let transfer = create!(StockTransfer {
             source_warehouse_id,
             destination_warehouse_id,
             document_number: doc_no.clone(),
-            status: TransferStatus::Approved.as_str(),
+            status: TransferStatus::Draft.as_str(),
             created_by: actor_id,
-            approved_by: Some(actor_id),
+            approved_by: None,
         })
         .await?;
 
@@ -1122,7 +1014,41 @@ pub async fn create_stock_transfer(
     .await
 }
 
-pub async fn list_opnames_data() -> laravel::Result<OpnamesPageData> {
+/// Approves a draft stock transfer. Maker ≠ checker.
+pub async fn approve_stock_transfer(transfer_id: Uuid, approver_id: Uuid) -> laravel::Result<StockTransfer> {
+    let now = laravel::now();
+    db::transaction(async |_tx| {
+        let mut transfer = StockTransfer::query()
+            .filter(StockTransfer::id.eq(transfer_id))
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+
+        if transfer.status != TransferStatus::Draft.as_str() {
+            return Err(laravel::abort(409));
+        }
+        if transfer.created_by == approver_id {
+            return Err(laravel::abort(403));
+        }
+
+        update!(transfer {
+            status: TransferStatus::Approved.as_str(),
+            approved_by: Some(approver_id),
+            updated_at: now,
+        })
+        .await?;
+
+        Ok(transfer)
+    })
+    .await
+}
+
+pub async fn list_opnames_data(allowed_warehouses: &[Uuid]) -> laravel::Result<OpnamesPageData> {
+    let scoped_warehouses = if allowed_warehouses.is_empty() {
+        None
+    } else {
+        Some(allowed_warehouses.to_vec())
+    };
     let (opname_rows, warehouse_rows, product_rows) = tokio::join!(
         async {
             db::query!(
@@ -1133,6 +1059,7 @@ pub async fn list_opnames_data() -> laravel::Result<OpnamesPageData> {
                         COALESCE((SELECT SUM(soi.variance_qty)::bigint FROM stock_opname_items soi WHERE soi.stock_opname_id = so.id), 0) AS total_variance
                  FROM stock_opnames so
                  LEFT JOIN warehouses w ON w.id = so.warehouse_id
+                 WHERE ({scoped_warehouses}::uuid[] IS NULL OR so.warehouse_id = ANY({scoped_warehouses}::uuid[]))
                  ORDER BY so.created_at DESC
                  LIMIT 50"
             )
@@ -1230,9 +1157,8 @@ pub async fn create_stock_opname(
         return Err(laravel::abort(422));
     }
 
-    let ts = Timestamp::now().to_string();
-    let suffix: String = ts.chars().filter(|c| c.is_ascii_digit()).rev().take(6).collect();
-    let doc_no = format!("STO-{suffix}");
+    let doc_no =
+        db::transaction(async |tx| next_inventory_document(tx, warehouse_id, DocumentType::StockOpname).await).await?;
 
     db::transaction(async |_| {
         let opname = create!(StockOpname {
@@ -1260,6 +1186,7 @@ pub async fn create_stock_opname(
             create!(StockOpnameItem {
                 stock_opname_id: opname.id,
                 product_id,
+                product_batch_id: None,
                 system_qty,
                 physical_qty,
                 variance_qty: physical_qty - system_qty,
@@ -1355,10 +1282,16 @@ pub struct PurchaseCatalogData {
 }
 
 pub async fn list_purchases_data(
+    allowed_warehouses: &[Uuid],
     warehouse_id: Option<Uuid>,
     status: Option<&str>,
     search: Option<&str>,
 ) -> laravel::Result<PurchasesPageData> {
+    let scoped_warehouses = if allowed_warehouses.is_empty() {
+        None
+    } else {
+        Some(allowed_warehouses.to_vec())
+    };
     let search_pattern = search
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1383,6 +1316,7 @@ pub async fn list_purchases_data(
                  LEFT JOIN suppliers s ON s.id = po.supplier_id
                  LEFT JOIN users u ON u.id = po.ordered_by
                  WHERE ({warehouse_id}::uuid IS NULL OR po.warehouse_id = {warehouse_id})
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR po.warehouse_id = ANY({scoped_warehouses}::uuid[]))
                    AND ({st_filter}::text IS NULL OR LOWER(po.status) = {st_filter})
                    AND (
                      {search_pattern}::text IS NULL
@@ -1400,11 +1334,12 @@ pub async fn list_purchases_data(
         async {
             db::query!(
                 "SELECT COUNT(*)::bigint AS total_count,
-                        COUNT(*) FILTER (WHERE status IN ('draft', 'pending'))::bigint AS draft_count,
+                        COUNT(*) FILTER (WHERE status = 'draft')::bigint AS draft_count,
                         COUNT(*) FILTER (WHERE status = 'received')::bigint AS received_count,
                         COALESCE(SUM(total_amount) FILTER (WHERE status <> 'cancelled'), 0)::float8 AS total_amount
                  FROM purchase_orders
-                 WHERE ({warehouse_id}::uuid IS NULL OR warehouse_id = {warehouse_id})"
+                 WHERE ({warehouse_id}::uuid IS NULL OR warehouse_id = {warehouse_id})
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR warehouse_id = ANY({scoped_warehouses}::uuid[]))"
             )
             .select()
             .await
@@ -1414,7 +1349,10 @@ pub async fn list_purchases_data(
         async {
             db::query!(
                 "SELECT id::text AS id, name, warehouse_type AS extra
-                 FROM warehouses WHERE is_active = TRUE AND deleted_at IS NULL ORDER BY name ASC"
+                 FROM warehouses
+                 WHERE is_active = TRUE AND deleted_at IS NULL
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR id = ANY({scoped_warehouses}::uuid[]))
+                 ORDER BY name ASC"
             )
             .select()
             .await
@@ -1490,12 +1428,20 @@ pub async fn list_purchases_data(
     })
 }
 
-pub async fn get_purchase_catalog() -> laravel::Result<PurchaseCatalogData> {
+pub async fn get_purchase_catalog(allowed_warehouses: &[Uuid]) -> laravel::Result<PurchaseCatalogData> {
+    let scoped_warehouses = if allowed_warehouses.is_empty() {
+        None
+    } else {
+        Some(allowed_warehouses.to_vec())
+    };
     let (warehouse_rows, supplier_rows, product_rows) = tokio::join!(
         async {
             db::query!(
                 "SELECT id::text AS id, name, warehouse_type AS extra
-                 FROM warehouses WHERE is_active = TRUE AND deleted_at IS NULL ORDER BY name ASC"
+                 FROM warehouses
+                 WHERE is_active = TRUE AND deleted_at IS NULL
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR id = ANY({scoped_warehouses}::uuid[]))
+                 ORDER BY name ASC"
             )
             .select()
             .await
@@ -1718,7 +1664,12 @@ fn compute_po_totals(input: &CreatePurchaseInput) -> (f64, Decimal, Decimal, Dec
         disc_val_f.min(subtotal_f)
     };
     let after_disc_f = (subtotal_f - disc_amt_f).max(0.0);
-    let tax_pct_f: f64 = input.tax_percent.to_string().parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0);
+    let tax_pct_f: f64 = input
+        .tax_percent
+        .to_string()
+        .parse::<f64>()
+        .unwrap_or(0.0)
+        .clamp(0.0, 100.0);
     let tax_amt_f = after_disc_f * tax_pct_f / 100.0;
     let ship_f: f64 = input.shipping_cost.to_string().parse::<f64>().unwrap_or(0.0).max(0.0);
     let total_f = after_disc_f + tax_amt_f + ship_f;
@@ -1735,10 +1686,7 @@ fn compute_po_totals(input: &CreatePurchaseInput) -> (f64, Decimal, Decimal, Dec
     )
 }
 
-pub async fn create_purchase_order_full(
-    input: CreatePurchaseInput,
-    submit_order: bool,
-) -> laravel::Result<Uuid> {
+pub async fn create_purchase_order_full(input: CreatePurchaseInput, submit_order: bool) -> laravel::Result<Uuid> {
     if input.items.is_empty() || input.items.iter().any(|i| i.qty <= 0) {
         return Err(laravel::abort(422));
     }
@@ -1749,10 +1697,9 @@ pub async fn create_purchase_order_full(
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
-    let ts = Timestamp::now().to_string();
-    let suffix: String = ts.chars().filter(|c| c.is_ascii_digit()).rev().take(6).collect();
-    let po_number = format!("PO-{suffix}");
-    let lpb_number = format!("LPB-{suffix}");
+    let po_number =
+        db::transaction(async |tx| next_inventory_document(tx, input.warehouse_id, DocumentType::PurchaseOrder).await)
+            .await?;
 
     let (total_f, subtotal_dec, disc_val_dec, disc_amt_dec, tax_pct_dec, tax_amt_dec, ship_dec) =
         compute_po_totals(&input);
@@ -1830,12 +1777,13 @@ pub async fn create_purchase_order_full(
 
         if submit_order {
             let gr_id = laravel::str::uuid7();
+            let gr_number = next_inventory_document(tx, warehouse_id, DocumentType::GoodsReceipt).await?;
             db::query!(
                 tx,
                 "INSERT INTO goods_receipts (
                     id, purchase_order_id, warehouse_id, supplier_id, document_number, delivery_note_no, status, received_by, received_at, created_at, updated_at
                  )
-                 VALUES ({gr_id}, {po_id}, {warehouse_id}, {supplier_id}, {lpb_number}, {delivery_note}, 'pending', {actor_id}, {now}, {now}, {now})"
+                 VALUES ({gr_id}, {po_id}, {warehouse_id}, {supplier_id}, {gr_number}, {delivery_note}, 'pending', {actor_id}, {now}, {now}, {now})"
             )
             .update()
             .await?;
@@ -1864,63 +1812,26 @@ pub async fn create_purchase_order_full(
     Ok(po_id)
 }
 
-pub async fn submit_purchase_order(po_id: Uuid, actor_id: Uuid) -> laravel::Result<Uuid> {
-    let ts = Timestamp::now().to_string();
-    let suffix: String = ts.chars().filter(|c| c.is_ascii_digit()).rev().take(6).collect();
-    let lpb_number = format!("LPB-{suffix}");
-    let gr_id = laravel::str::uuid7();
+pub async fn submit_purchase_order(po_id: Uuid, actor_id: Uuid) -> laravel::Result<()> {
     let now = laravel::now();
-
     db::transaction(async |tx| {
-        let po_row = db::query!(
-            tx,
-            "SELECT warehouse_id, supplier_id, status FROM purchase_orders WHERE id = {po_id} FOR UPDATE"
-        )
-        .select()
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| laravel::abort(404))?;
-
-        let status: String = po_row.try_get("status").unwrap_or_default();
-        if status != "draft" {
+        let status: Option<String> = db::query!(tx, "SELECT status FROM purchase_orders WHERE id = {po_id} FOR UPDATE")
+            .scalar()
+            .await?;
+        if status.as_deref() != Some("draft") {
             return Err(laravel::abort(409));
         }
 
-        let warehouse_id: Uuid = po_row.try_get("warehouse_id")?;
-        let supplier_id: Uuid = po_row.try_get("supplier_id")?;
-
+        // Submitting a PO only moves the document forward. Stock is booked exclusively through an
+        // approved goods receipt, so no receipt is created here.
         db::query!(
             tx,
-            "UPDATE purchase_orders SET status = 'pending', updated_at = {now} WHERE id = {po_id}"
+            "UPDATE purchase_orders SET status = 'approved', approved_by = {actor_id}, updated_at = {now}
+             WHERE id = {po_id}"
         )
         .update()
         .await?;
-
-        let active_receipt_exists: bool = db::query!(
-            tx,
-            "SELECT EXISTS(
-                SELECT 1 FROM goods_receipts
-                WHERE purchase_order_id = {po_id} AND status IN ('pending', 'approved')
-            )"
-        )
-        .scalar()
-        .await?
-        .unwrap_or(false);
-
-        if !active_receipt_exists {
-            db::query!(
-                tx,
-                "INSERT INTO goods_receipts (
-                    id, purchase_order_id, warehouse_id, supplier_id, document_number, status, received_by, received_at, created_at, updated_at
-                 )
-                 VALUES ({gr_id}, {po_id}, {warehouse_id}, {supplier_id}, {lpb_number}, 'pending', {actor_id}, {now}, {now}, {now})"
-            )
-            .update()
-            .await?;
-        }
-
-        Ok(gr_id)
+        Ok(())
     })
     .await
 }
@@ -2024,142 +1935,14 @@ pub async fn update_purchase_order(po_id: Uuid, input: CreatePurchaseInput) -> l
     .await
 }
 
+/// "Terima" on a PO creates a pending goods receipt. Stock is booked by `approve_goods_receipt`;
+/// this function never adds stock on its own.
 pub async fn receive_purchase_order(
     po_id: Uuid,
     actor_id: Uuid,
     delivery_note_no: Option<String>,
 ) -> laravel::Result<Uuid> {
-    let ts = Timestamp::now().to_string();
-    let suffix: String = ts.chars().filter(|c| c.is_ascii_digit()).rev().take(6).collect();
-    let lpb_number = format!("LPB-{suffix}");
-    let gr_id = laravel::str::uuid7();
-    let now = laravel::now();
-    let delivery_note = delivery_note_no.filter(|s| !s.trim().is_empty());
-
-    db::transaction(async |tx| {
-        let po_row = db::query!(
-            tx,
-            "SELECT warehouse_id, supplier_id, status FROM purchase_orders WHERE id = {po_id} FOR UPDATE"
-        )
-        .select()
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| laravel::abort(404))?;
-
-        let status: String = po_row.try_get("status").unwrap_or_default();
-        if status != "draft" {
-            return Err(laravel::abort(409));
-        }
-
-        let warehouse_id: Uuid = po_row.try_get("warehouse_id")?;
-        let supplier_id: Uuid = po_row.try_get("supplier_id")?;
-
-        let items = db::query!(
-            tx,
-            "SELECT product_id, qty, unit_cost, batch_number, expired_date
-             FROM purchase_order_items
-             WHERE purchase_order_id = {po_id}"
-        )
-        .select()
-        .await?;
-
-        if items.is_empty() {
-            return Err(laravel::abort(422));
-        }
-
-        db::query!(
-            tx,
-            "INSERT INTO goods_receipts (id, purchase_order_id, warehouse_id, supplier_id, document_number, delivery_note_no, received_by, received_at, created_at, updated_at)
-             VALUES ({gr_id}, {po_id}, {warehouse_id}, {supplier_id}, {lpb_number}, {delivery_note}, {actor_id}, {now}, {now}, {now})"
-        )
-        .update()
-        .await?;
-
-        for row in items {
-            let prod_id: Uuid = row.try_get("product_id")?;
-            let qty: i32 = row.try_get("qty")?;
-            let unit_cost: Decimal = row.try_get("unit_cost")?;
-            let batch_number: Option<String> = row.try_get::<Option<String>>("batch_number").ok().flatten();
-            let expired_date: Option<Date> = row.try_get::<Option<Date>>("expired_date").ok().flatten();
-
-            let batch_id = if let Some(bn) = batch_number {
-                let batch = create!(ProductBatch {
-                    product_id: prod_id,
-                    batch_number: bn,
-                    expired_date,
-                    cost_price: unit_cost,
-                })
-                .await?;
-                Some(batch.id)
-            } else {
-                None
-            };
-
-            let _locked: Option<Uuid> = db::query!(
-                tx,
-                "SELECT id FROM product_stocks WHERE warehouse_id = {warehouse_id} AND product_id = {prod_id} FOR UPDATE"
-            )
-            .scalar()
-            .await?;
-
-            let existing_stock = ProductStock::query()
-                .filter(
-                    ProductStock::warehouse_id.eq(warehouse_id)
-                        & ProductStock::product_id.eq(prod_id)
-                        & ProductStock::product_batch_id.eq(batch_id),
-                )
-                .first()
-                .await?;
-
-            let new_on_hand = if let Some(mut st) = existing_stock {
-                let next_qty = st.on_hand_qty + qty;
-                update!(st {
-                    on_hand_qty: next_qty,
-                    updated_at: now.clone(),
-                })
-                .await?;
-                next_qty
-            } else {
-                create!(ProductStock {
-                    warehouse_id,
-                    product_id: prod_id,
-                    product_batch_id: batch_id,
-                    on_hand_qty: qty,
-                    updated_at: now.clone(),
-                })
-                .await?;
-                qty
-            };
-
-            create!(StockMovement {
-                warehouse_id,
-                product_id: prod_id,
-                product_batch_id: batch_id,
-                movement_type: "purchase_in",
-                qty_delta: qty,
-                balance_after: new_on_hand,
-                document_number: lpb_number.clone(),
-                reference_type: Some("goods_receipt".to_string()),
-                reference_id: Some(gr_id),
-                actor_id: Some(actor_id),
-                created_at: now.clone(),
-            })
-            .await?;
-        }
-
-        db::query!(
-            tx,
-            "UPDATE purchase_orders
-             SET status = 'received', approved_by = {actor_id}, updated_at = {now}
-             WHERE id = {po_id}"
-        )
-        .update()
-        .await?;
-
-        Ok(gr_id)
-    })
-    .await
+    create_goods_receipt_from_po(po_id, actor_id, delivery_note_no).await
 }
 
 #[derive(Debug, Serialize)]
@@ -2174,7 +1957,12 @@ pub struct ReceivablePoOption {
     pub items: Vec<PurchaseItemDetail>,
 }
 
-pub async fn list_receivable_pos_data() -> laravel::Result<Vec<ReceivablePoOption>> {
+pub async fn list_receivable_pos_data(allowed_warehouses: &[Uuid]) -> laravel::Result<Vec<ReceivablePoOption>> {
+    let scoped_warehouses = if allowed_warehouses.is_empty() {
+        None
+    } else {
+        Some(allowed_warehouses.to_vec())
+    };
     let po_rows = db::query!(
         "SELECT po.id::text AS id, po.po_number,
                 COALESCE(w.name, '-') AS warehouse_name,
@@ -2185,6 +1973,7 @@ pub async fn list_receivable_pos_data() -> laravel::Result<Vec<ReceivablePoOptio
          LEFT JOIN warehouses w ON w.id = po.warehouse_id
          LEFT JOIN suppliers s ON s.id = po.supplier_id
          WHERE po.status = 'draft'
+           AND ({scoped_warehouses}::uuid[] IS NULL OR po.warehouse_id = ANY({scoped_warehouses}::uuid[]))
            AND NOT EXISTS (
                SELECT 1 FROM goods_receipts gr
                WHERE gr.purchase_order_id = po.id AND gr.status IN ('pending', 'approved')
@@ -2261,9 +2050,6 @@ pub async fn create_goods_receipt_from_po(
     actor_id: Uuid,
     delivery_note_no: Option<String>,
 ) -> laravel::Result<Uuid> {
-    let ts = Timestamp::now().to_string();
-    let suffix: String = ts.chars().filter(|c| c.is_ascii_digit()).rev().take(6).collect();
-    let lpb_number = format!("LPB-{suffix}");
     let gr_id = laravel::str::uuid7();
     let now = laravel::now();
     let delivery_note = delivery_note_no.filter(|s| !s.trim().is_empty());
@@ -2280,7 +2066,8 @@ pub async fn create_goods_receipt_from_po(
         .ok_or_else(|| laravel::abort(404))?;
 
         let status: String = po_row.try_get("status").unwrap_or_default();
-        if status != "draft" {
+        // Only an approved PO may be received; draft receiving was the source of the double path.
+        if !matches!(status.as_str(), "approved" | "sent" | "partially_received") {
             return Err(laravel::abort(409));
         }
 
@@ -2288,7 +2075,7 @@ pub async fn create_goods_receipt_from_po(
             tx,
             "SELECT EXISTS(
                 SELECT 1 FROM goods_receipts
-                WHERE purchase_order_id = {po_id} AND status IN ('pending', 'approved')
+                WHERE purchase_order_id = {po_id} AND status = 'pending'
             )"
         )
         .scalar()
@@ -2312,10 +2099,37 @@ pub async fn create_goods_receipt_from_po(
         let warehouse_id: Uuid = po_row.try_get("warehouse_id")?;
         let supplier_id: Uuid = po_row.try_get("supplier_id")?;
 
+        let gr_number = next_inventory_document(tx, warehouse_id, DocumentType::GoodsReceipt).await?;
         db::query!(
             tx,
             "INSERT INTO goods_receipts (id, purchase_order_id, warehouse_id, supplier_id, document_number, delivery_note_no, status, received_by, received_at, created_at, updated_at)
-             VALUES ({gr_id}, {po_id}, {warehouse_id}, {supplier_id}, {lpb_number}, {delivery_note}, 'pending', {actor_id}, {now}, {now}, {now})"
+             VALUES ({gr_id}, {po_id}, {warehouse_id}, {supplier_id}, {gr_number}, {delivery_note}, 'pending', {actor_id}, {now}, {now}, {now})"
+        )
+        .update()
+        .await?;
+
+        // Freeze the remaining quantity per PO line into the receipt so approval books exactly what
+        // was expected, even if the PO is edited later.
+        db::query!(
+            tx,
+            "INSERT INTO goods_receipt_items
+                (id, goods_receipt_id, purchase_order_item_id, product_id, qty_ordered, qty_received, qty_damaged, batch_number, expired_date, unit_cost, created_at)
+             SELECT gen_random_uuid(), {gr_id}, poi.id, poi.product_id,
+                    GREATEST(poi.qty - COALESCE((
+                        SELECT SUM(gri.qty_received)
+                        FROM goods_receipt_items gri
+                        INNER JOIN goods_receipts gr2 ON gr2.id = gri.goods_receipt_id
+                        WHERE gri.purchase_order_item_id = poi.id AND gr2.status = 'approved'
+                    ), 0), 0),
+                    GREATEST(poi.qty - COALESCE((
+                        SELECT SUM(gri.qty_received)
+                        FROM goods_receipt_items gri
+                        INNER JOIN goods_receipts gr2 ON gr2.id = gri.goods_receipt_id
+                        WHERE gri.purchase_order_item_id = poi.id AND gr2.status = 'approved'
+                    ), 0), 0),
+                    0, poi.batch_number, poi.expired_date, poi.unit_cost, {now}
+             FROM purchase_order_items poi
+             WHERE poi.purchase_order_id = {po_id}"
         )
         .update()
         .await?;
@@ -2353,28 +2167,23 @@ pub async fn approve_goods_receipt(receipt_id: Uuid, approver_id: Uuid) -> larav
             .flatten()
             .ok_or_else(|| laravel::abort(422))?;
         let warehouse_id: Uuid = gr_row.try_get("warehouse_id")?;
-        let lpb_number: String = gr_row.try_get("document_number")?;
+        let gr_number: String = gr_row.try_get("document_number")?;
 
-        let po_row = db::query!(
+        let _po_locked: Option<String> = db::query!(
             tx,
             "SELECT status FROM purchase_orders WHERE id = {po_id} FOR UPDATE"
         )
-        .select()
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| laravel::abort(404))?;
+        .scalar()
+        .await?;
 
-        let po_status: String = po_row.try_get("status").unwrap_or_default();
-        if !matches!(po_status.as_str(), "draft" | "pending") {
-            return Err(laravel::abort(409));
-        }
-
+        // Receipt lines were frozen when the receipt was created. Approving books exactly those
+        // quantities; the PO is never re-read here, so a later PO edit cannot change what arrived.
         let items = db::query!(
             tx,
-            "SELECT product_id, qty, unit_cost, batch_number, expired_date
-             FROM purchase_order_items
-             WHERE purchase_order_id = {po_id}"
+            "SELECT id, product_id, qty_ordered, qty_received, qty_damaged, batch_number, expired_date, unit_cost
+             FROM goods_receipt_items
+             WHERE goods_receipt_id = {receipt_id}
+             ORDER BY id"
         )
         .select()
         .await?;
@@ -2385,20 +2194,37 @@ pub async fn approve_goods_receipt(receipt_id: Uuid, approver_id: Uuid) -> larav
 
         for row in items {
             let prod_id: Uuid = row.try_get("product_id")?;
-            let qty: i32 = row.try_get("qty")?;
+            let accepted: i32 = row.try_get("qty_received")?;
+            let damaged: i32 = row.try_get("qty_damaged")?;
             let unit_cost: Decimal = row.try_get("unit_cost")?;
             let batch_number: Option<String> = row.try_get::<Option<String>>("batch_number").ok().flatten();
             let expired_date: Option<Date> = row.try_get::<Option<Date>>("expired_date").ok().flatten();
 
+            if accepted < 0 || damaged < 0 {
+                return Err(laravel::abort(422));
+            }
+            if accepted == 0 && damaged == 0 {
+                continue;
+            }
+
             let batch_id = if let Some(bn) = batch_number {
-                let batch = create!(ProductBatch {
-                    product_id: prod_id,
-                    batch_number: bn,
-                    expired_date,
-                    cost_price: unit_cost,
-                })
-                .await?;
-                Some(batch.id)
+                let existing_batch = ProductBatch::query()
+                    .filter(ProductBatch::product_id.eq(prod_id) & ProductBatch::batch_number.eq(&bn))
+                    .first()
+                    .await?;
+                match existing_batch {
+                    Some(batch) => Some(batch.id),
+                    None => {
+                        let batch = create!(ProductBatch {
+                            product_id: prod_id,
+                            batch_number: bn,
+                            expired_date,
+                            cost_price: unit_cost,
+                        })
+                        .await?;
+                        Some(batch.id)
+                    }
+                }
             } else {
                 None
             };
@@ -2419,40 +2245,75 @@ pub async fn approve_goods_receipt(receipt_id: Uuid, approver_id: Uuid) -> larav
                 .first()
                 .await?;
 
-            let new_on_hand = if let Some(mut st) = existing_stock {
-                let next_qty = st.on_hand_qty + qty;
+            let (mut on_hand, mut quarantined) = match existing_stock {
+                Some(st) => (st.on_hand_qty, st.quarantined_qty),
+                None => (0, 0),
+            };
+
+            // Accepted units go to on-hand; damaged units go to quarantine (never sellable).
+            on_hand += accepted;
+            quarantined += damaged;
+
+            if let Some(mut st) = ProductStock::query()
+                .filter(
+                    ProductStock::warehouse_id.eq(warehouse_id)
+                        & ProductStock::product_id.eq(prod_id)
+                        & ProductStock::product_batch_id.eq(batch_id),
+                )
+                .first()
+                .await?
+            {
                 update!(st {
-                    on_hand_qty: next_qty,
+                    on_hand_qty: on_hand,
+                    quarantined_qty: quarantined,
                     updated_at: now.clone(),
                 })
                 .await?;
-                next_qty
             } else {
                 create!(ProductStock {
                     warehouse_id,
                     product_id: prod_id,
                     product_batch_id: batch_id,
-                    on_hand_qty: qty,
+                    on_hand_qty: on_hand,
+                    quarantined_qty: quarantined,
                     updated_at: now.clone(),
                 })
                 .await?;
-                qty
-            };
+            }
 
-            create!(StockMovement {
-                warehouse_id,
-                product_id: prod_id,
-                product_batch_id: batch_id,
-                movement_type: "purchase_in",
-                qty_delta: qty,
-                balance_after: new_on_hand,
-                document_number: lpb_number.clone(),
-                reference_type: Some("goods_receipt".to_string()),
-                reference_id: Some(receipt_id),
-                actor_id: Some(approver_id),
-                created_at: now.clone(),
-            })
-            .await?;
+            if accepted > 0 {
+                create!(StockMovement {
+                    warehouse_id,
+                    product_id: prod_id,
+                    product_batch_id: batch_id,
+                    movement_type: "purchase_in",
+                    qty_delta: accepted,
+                    balance_after: on_hand,
+                    document_number: gr_number.clone(),
+                    reference_type: Some("goods_receipt".to_string()),
+                    reference_id: Some(receipt_id),
+                    actor_id: Some(approver_id),
+                    created_at: now.clone(),
+                })
+                .await?;
+            }
+
+            if damaged > 0 {
+                create!(StockMovement {
+                    warehouse_id,
+                    product_id: prod_id,
+                    product_batch_id: batch_id,
+                    movement_type: "purchase_damaged",
+                    qty_delta: damaged,
+                    balance_after: quarantined,
+                    document_number: gr_number.clone(),
+                    reference_type: Some("goods_receipt_damaged".to_string()),
+                    reference_id: Some(receipt_id),
+                    actor_id: Some(approver_id),
+                    created_at: now.clone(),
+                })
+                .await?;
+            }
         }
 
         db::query!(
@@ -2464,10 +2325,28 @@ pub async fn approve_goods_receipt(receipt_id: Uuid, approver_id: Uuid) -> larav
         .update()
         .await?;
 
+        // PO is only fully received when every line has been satisfied across all receipts.
+        let outstanding: i64 = db::query!(
+            tx,
+            "SELECT COALESCE(SUM(GREATEST(poi.qty - COALESCE((
+                        SELECT SUM(gri.qty_received)
+                        FROM goods_receipt_items gri
+                        INNER JOIN goods_receipts gr2 ON gr2.id = gri.goods_receipt_id
+                        WHERE gri.purchase_order_item_id = poi.id
+                          AND gr2.status IN ('approved')
+                    ), 0), 0)), 0)::bigint
+             FROM purchase_order_items poi
+             WHERE poi.purchase_order_id = {po_id}"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+
+        let next_po_status = if outstanding > 0 { "partially_received" } else { "received" };
         db::query!(
             tx,
             "UPDATE purchase_orders
-             SET status = 'received', approved_by = {approver_id}, updated_at = {now}
+             SET status = {next_po_status}, approved_by = {approver_id}, updated_at = {now}
              WHERE id = {po_id}"
         )
         .update()
@@ -2491,14 +2370,11 @@ pub async fn reject_goods_receipt(receipt_id: Uuid, actor_id: Uuid) -> laravel::
         .scalar()
         .await?;
 
-        if let Some(pid) = po_id {
-            db::query!(
-                tx,
-                "UPDATE purchase_orders SET status = 'draft', updated_at = {now} WHERE id = {pid} AND status = 'pending'"
-            )
-            .update()
-            .await?;
-        }
+        // Rejecting a pending receipt leaves the purchase order untouched. It was already
+        // `approved` (or `partially_received`) before this receipt existed and stays that way while
+        // it waits for a corrected delivery. The previous code tried to reset it to `draft` with a
+        // `status = 'pending'` filter that a purchase order never matches, so it was a silent no-op.
+        let _ = po_id;
         Ok(())
     })
     .await
@@ -2507,9 +2383,11 @@ pub async fn reject_goods_receipt(receipt_id: Uuid, actor_id: Uuid) -> laravel::
 pub async fn cancel_purchase_order(po_id: Uuid, actor_id: Uuid) -> laravel::Result<()> {
     let now = laravel::now();
     let updated = db::query!(
+        // A purchase order may be cancelled until goods have actually been received. `pending` was
+        // never a PO status, so the previous filter made every submitted PO impossible to cancel.
         "UPDATE purchase_orders
          SET status = 'cancelled', updated_at = {now}
-         WHERE id = {po_id} AND status IN ('draft', 'pending')"
+         WHERE id = {po_id} AND status IN ('draft', 'approved')"
     )
     .update()
     .await?;
@@ -2580,11 +2458,32 @@ pub struct SupplierDetailData {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReceiptItemRow {
+    pub id: String,
+    pub sku: String,
+    pub product_name: String,
+    pub unit: String,
+    pub qty_ordered: i32,
+    pub qty_received: i32,
+    pub qty_damaged: i32,
+    pub batch_number: Option<String>,
+    pub expired_date: Option<String>,
+}
+
+pub struct ReceiptDetailData {
+    pub receipt: ReceiptListRow,
+    pub items: Vec<ReceiptItemRow>,
+    pub movements: Vec<StockMovementRow>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReceiptListRow {
     pub id: String,
     pub document_number: String,
     pub po_id: Option<String>,
     pub po_number: Option<String>,
+    pub warehouse_id: String,
     pub warehouse_name: String,
     pub supplier_name: String,
     pub delivery_note_no: Option<String>,
@@ -2611,6 +2510,8 @@ pub struct TransferItemDetail {
 pub struct TransferDetailData {
     pub id: String,
     pub document_number: String,
+    pub source_warehouse_id: String,
+    pub destination_warehouse_id: String,
     pub source_warehouse_name: String,
     pub destination_warehouse_name: String,
     pub status: String,
@@ -2638,6 +2539,7 @@ pub struct OpnameItemDetail {
 pub struct OpnameDetailData {
     pub id: String,
     pub document_number: String,
+    pub warehouse_id: String,
     pub warehouse_name: String,
     pub pic_name: String,
     pub status: String,
@@ -2905,6 +2807,7 @@ pub async fn list_receipts_data(search: Option<&str>) -> laravel::Result<Vec<Rec
         "SELECT gr.id::text AS id, gr.document_number,
                 gr.purchase_order_id::text AS po_id,
                 po.po_number,
+                gr.warehouse_id::text AS warehouse_id,
                 COALESCE(w.name, '-') AS warehouse_name,
                 COALESCE(s.name, '-') AS supplier_name,
                 gr.delivery_note_no,
@@ -2939,6 +2842,7 @@ pub async fn list_receipts_data(search: Option<&str>) -> laravel::Result<Vec<Rec
             document_number: r.try_get("document_number").unwrap_or_default(),
             po_id: r.try_get::<Option<String>>("po_id").ok().flatten(),
             po_number: r.try_get::<Option<String>>("po_number").ok().flatten(),
+            warehouse_id: r.try_get("warehouse_id").unwrap_or_default(),
             warehouse_name: r.try_get("warehouse_name").unwrap_or_default(),
             supplier_name: r.try_get("supplier_name").unwrap_or_default(),
             delivery_note_no: r.try_get::<Option<String>>("delivery_note_no").ok().flatten(),
@@ -2951,13 +2855,14 @@ pub async fn list_receipts_data(search: Option<&str>) -> laravel::Result<Vec<Rec
         .collect())
 }
 
-pub async fn get_receipt_detail(receipt_id: Uuid) -> laravel::Result<(ReceiptListRow, Vec<StockMovementRow>)> {
+pub async fn get_receipt_detail(receipt_id: Uuid) -> laravel::Result<ReceiptDetailData> {
     let (rec_opt, move_rows) = tokio::join!(
         async {
             db::query!(
                 "SELECT gr.id::text AS id, gr.document_number,
                         gr.purchase_order_id::text AS po_id,
                         po.po_number,
+                        gr.warehouse_id::text AS warehouse_id,
                         COALESCE(w.name, '-') AS warehouse_name,
                         COALESCE(s.name, '-') AS supplier_name,
                         gr.delivery_note_no,
@@ -3006,6 +2911,7 @@ pub async fn get_receipt_detail(receipt_id: Uuid) -> laravel::Result<(ReceiptLis
         document_number: r.try_get("document_number").unwrap_or_default(),
         po_id: r.try_get::<Option<String>>("po_id").ok().flatten(),
         po_number: r.try_get::<Option<String>>("po_number").ok().flatten(),
+        warehouse_id: r.try_get("warehouse_id").unwrap_or_default(),
         warehouse_name: r.try_get("warehouse_name").unwrap_or_default(),
         supplier_name: r.try_get("supplier_name").unwrap_or_default(),
         delivery_note_no: r.try_get::<Option<String>>("delivery_note_no").ok().flatten(),
@@ -3033,21 +2939,21 @@ pub async fn get_receipt_detail(receipt_id: Uuid) -> laravel::Result<(ReceiptLis
 
     if movements.is_empty() && receipt.status != "approved" {
         let po_item_rows = db::query!(
-            "SELECT poi.id::text AS id, gr.document_number,
+            "SELECT gri.id::text AS id, gr.document_number,
                     COALESCE(w.name, '-') AS warehouse_name,
                     COALESCE(p.name, '-') AS product_name,
                     COALESCE(p.sku, '-') AS sku,
-                    poi.qty AS qty_delta,
+                    gri.qty_received AS qty_delta,
                     COALESCE((
                         SELECT SUM(ps.on_hand_qty)::int4
                         FROM product_stocks ps
-                        WHERE ps.warehouse_id = gr.warehouse_id AND ps.product_id = poi.product_id
+                        WHERE ps.warehouse_id = gr.warehouse_id AND ps.product_id = gri.product_id
                     ), 0) AS current_stock,
                     gr.received_at::text AS created_at
              FROM goods_receipts gr
-             INNER JOIN purchase_order_items poi ON poi.purchase_order_id = gr.purchase_order_id
+             INNER JOIN goods_receipt_items gri ON gri.goods_receipt_id = gr.id
              LEFT JOIN warehouses w ON w.id = gr.warehouse_id
-             LEFT JOIN products p ON p.id = poi.product_id
+             LEFT JOIN products p ON p.id = gri.product_id
              WHERE gr.id = {receipt_id}
              ORDER BY p.name ASC"
         )
@@ -3075,7 +2981,42 @@ pub async fn get_receipt_detail(receipt_id: Uuid) -> laravel::Result<(ReceiptLis
             .collect();
     }
 
-    Ok((receipt, movements))
+    // Line quantities frozen on the receipt, used by the pending preview and the approve screen.
+    let item_rows = db::query!(
+        "SELECT gri.id::text AS id, COALESCE(p.sku, '-') AS sku,
+                COALESCE(p.name, '-') AS product_name,
+                COALESCE(p.unit, 'pcs') AS unit,
+                gri.qty_ordered, gri.qty_received, gri.qty_damaged,
+                gri.batch_number, gri.expired_date::text AS expired_date
+         FROM goods_receipt_items gri
+         LEFT JOIN products p ON p.id = gri.product_id
+         WHERE gri.goods_receipt_id = {receipt_id}
+         ORDER BY p.name ASC"
+    )
+    .select()
+    .await
+    .unwrap_or_default();
+
+    let items: Vec<ReceiptItemRow> = item_rows
+        .into_iter()
+        .map(|r| ReceiptItemRow {
+            id: r.try_get("id").unwrap_or_default(),
+            sku: r.try_get("sku").unwrap_or_default(),
+            product_name: r.try_get("product_name").unwrap_or_default(),
+            unit: r.try_get("unit").unwrap_or_default(),
+            qty_ordered: r.try_get("qty_ordered").unwrap_or(0),
+            qty_received: r.try_get("qty_received").unwrap_or(0),
+            qty_damaged: r.try_get("qty_damaged").unwrap_or(0),
+            batch_number: r.try_get::<Option<String>>("batch_number").ok().flatten(),
+            expired_date: r.try_get::<Option<String>>("expired_date").ok().flatten(),
+        })
+        .collect();
+
+    Ok(ReceiptDetailData {
+        receipt,
+        items,
+        movements,
+    })
 }
 
 pub async fn get_transfer_detail(transfer_id: Uuid) -> laravel::Result<TransferDetailData> {
@@ -3083,6 +3024,8 @@ pub async fn get_transfer_detail(transfer_id: Uuid) -> laravel::Result<TransferD
         async {
             db::query!(
                 "SELECT st.id::text AS id, st.document_number, st.status,
+                        st.source_warehouse_id::text AS source_warehouse_id,
+                        st.destination_warehouse_id::text AS destination_warehouse_id,
                         COALESCE(src.name, '-') AS source_warehouse_name,
                         COALESCE(dst.name, '-') AS destination_warehouse_name,
                         COALESCE(u.name, 'Sistem') AS created_by_name,
@@ -3121,6 +3064,8 @@ pub async fn get_transfer_detail(transfer_id: Uuid) -> laravel::Result<TransferD
     Ok(TransferDetailData {
         id: r.try_get("id").unwrap_or_default(),
         document_number: r.try_get("document_number").unwrap_or_default(),
+        source_warehouse_id: r.try_get("source_warehouse_id").unwrap_or_default(),
+        destination_warehouse_id: r.try_get("destination_warehouse_id").unwrap_or_default(),
         source_warehouse_name: r.try_get("source_warehouse_name").unwrap_or_default(),
         destination_warehouse_name: r.try_get("destination_warehouse_name").unwrap_or_default(),
         status: r.try_get("status").unwrap_or_default(),
@@ -3147,6 +3092,7 @@ pub async fn get_opname_detail(opname_id: Uuid) -> laravel::Result<OpnameDetailD
         async {
             db::query!(
                 "SELECT so.id::text AS id, so.document_number, so.pic_name, so.status, so.notes,
+                        so.warehouse_id::text AS warehouse_id,
                         COALESCE(w.name, '-') AS warehouse_name,
                         COALESCE(u.name, 'Sistem') AS created_by_name,
                         so.created_at::text AS created_at
@@ -3181,6 +3127,7 @@ pub async fn get_opname_detail(opname_id: Uuid) -> laravel::Result<OpnameDetailD
     Ok(OpnameDetailData {
         id: r.try_get("id").unwrap_or_default(),
         document_number: r.try_get("document_number").unwrap_or_default(),
+        warehouse_id: r.try_get("warehouse_id").unwrap_or_default(),
         warehouse_name: r.try_get("warehouse_name").unwrap_or_default(),
         pic_name: r.try_get("pic_name").unwrap_or_default(),
         status: r.try_get("status").unwrap_or_default(),
@@ -3203,10 +3150,16 @@ pub async fn get_opname_detail(opname_id: Uuid) -> laravel::Result<OpnameDetailD
 }
 
 pub async fn list_stock_movements_filtered(
+    allowed_warehouses: &[Uuid],
     direction: &str,
     warehouse_id: Option<Uuid>,
     search: Option<&str>,
 ) -> laravel::Result<(Vec<StockMovementRow>, Vec<InventoryOption>, Vec<InventoryProductRow>)> {
+    let scoped_warehouses = if allowed_warehouses.is_empty() {
+        None
+    } else {
+        Some(allowed_warehouses.to_vec())
+    };
     let search_pattern = search
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -3227,6 +3180,7 @@ pub async fn list_stock_movements_filtered(
                  LEFT JOIN products p ON p.id = sm.product_id
                  WHERE ({is_in}::bool = TRUE AND sm.qty_delta > 0 OR {is_in}::bool = FALSE AND sm.qty_delta < 0)
                    AND ({warehouse_id}::uuid IS NULL OR sm.warehouse_id = {warehouse_id})
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR sm.warehouse_id = ANY({scoped_warehouses}::uuid[]))
                    AND (
                      {search_pattern}::text IS NULL
                      OR sm.document_number ILIKE {search_pattern}
@@ -3243,7 +3197,10 @@ pub async fn list_stock_movements_filtered(
         async {
             db::query!(
                 "SELECT id::text AS id, name, warehouse_type AS extra
-                 FROM warehouses WHERE is_active = TRUE AND deleted_at IS NULL ORDER BY name ASC"
+                 FROM warehouses
+                 WHERE is_active = TRUE AND deleted_at IS NULL
+                   AND ({scoped_warehouses}::uuid[] IS NULL OR id = ANY({scoped_warehouses}::uuid[]))
+                 ORDER BY name ASC"
             )
             .select()
             .await
@@ -3395,4 +3352,36 @@ pub async fn record_manual_stock_movement(
         Ok(())
     })
     .await
+}
+
+/// Document numbers come from the shared transactional sequence, so they match the
+/// `NNNNN/BRANCH/TYPE/ROMAN/YEAR` format used by the rest of the clinic.
+async fn next_inventory_document(
+    tx: &mut db::AnyTransaction<'_>,
+    warehouse_id: Uuid,
+    doc_type: DocumentType,
+) -> laravel::Result<String> {
+    let row = db::query!(
+        tx,
+        "SELECT w.company_id, w.branch_id, b.code AS branch_code
+         FROM warehouses w
+         LEFT JOIN branches b ON b.id = w.branch_id
+         WHERE w.id = {warehouse_id}"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| laravel::abort(404))?;
+
+    let company_id: Uuid = row.try_get("company_id")?;
+    let branch_id: Option<Uuid> = row.try_get("branch_id").ok().flatten();
+    let branch_code: Option<String> = row.try_get("branch_code").ok().flatten();
+    let (branch_id, branch_code) = match (branch_id, branch_code) {
+        (Some(id), Some(code)) => (id, code),
+        _ => return Err(laravel::abort(422)),
+    };
+
+    let (year, month) = document_period(clinic_date_now());
+    next_document_number(company_id, branch_id, &branch_code, doc_type, year, month).await
 }

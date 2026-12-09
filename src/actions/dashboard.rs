@@ -181,17 +181,8 @@ pub async fn build_dashboard_data(
                 .await
                 .unwrap_or(0)
         },
-        compute_kpis(
-            &scope.scoped_ids,
-            can_view_finance,
-            &cur_start_date,
-            &prev_start_date,
-        ),
-        compute_queues_and_activities(
-            &scope.scoped_ids,
-            &today_str,
-            can_view_patients,
-        ),
+        compute_kpis(&scope.scoped_ids, can_view_finance, &cur_start_date, &prev_start_date,),
+        compute_queues_and_activities(&scope.scoped_ids, &today_str, can_view_patients,),
         async {
             if can_view_stock_alerts {
                 fetch_low_stock_alerts(&scope.scoped_ids).await

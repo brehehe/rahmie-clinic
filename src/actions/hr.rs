@@ -210,12 +210,10 @@ pub async fn get_employee_catalog() -> laravel::Result<EmployeeCatalogData> {
             .unwrap_or_default()
         },
         async {
-            db::query!(
-                "SELECT id::text AS id, name, code AS extra FROM roles ORDER BY name ASC"
-            )
-            .select()
-            .await
-            .unwrap_or_default()
+            db::query!("SELECT id::text AS id, name, code AS extra FROM roles ORDER BY name ASC")
+                .select()
+                .await
+                .unwrap_or_default()
         },
     );
 
@@ -485,11 +483,21 @@ pub async fn create_employee_full(input: CreateEmployeeInput) -> laravel::Result
 
     let code = match input.employee_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(c) => c.to_uppercase(),
-        None => format!("EMP-{}", &laravel::str::uuid7().to_string()[..6].to_uppercase()),
+        None => format!("EMP-{}", laravel::str::uuid7().to_string()[..6].to_uppercase()),
     };
 
-    let clean_phone = input.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let clean_email = input.email.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let clean_phone = input
+        .phone
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_email = input
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let emp_id = db::transaction(async |_tx| {
         let mut linked_user_id: Option<Uuid> = None;
@@ -587,8 +595,18 @@ pub async fn update_employee_full(employee_id: Uuid, input: UpdateEmployeeInput)
         return Err(laravel::abort(422));
     }
 
-    let clean_phone = input.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let clean_email = input.email.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let clean_phone = input
+        .phone
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_email = input
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let now = laravel::now();
     let branch_id = input.branch_id;
     let dept_id = input.department_id;
@@ -803,11 +821,7 @@ pub async fn list_roles_and_users_data() -> laravel::Result<RolesPageData> {
         })
         .collect();
 
-    Ok(RolesPageData {
-        users,
-        roles,
-        branches,
-    })
+    Ok(RolesPageData { users, roles, branches })
 }
 
 pub async fn update_user_access(
@@ -1100,8 +1114,16 @@ pub async fn create_branch_master(
 
     let id = laravel::str::uuid7();
     let now = laravel::now();
-    let clean_phone = phone.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let clean_addr = address.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let clean_phone = phone
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_addr = address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     db::query!(
         "INSERT INTO branches (id, company_id, code, name, phone, address, is_active, created_at, updated_at)

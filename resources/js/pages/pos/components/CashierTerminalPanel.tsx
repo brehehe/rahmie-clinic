@@ -99,6 +99,7 @@ export function CashierTerminalPanel({
             description: string;
             unit_price: number;
             qty: number;
+            discount_amount: number;
             detail_subtitle?: string | null;
         }>
     >([]);
@@ -120,6 +121,7 @@ export function CashierTerminalPanel({
                     description: it.description,
                     unit_price: it.unitPrice,
                     qty: it.qty,
+                    discount_amount: it.discountAmount ?? 0,
                     detail_subtitle: it.detailSubtitle ?? null,
                 };
             }),
@@ -132,7 +134,12 @@ export function CashierTerminalPanel({
     );
 
     const inlineSubtotal = useMemo(
-        () => inlineLines.reduce((sum, l) => sum + Math.max(0, l.unit_price) * Math.max(1, l.qty), 0),
+        () =>
+            inlineLines.reduce((sum, l) => {
+                const gross = Math.max(0, l.unit_price) * Math.max(1, l.qty);
+                const discount = Math.min(Math.max(0, l.discount_amount || 0), gross);
+                return sum + gross - discount;
+            }, 0),
         [inlineLines],
     );
 
@@ -166,6 +173,7 @@ export function CashierTerminalPanel({
                     description: l.description,
                     qty: Math.max(1, Number(l.qty) || 1),
                     unit_price: String(Math.max(0, Number(l.unit_price) || 0)),
+                    discount_amount: String(Math.max(0, Number(l.discount_amount) || 0)),
                 })),
             },
             {
@@ -278,34 +286,36 @@ export function CashierTerminalPanel({
         : null;
 
     return (
-        <div className="flex flex-1 flex-col overflow-hidden lg:flex-row">
+        <div className="flex flex-1 flex-col overflow-hidden bg-white lg:h-full lg:flex-row">
             {/* Left Queue */}
-            <aside className="flex w-full shrink-0 flex-col border-b border-slate-200 bg-white lg:w-[300px] lg:border-r lg:border-b-0 xl:w-[330px]">
-                <div className="space-y-2.5 border-b border-slate-200 bg-[#f1f5f9] p-3">
+            <aside className="flex w-full shrink-0 flex-col border-b border-slate-200 bg-white lg:h-full lg:w-[310px] lg:border-r lg:border-b-0 xl:w-[340px]">
+                <div className="space-y-2.5 border-b border-slate-200 bg-slate-50/70 p-3">
                     <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                        <span className="whitespace-nowrap text-xs font-bold tracking-tight text-slate-800">
                             Antrean Billing
                         </span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-1.5">
                             <Button
                                 type="button"
                                 size="sm"
-                                variant="secondary"
+                                variant="outline"
+                                className="h-7 whitespace-nowrap px-2.5 text-[11px]"
                                 onClick={() => {
                                     setDepPatientId(selected?.patientId ?? '');
                                     setOpenDepositModal(true);
                                 }}
                             >
-                                <Icon name="wallet" size={14} />
+                                <Icon name="wallet" size={13} />
                                 Deposit
                             </Button>
                             <Button
                                 type="button"
                                 size="sm"
+                                className="h-7 whitespace-nowrap px-2.5 text-[11px]"
                                 onClick={() => setEditorState({ open: true, mode: 'create' })}
                             >
-                                <Icon name="plus" size={14} />
-                                Billing Baru
+                                <Icon name="plus" size={13} />
+                                Billing
                             </Button>
                         </div>
                     </div>
@@ -322,11 +332,11 @@ export function CashierTerminalPanel({
                             placeholder="Cari no. invoice, nama pasien, RM..."
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
-                            className="h-8 flex-1 rounded border border-slate-300 bg-white px-2.5 text-xs focus:border-[#1778c2] focus:outline-none"
+                            className="h-8 flex-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs focus:border-[var(--color-primary)] focus:outline-none"
                         />
                         <button
                             type="submit"
-                            className="h-8 rounded border border-slate-300 bg-gradient-to-b from-white to-slate-100 px-2.5 text-xs font-semibold"
+                            className="h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
                             Cari
                         </button>
@@ -341,10 +351,10 @@ export function CashierTerminalPanel({
                                     setStatusFilter(f.value);
                                     applyFilter(search, f.value);
                                 }}
-                                className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                                     statusFilter === f.value
-                                        ? 'bg-[#1778c2] text-white'
-                                        : 'border border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+                                        ? 'bg-[var(--color-primary)] text-white'
+                                        : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
                                 }`}
                             >
                                 {f.label}
@@ -353,7 +363,7 @@ export function CashierTerminalPanel({
                     </div>
                 </div>
 
-                <div className="flex-1 space-y-2 overflow-y-auto p-2.5">
+                <div className="max-h-[380px] flex-1 divide-y divide-slate-100 overflow-y-auto lg:max-h-none">
                     {invoices.length === 0 ? (
                         <div className="py-10 text-center text-xs text-slate-400">Tidak ada tagihan sesuai filter.</div>
                     ) : (
@@ -368,27 +378,27 @@ export function CashierTerminalPanel({
                                     key={inv.id}
                                     type="button"
                                     onClick={() => setSelectedId(inv.id)}
-                                    className={`w-full rounded-lg border p-3 text-left transition-all ${
+                                    className={`w-full border-l-[3px] px-3 py-2.5 text-left transition-colors ${
                                         isSelected
-                                            ? 'border-[#1778c2] bg-sky-50 shadow-xs'
-                                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                                            ? 'border-l-[var(--color-primary)] bg-[var(--color-primary-soft)]/45'
+                                            : 'border-l-transparent bg-white hover:bg-slate-50'
                                     }`}
                                 >
                                     <div className="flex items-start justify-between gap-2">
                                         <div className="min-w-0">
-                                            <p className="font-mono text-xs font-bold text-[#1778c2]">
+                                            <p className="font-mono text-xs font-semibold text-[var(--color-primary)]">
                                                 {inv.invoiceNumber}
                                             </p>
-                                            <p className="mt-0.5 truncate text-xs font-semibold text-slate-800">
+                                            <p className="mt-0.5 truncate text-xs font-medium text-slate-800">
                                                 {inv.patientName}
                                             </p>
-                                            <p className="text-[11px] text-slate-500">
+                                            <p className="text-[11px] text-slate-400">
                                                 {inv.patientCode ? `${inv.patientCode} · ` : ''}
                                                 {formatDateId(inv.issuedAt)}
                                             </p>
                                         </div>
                                         <div className="shrink-0 text-right">
-                                            <p className="text-xs font-bold tabular-nums">
+                                            <p className="text-xs font-bold text-slate-900 tabular-nums">
                                                 <Money amount={inv.grandTotal} />
                                             </p>
                                             <div className="mt-1">
@@ -397,8 +407,8 @@ export function CashierTerminalPanel({
                                         </div>
                                     </div>
                                     {inv.remainingAmount > 0 && inv.status !== 'paid' && (
-                                        <div className="mt-1.5 flex items-center justify-between border-t border-slate-200 pt-1.5 text-[11px]">
-                                            <span className="text-slate-500">Sisa Tagihan</span>
+                                        <div className="mt-1.5 flex items-center justify-between text-[11px]">
+                                            <span className="text-slate-400">Sisa Tagihan</span>
                                             <span className="font-semibold text-amber-700 tabular-nums">
                                                 <Money amount={inv.remainingAmount} />
                                             </span>
@@ -437,27 +447,28 @@ export function CashierTerminalPanel({
             </aside>
 
             {/* Right Billing & Checkout */}
-            <main className="flex-1 overflow-y-auto p-4">
+            <main className="flex flex-1 flex-col overflow-hidden bg-slate-50/60">
                 {!selected ? (
-                    <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white p-10 text-xs text-slate-400">
+                    <div className="m-4 flex h-full items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white p-10 text-xs text-slate-400">
                         Pilih tagihan di panel kiri untuk memproses pembayaran.
                     </div>
                 ) : (
-                    <div className="mx-auto max-w-4xl space-y-4">
-                        <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4">
+                    <div className="flex h-full flex-col overflow-hidden">
+                        {/* Sticky Invoice Header Bar */}
+                        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3.5">
                             <div>
                                 <div className="flex items-center gap-2">
-                                    <h3 className="font-mono text-base font-bold text-[#1778c2]">
+                                    <h3 className="font-mono text-base font-bold text-[var(--color-primary)]">
                                         {selected.invoiceNumber}
                                     </h3>
                                     {selectedStatusMeta && (
                                         <StatusBadge label={selectedStatusMeta.label} tone={selectedStatusMeta.tone} />
                                     )}
                                 </div>
-                                <p className="mt-0.5 text-sm font-semibold text-slate-800">
+                                <p className="mt-0.5 text-sm font-semibold text-slate-900">
                                     {selected.patientName}
                                     {selected.patientCode && (
-                                        <span className="ml-2 text-xs font-normal text-slate-500">
+                                        <span className="ml-2 font-mono text-xs font-normal text-slate-500">
                                             ({selected.patientCode})
                                         </span>
                                     )}
@@ -470,11 +481,11 @@ export function CashierTerminalPanel({
 
                             <div className="flex flex-wrap items-center gap-2">
                                 {selected.deposits.length > 0 && (
-                                    <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-900">
-                                        <p className="font-medium">Saldo Deposit</p>
-                                        <p className="font-bold tabular-nums">
+                                    <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-900">
+                                        <span className="text-[11px] font-medium">Deposit: </span>
+                                        <span className="font-bold tabular-nums">
                                             <Money amount={selected.deposits.reduce((a, b) => a + b.balance, 0)} />
-                                        </p>
+                                        </span>
                                     </div>
                                 )}
                                 {canInlineEdit && (
@@ -492,735 +503,805 @@ export function CashierTerminalPanel({
                             </div>
                         </div>
 
-                        <div className="rounded-lg border border-slate-200 bg-white p-4">
-                            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                                <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                                    Rincian Item Tagihan
-                                </h4>
-                                {canInlineEdit && (
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                        <Button
-                                            type="button"
-                                            variant="secondary"
-                                            size="sm"
-                                            onClick={() => {
-                                                const first = catalogItems[0];
-                                                if (!first) return;
-                                                setInlineLines((prev) => [
-                                                    ...prev,
-                                                    {
-                                                        source_id: first.id,
-                                                        item_type: first.kind === 'Tindakan' ? 'treatment' : 'pharmacy',
-                                                        description: first.name,
-                                                        unit_price: first.price,
-                                                        qty: 1,
-                                                    },
-                                                ]);
-                                                setInlineDirty(true);
-                                            }}
-                                        >
-                                            <Icon name="plus" size={13} />
-                                            Tambah Item
-                                        </Button>
-                                        {inlineDirty && (
-                                            <>
-                                                <Button
-                                                    type="button"
-                                                    variant="secondary"
-                                                    size="sm"
-                                                    onClick={() => {
-                                                        setInlineLines(
-                                                            selected.items.map((it) => {
-                                                                const matched = catalogItems.find(
-                                                                    (c) => c.name === it.description,
-                                                                );
-                                                                return {
-                                                                    source_id: matched?.id ?? it.id,
-                                                                    item_type: it.itemType,
-                                                                    description: it.description,
-                                                                    unit_price: it.unitPrice,
-                                                                    qty: it.qty,
-                                                                };
-                                                            }),
-                                                        );
-                                                        setInlineDirty(false);
-                                                    }}
-                                                >
-                                                    Batal
-                                                </Button>
-                                                <Button
-                                                    type="button"
-                                                    size="sm"
-                                                    disabled={isSavingInline}
-                                                    onClick={saveInlineItems}
-                                                >
-                                                    <Icon name="check-circle" size={13} />
-                                                    {isSavingInline ? 'Menyimpan...' : 'Simpan Item'}
-                                                </Button>
-                                            </>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-                            <div className="overflow-x-auto">
-                                <table className="w-full text-left text-xs">
-                                    <thead>
-                                        <tr className="border-b border-slate-200 text-slate-500">
-                                            <th className="py-2 pr-3">Deskripsi Layanan / Produk</th>
-                                            <th className="px-2 py-2">Kategori</th>
-                                            <th className="px-2 py-2 text-center">Qty</th>
-                                            <th className="px-2 py-2 text-right">Harga</th>
-                                            <th className="py-2 pl-2 text-right">Subtotal</th>
-                                            {canInlineEdit && <th className="w-8 py-2 pl-2" />}
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100">
-                                        {canInlineEdit
-                                            ? inlineLines.map((line, index) => {
-                                                  const cat = catalogMap.get(line.source_id);
-                                                  const rowOptions = cat
-                                                      ? catalogOptions
-                                                      : [
-                                                            {
-                                                                value: line.source_id,
-                                                                label: line.description || 'Item Resep / Tindakan',
-                                                            },
-                                                            ...catalogOptions,
-                                                        ];
-                                                  const maxStock = cat?.stock ?? null;
-                                                  const clampQty = (rawQty: number) => {
-                                                      const minClamped = Math.max(1, rawQty);
-                                                      if (maxStock !== null && minClamped > maxStock) {
-                                                          toast.error(
-                                                              'Batas stok tercapai',
-                                                              `Stok ${cat?.name ?? 'produk'} tersisa ${maxStock}.`,
-                                                          );
-                                                          return Math.max(1, maxStock);
-                                                      }
-                                                      return minClamped;
-                                                  };
-                                                  return (
-                                                      <tr key={`${index}-${line.source_id}`}>
-                                                          <td className="min-w-[240px] py-2 pr-2">
-                                                              <SelectSearch
-                                                                  label=""
-                                                                  options={rowOptions}
-                                                                  value={line.source_id}
-                                                                  onChange={(val) => {
-                                                                      const picked = catalogMap.get(val);
-                                                                      if (!picked) return;
-                                                                      setInlineLines((prev) =>
-                                                                          prev.map((item, i) =>
-                                                                              i === index
-                                                                                  ? {
-                                                                                        ...item,
-                                                                                        source_id: picked.id,
-                                                                                        item_type:
-                                                                                            picked.kind === 'Tindakan'
-                                                                                                ? 'treatment'
-                                                                                                : 'pharmacy',
-                                                                                        description: picked.name,
-                                                                                        unit_price: picked.price,
-                                                                                        detail_subtitle: null,
-                                                                                        qty:
-                                                                                            picked.stock !== null &&
-                                                                                            item.qty > picked.stock
-                                                                                                ? Math.max(
-                                                                                                      1,
-                                                                                                      picked.stock,
-                                                                                                  )
-                                                                                                : item.qty,
-                                                                                    }
-                                                                                  : item,
-                                                                          ),
-                                                                      );
-                                                                      setInlineDirty(true);
-                                                                  }}
-                                                                  placeholder="Pilih produk / layanan..."
-                                                              />
-                                                              {line.detail_subtitle && (
-                                                                  <p className="mt-1 px-0.5 text-[11px] leading-snug text-slate-500">
-                                                                      {line.detail_subtitle}
-                                                                  </p>
-                                                              )}
-                                                          </td>
-                                                          <td className="px-2 py-2">
-                                                              <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px]">
-                                                                  {ITEM_TYPE_LABEL[line.item_type] ?? line.item_type}
-                                                              </span>
-                                                          </td>
-                                                          <td className="px-2 py-2">
-                                                              <div className="flex items-center justify-center gap-1">
-                                                                  <button
-                                                                      type="button"
-                                                                      onClick={() => {
+                        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                            <div className="rounded-lg border border-slate-200 bg-white p-4">
+                                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                                    <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                                        Rincian Item Tagihan
+                                    </h4>
+                                    {canInlineEdit && (
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <Button
+                                                type="button"
+                                                variant="secondary"
+                                                size="sm"
+                                                onClick={() => {
+                                                    const first = catalogItems[0];
+                                                    if (!first) return;
+                                                    setInlineLines((prev) => [
+                                                        ...prev,
+                                                        {
+                                                            source_id: first.id,
+                                                            item_type:
+                                                                first.kind === 'Tindakan' ? 'treatment' : 'pharmacy',
+                                                            description: first.name,
+                                                            unit_price: first.price,
+                                                            qty: 1,
+                                                            discount_amount: 0,
+                                                        },
+                                                    ]);
+                                                    setInlineDirty(true);
+                                                }}
+                                            >
+                                                <Icon name="plus" size={13} />
+                                                Tambah Item
+                                            </Button>
+                                            {inlineDirty && (
+                                                <>
+                                                    <Button
+                                                        type="button"
+                                                        variant="secondary"
+                                                        size="sm"
+                                                        onClick={() => {
+                                                            setInlineLines(
+                                                                selected.items.map((it) => {
+                                                                    const matched = catalogItems.find(
+                                                                        (c) => c.name === it.description,
+                                                                    );
+                                                                    return {
+                                                                        source_id: matched?.id ?? it.id,
+                                                                        item_type: it.itemType,
+                                                                        description: it.description,
+                                                                        unit_price: it.unitPrice,
+                                                                        qty: it.qty,
+                                                                        discount_amount: it.discountAmount ?? 0,
+                                                                    };
+                                                                }),
+                                                            );
+                                                            setInlineDirty(false);
+                                                        }}
+                                                    >
+                                                        Batal
+                                                    </Button>
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        disabled={isSavingInline}
+                                                        onClick={saveInlineItems}
+                                                    >
+                                                        <Icon name="check-circle" size={13} />
+                                                        {isSavingInline ? 'Menyimpan...' : 'Simpan Item'}
+                                                    </Button>
+                                                </>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-left text-xs">
+                                        <thead>
+                                            <tr className="border-b border-slate-200 text-slate-500">
+                                                <th className="py-2 pr-3">Deskripsi Layanan / Produk</th>
+                                                <th className="px-2 py-2">Kategori</th>
+                                                <th className="px-2 py-2 text-center">Qty</th>
+                                                <th className="px-2 py-2 text-right">Harga</th>
+                                                <th className="px-2 py-2 text-right">Diskon</th>
+                                                <th className="py-2 pl-2 text-right">Subtotal</th>
+                                                {canInlineEdit && <th className="w-8 py-2 pl-2" />}
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {canInlineEdit
+                                                ? inlineLines.map((line, index) => {
+                                                      const cat = catalogMap.get(line.source_id);
+                                                      const rowOptions = cat
+                                                          ? catalogOptions
+                                                          : [
+                                                                {
+                                                                    value: line.source_id,
+                                                                    label: line.description || 'Item Resep / Tindakan',
+                                                                },
+                                                                ...catalogOptions,
+                                                            ];
+                                                      const maxStock = cat?.stock ?? null;
+                                                      const clampQty = (rawQty: number) => {
+                                                          const minClamped = Math.max(1, rawQty);
+                                                          if (maxStock !== null && minClamped > maxStock) {
+                                                              toast.error(
+                                                                  'Batas stok tercapai',
+                                                                  `Stok ${cat?.name ?? 'produk'} tersisa ${maxStock}.`,
+                                                              );
+                                                              return Math.max(1, maxStock);
+                                                          }
+                                                          return minClamped;
+                                                      };
+                                                      return (
+                                                          <tr key={`${index}-${line.source_id}`}>
+                                                              <td className="min-w-[240px] py-2 pr-2">
+                                                                  <SelectSearch
+                                                                      label=""
+                                                                      options={rowOptions}
+                                                                      value={line.source_id}
+                                                                      onChange={(val) => {
+                                                                          const picked = catalogMap.get(val);
+                                                                          if (!picked) return;
                                                                           setInlineLines((prev) =>
                                                                               prev.map((item, i) =>
                                                                                   i === index
                                                                                       ? {
                                                                                             ...item,
-                                                                                            qty: Math.max(
-                                                                                                1,
-                                                                                                item.qty - 1,
-                                                                                            ),
+                                                                                            source_id: picked.id,
+                                                                                            item_type:
+                                                                                                picked.kind ===
+                                                                                                'Tindakan'
+                                                                                                    ? 'treatment'
+                                                                                                    : 'pharmacy',
+                                                                                            description: picked.name,
+                                                                                            unit_price: picked.price,
+                                                                                            detail_subtitle: null,
+                                                                                            qty:
+                                                                                                picked.stock !== null &&
+                                                                                                item.qty > picked.stock
+                                                                                                    ? Math.max(
+                                                                                                          1,
+                                                                                                          picked.stock,
+                                                                                                      )
+                                                                                                    : item.qty,
                                                                                         }
                                                                                       : item,
                                                                               ),
                                                                           );
                                                                           setInlineDirty(true);
                                                                       }}
-                                                                      className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-slate-50 font-bold hover:bg-slate-100"
-                                                                  >
-                                                                      −
-                                                                  </button>
+                                                                      placeholder="Pilih produk / layanan..."
+                                                                  />
+                                                                  {line.detail_subtitle && (
+                                                                      <p className="mt-1 px-0.5 text-[11px] leading-snug text-slate-500">
+                                                                          {line.detail_subtitle}
+                                                                      </p>
+                                                                  )}
+                                                              </td>
+                                                              <td className="px-2 py-2">
+                                                                  <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px]">
+                                                                      {ITEM_TYPE_LABEL[line.item_type] ??
+                                                                          line.item_type}
+                                                                  </span>
+                                                              </td>
+                                                              <td className="px-2 py-2">
+                                                                  <div className="flex items-center justify-center gap-1">
+                                                                      <button
+                                                                          type="button"
+                                                                          onClick={() => {
+                                                                              setInlineLines((prev) =>
+                                                                                  prev.map((item, i) =>
+                                                                                      i === index
+                                                                                          ? {
+                                                                                                ...item,
+                                                                                                qty: Math.max(
+                                                                                                    1,
+                                                                                                    item.qty - 1,
+                                                                                                ),
+                                                                                            }
+                                                                                          : item,
+                                                                                  ),
+                                                                              );
+                                                                              setInlineDirty(true);
+                                                                          }}
+                                                                          className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-slate-50 font-bold hover:bg-slate-100"
+                                                                      >
+                                                                          −
+                                                                      </button>
+                                                                      <input
+                                                                          type="text"
+                                                                          inputMode="numeric"
+                                                                          value={String(line.qty)}
+                                                                          onChange={(e) => {
+                                                                              const nextQty = clampQty(
+                                                                                  Number(
+                                                                                      e.target.value.replace(
+                                                                                          /[^\d]/g,
+                                                                                          '',
+                                                                                      ),
+                                                                                  ) || 1,
+                                                                              );
+                                                                              setInlineLines((prev) =>
+                                                                                  prev.map((item, i) =>
+                                                                                      i === index
+                                                                                          ? { ...item, qty: nextQty }
+                                                                                          : item,
+                                                                                  ),
+                                                                              );
+                                                                              setInlineDirty(true);
+                                                                          }}
+                                                                          className="h-7 w-11 rounded border border-slate-300 text-center font-semibold tabular-nums"
+                                                                      />
+                                                                      <button
+                                                                          type="button"
+                                                                          disabled={
+                                                                              maxStock !== null && line.qty >= maxStock
+                                                                          }
+                                                                          onClick={() => {
+                                                                              const nextQty = clampQty(line.qty + 1);
+                                                                              setInlineLines((prev) =>
+                                                                                  prev.map((item, i) =>
+                                                                                      i === index
+                                                                                          ? { ...item, qty: nextQty }
+                                                                                          : item,
+                                                                                  ),
+                                                                              );
+                                                                              setInlineDirty(true);
+                                                                          }}
+                                                                          className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-slate-50 font-bold hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                                                                      >
+                                                                          +
+                                                                      </button>
+                                                                  </div>
+                                                              </td>
+                                                              <td className="px-2 py-2 text-right">
                                                                   <input
                                                                       type="text"
                                                                       inputMode="numeric"
-                                                                      value={String(line.qty)}
+                                                                      value={formatThousandsId(line.unit_price)}
                                                                       onChange={(e) => {
-                                                                          const nextQty = clampQty(
-                                                                              Number(
-                                                                                  e.target.value.replace(/[^\d]/g, ''),
-                                                                              ) || 1,
+                                                                          const nextPrice = parseDigitsId(
+                                                                              e.target.value,
                                                                           );
                                                                           setInlineLines((prev) =>
                                                                               prev.map((item, i) =>
                                                                                   i === index
-                                                                                      ? { ...item, qty: nextQty }
+                                                                                      ? {
+                                                                                            ...item,
+                                                                                            unit_price: nextPrice,
+                                                                                        }
                                                                                       : item,
                                                                               ),
                                                                           );
                                                                           setInlineDirty(true);
                                                                       }}
-                                                                      className="h-7 w-11 rounded border border-slate-300 text-center font-semibold tabular-nums"
+                                                                      className="h-7 w-24 rounded border border-slate-300 px-2 text-right tabular-nums"
                                                                   />
+                                                              </td>
+                                                              <td className="px-2 py-2 text-right">
+                                                                  <input
+                                                                      type="text"
+                                                                      inputMode="numeric"
+                                                                      value={formatThousandsId(line.discount_amount)}
+                                                                      onChange={(e) => {
+                                                                          const gross =
+                                                                              Math.max(0, line.unit_price) *
+                                                                              Math.max(1, line.qty);
+                                                                          const nextDiscount = Math.min(
+                                                                              parseDigitsId(e.target.value),
+                                                                              gross,
+                                                                          );
+                                                                          setInlineLines((prev) =>
+                                                                              prev.map((item, i) =>
+                                                                                  i === index
+                                                                                      ? {
+                                                                                            ...item,
+                                                                                            discount_amount:
+                                                                                                nextDiscount,
+                                                                                        }
+                                                                                      : item,
+                                                                              ),
+                                                                          );
+                                                                          setInlineDirty(true);
+                                                                      }}
+                                                                      className="h-7 w-20 rounded border border-slate-300 px-2 text-right tabular-nums"
+                                                                      placeholder="0"
+                                                                  />
+                                                              </td>
+                                                              <td className="py-2 pl-2 text-right font-semibold tabular-nums">
+                                                                  <Money
+                                                                      amount={Math.max(
+                                                                          0,
+                                                                          Math.max(0, line.unit_price) *
+                                                                              Math.max(1, line.qty) -
+                                                                              Math.min(
+                                                                                  Math.max(
+                                                                                      0,
+                                                                                      line.discount_amount || 0,
+                                                                                  ),
+                                                                                  Math.max(0, line.unit_price) *
+                                                                                      Math.max(1, line.qty),
+                                                                              ),
+                                                                      )}
+                                                                  />
+                                                              </td>
+                                                              <td className="py-2 pl-2 text-right">
                                                                   <button
                                                                       type="button"
-                                                                      disabled={
-                                                                          maxStock !== null && line.qty >= maxStock
-                                                                      }
+                                                                      title="Hapus baris"
                                                                       onClick={() => {
-                                                                          const nextQty = clampQty(line.qty + 1);
+                                                                          if (inlineLines.length <= 1) {
+                                                                              toast.error(
+                                                                                  'Minimal 1 item',
+                                                                                  'Billing harus memiliki minimal satu item.',
+                                                                              );
+                                                                              return;
+                                                                          }
                                                                           setInlineLines((prev) =>
-                                                                              prev.map((item, i) =>
-                                                                                  i === index
-                                                                                      ? { ...item, qty: nextQty }
-                                                                                      : item,
-                                                                              ),
+                                                                              prev.filter((_, i) => i !== index),
                                                                           );
                                                                           setInlineDirty(true);
                                                                       }}
-                                                                      className="flex h-7 w-7 items-center justify-center rounded border border-slate-300 bg-slate-50 font-bold hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                                                                      className="flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                                                                   >
-                                                                      +
+                                                                      <Icon name="x" size={14} />
                                                                   </button>
-                                                              </div>
+                                                              </td>
+                                                          </tr>
+                                                      );
+                                                  })
+                                                : selected.items.map((item) => (
+                                                      <tr key={item.id}>
+                                                          <td className="py-2 pr-3">
+                                                              <div className="font-medium">{item.description}</div>
+                                                              {item.detailSubtitle && (
+                                                                  <p className="mt-0.5 text-[11px] text-slate-500">
+                                                                      {item.detailSubtitle}
+                                                                  </p>
+                                                              )}
                                                           </td>
-                                                          <td className="px-2 py-2 text-right">
-                                                              <input
-                                                                  type="text"
-                                                                  inputMode="numeric"
-                                                                  value={formatThousandsId(line.unit_price)}
-                                                                  onChange={(e) => {
-                                                                      const nextPrice = parseDigitsId(e.target.value);
-                                                                      setInlineLines((prev) =>
-                                                                          prev.map((item, i) =>
-                                                                              i === index
-                                                                                  ? { ...item, unit_price: nextPrice }
-                                                                                  : item,
-                                                                          ),
-                                                                      );
-                                                                      setInlineDirty(true);
-                                                                  }}
-                                                                  className="h-7 w-24 rounded border border-slate-300 px-2 text-right tabular-nums"
-                                                              />
+                                                          <td className="px-2 py-2">
+                                                              <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px]">
+                                                                  {ITEM_TYPE_LABEL[item.itemType] ?? item.itemType}
+                                                              </span>
+                                                          </td>
+                                                          <td className="px-2 py-2 text-center tabular-nums">
+                                                              {item.qty}
+                                                          </td>
+                                                          <td className="px-2 py-2 text-right tabular-nums">
+                                                              <Money amount={item.unitPrice} />
+                                                          </td>
+                                                          <td className="px-2 py-2 text-right tabular-nums text-rose-600">
+                                                              {item.discountAmount > 0 ? (
+                                                                  <Money amount={-item.discountAmount} />
+                                                              ) : (
+                                                                  '—'
+                                                              )}
                                                           </td>
                                                           <td className="py-2 pl-2 text-right font-semibold tabular-nums">
-                                                              <Money
-                                                                  amount={
-                                                                      Math.max(0, line.unit_price) *
-                                                                      Math.max(1, line.qty)
-                                                                  }
-                                                              />
-                                                          </td>
-                                                          <td className="py-2 pl-2 text-right">
-                                                              <button
-                                                                  type="button"
-                                                                  title="Hapus baris"
-                                                                  onClick={() => {
-                                                                      if (inlineLines.length <= 1) {
-                                                                          toast.error(
-                                                                              'Minimal 1 item',
-                                                                              'Billing harus memiliki minimal satu item.',
-                                                                          );
-                                                                          return;
-                                                                      }
-                                                                      setInlineLines((prev) =>
-                                                                          prev.filter((_, i) => i !== index),
-                                                                      );
-                                                                      setInlineDirty(true);
-                                                                  }}
-                                                                  className="flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                                                              >
-                                                                  <Icon name="x" size={14} />
-                                                              </button>
+                                                              <Money amount={item.lineTotal} />
                                                           </td>
                                                       </tr>
-                                                  );
-                                              })
-                                            : selected.items.map((item) => (
-                                                  <tr key={item.id}>
-                                                      <td className="py-2 pr-3">
-                                                          <div className="font-medium">{item.description}</div>
-                                                          {item.detailSubtitle && (
-                                                              <p className="mt-0.5 text-[11px] text-slate-500">
-                                                                  {item.detailSubtitle}
-                                                              </p>
-                                                          )}
-                                                      </td>
-                                                      <td className="px-2 py-2">
-                                                          <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px]">
-                                                              {ITEM_TYPE_LABEL[item.itemType] ?? item.itemType}
-                                                          </span>
-                                                      </td>
-                                                      <td className="px-2 py-2 text-center tabular-nums">{item.qty}</td>
-                                                      <td className="px-2 py-2 text-right tabular-nums">
-                                                          <Money amount={item.unitPrice} />
-                                                      </td>
-                                                      <td className="py-2 pl-2 text-right font-semibold tabular-nums">
-                                                          <Money amount={item.lineTotal} />
-                                                      </td>
-                                                  </tr>
-                                              ))}
-                                    </tbody>
-                                </table>
-                            </div>
-
-                            <div className="mt-3 grid grid-cols-1 gap-2 border-t border-slate-200 pt-3 sm:grid-cols-3">
-                                <div className="rounded bg-slate-50 p-2.5">
-                                    <p className="text-[11px] text-slate-500">Total Tagihan</p>
-                                    <p className="text-base font-bold tabular-nums">
-                                        <Money amount={inlineDirty ? inlineSubtotal : selected.grandTotal} />
-                                    </p>
-                                </div>
-                                <div className="rounded bg-slate-50 p-2.5">
-                                    <p className="text-[11px] text-slate-500">Sudah Dibayar</p>
-                                    <p className="text-base font-bold text-emerald-600 tabular-nums">
-                                        <Money amount={selected.paidAmount} />
-                                    </p>
-                                </div>
-                                <div className="rounded bg-slate-50 p-2.5">
-                                    <p className="text-[11px] text-slate-500">Sisa Tagihan</p>
-                                    <p className="text-base font-bold text-[#1778c2] tabular-nums">
-                                        <Money
-                                            amount={
-                                                inlineDirty
-                                                    ? Math.max(0, inlineSubtotal - selected.paidAmount)
-                                                    : selected.remainingAmount
-                                            }
-                                        />
-                                    </p>
-                                </div>
-                            </div>
-                        </div>
-
-                        {(selected.prescription || (selected.visitTreatments?.length ?? 0) > 0) && (
-                            <div className="rounded-lg border border-slate-200 bg-white p-4">
-                                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                                    <div>
-                                        <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700">
-                                            Rincian Resep Dokter (E-Prescription)
-                                            {(selected.visitTreatments?.length ?? 0) > 0 ? ' & Tindakan' : ''}
-                                        </h4>
-                                        {selected.prescription && (
-                                            <p className="mt-0.5 text-[11px] text-slate-500">
-                                                No. Resep:{' '}
-                                                <span className="font-mono font-semibold text-teal-700">
-                                                    {selected.prescription.prescriptionNumber}
-                                                </span>{' '}
-                                                · Dokter: {selected.prescription.doctorName}
-                                            </p>
-                                        )}
-                                    </div>
-                                    {selected.prescription && (
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="secondary"
-                                            onClick={() => setShowPrescriptionModal(true)}
-                                        >
-                                            <Icon name="file-text" size={14} />
-                                            Pratinjau Resep (R/)
-                                        </Button>
-                                    )}
-                                </div>
-
-                                {(selected.visitTreatments?.length ?? 0) > 0 && (
-                                    <div className="mb-3 space-y-1.5">
-                                        {selected.visitTreatments!.map((trt) => (
-                                            <div
-                                                key={trt.id}
-                                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs"
-                                            >
-                                                <div>
-                                                    <span className="font-semibold text-slate-800">
-                                                        {trt.treatmentName}
-                                                    </span>
-                                                    <span className="ml-2 font-mono text-[11px] text-slate-500">
-                                                        ({trt.orderNumber} · Qty {trt.qty})
-                                                    </span>
-                                                    {trt.executorName && (
-                                                        <span className="ml-2 text-[11px] text-slate-500">
-                                                            · Pelaksana: {trt.executorName}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                <StatusBadge
-                                                    label={trt.status}
-                                                    tone={trt.status === 'completed' ? 'success' : 'warning'}
-                                                />
-                                            </div>
-                                        ))}
-                                    </div>
-                                )}
-
-                                {selected.prescription && (
-                                    <div className="space-y-3">
-                                        {selected.prescription.items.filter((i) => !i.isCompounded).length > 0 && (
-                                            <div className="space-y-2">
-                                                {selected.prescription.items
-                                                    .filter((i) => !i.isCompounded)
-                                                    .map((rx, idx) => (
-                                                        <div
-                                                            key={rx.id}
-                                                            className="rounded-lg border border-slate-200 bg-slate-50/40 p-3 text-xs"
-                                                        >
-                                                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
-                                                                <div className="sm:col-span-2">
-                                                                    <div className="text-[10px] font-medium text-slate-500">
-                                                                        {idx + 1}. Nama Obat
-                                                                    </div>
-                                                                    <div className="font-semibold text-slate-900">
-                                                                        {rx.productName}
-                                                                    </div>
-                                                                </div>
-                                                                <div>
-                                                                    <div className="text-[10px] font-medium text-slate-500">
-                                                                        Dosis / Kali
-                                                                    </div>
-                                                                    <div className="text-slate-800">
-                                                                        {rx.dosePerUnit || '—'}
-                                                                    </div>
-                                                                </div>
-                                                                <div>
-                                                                    <div className="text-[10px] font-medium text-slate-500">
-                                                                        Frekuensi &amp; Rute
-                                                                    </div>
-                                                                    <div className="text-slate-800">
-                                                                        {[rx.frequency, rx.route]
-                                                                            .filter(Boolean)
-                                                                            .join(' · ') || '—'}
-                                                                    </div>
-                                                                </div>
-                                                                <div>
-                                                                    <div className="text-[10px] font-medium text-slate-500">
-                                                                        Durasi &amp; Qty
-                                                                    </div>
-                                                                    <div className="font-semibold text-slate-900 tabular-nums">
-                                                                        {rx.durationDays
-                                                                            ? `${rx.durationDays} hari · `
-                                                                            : ''}
-                                                                        {rx.qty}
-                                                                    </div>
-                                                                </div>
-                                                                <div>
-                                                                    <div className="text-[10px] font-medium text-slate-500">
-                                                                        Aturan Pakai (Signa)
-                                                                    </div>
-                                                                    <div className="font-semibold text-teal-700">
-                                                                        {rx.dosageInstruction || '—'}
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                    ))}
-                                            </div>
-                                        )}
-
-                                        {selected.prescription.items.filter((i) => i.isCompounded).length > 0 && (
-                                            <div className="space-y-2.5">
-                                                {selected.prescription.items
-                                                    .filter((i) => i.isCompounded)
-                                                    .map((rac, rIdx) => (
-                                                        <div
-                                                            key={rac.id}
-                                                            className="rounded-lg border border-teal-200 bg-teal-50/30 p-3 text-xs"
-                                                        >
-                                                            <div className="grid grid-cols-2 gap-2 border-b border-teal-100 pb-2 sm:grid-cols-4">
-                                                                <div>
-                                                                    <div className="text-[10px] font-medium text-slate-500">
-                                                                        Nama Racikan
-                                                                    </div>
-                                                                    <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-                                                                        <span className="rounded bg-teal-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                                                                            {rac.racikanGroup || `R${rIdx + 1}`}
-                                                                        </span>
-                                                                        <span>{rac.productName}</span>
-                                                                    </div>
-                                                                </div>
-                                                                <div>
-                                                                    <div className="text-[10px] font-medium text-slate-500">
-                                                                        Bentuk Akhir
-                                                                    </div>
-                                                                    <div className="text-slate-800">
-                                                                        {rac.dosageForm || '—'}
-                                                                    </div>
-                                                                </div>
-                                                                <div>
-                                                                    <div className="text-[10px] font-medium text-slate-500">
-                                                                        Jml Bungkus/Pot
-                                                                    </div>
-                                                                    <div className="font-semibold text-slate-900 tabular-nums">
-                                                                        {rac.qty}
-                                                                    </div>
-                                                                </div>
-                                                                <div>
-                                                                    <div className="text-[10px] font-medium text-slate-500">
-                                                                        Aturan Pakai (Signa)
-                                                                    </div>
-                                                                    <div className="font-semibold text-teal-700">
-                                                                        {rac.dosageInstruction || '—'}
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-
-                                                            {rac.ingredients.length > 0 && (
-                                                                <div className="mt-2 rounded border border-slate-200 bg-white p-2">
-                                                                    <div className="mb-1 text-[11px] font-semibold text-slate-600">
-                                                                        Komposisi Bahan Obat ({rac.ingredients.length}{' '}
-                                                                        bahan)
-                                                                    </div>
-                                                                    <div className="divide-y divide-slate-100">
-                                                                        {rac.ingredients.map((ing, iIdx) => (
-                                                                            <div
-                                                                                key={iIdx}
-                                                                                className="flex items-center justify-between py-1 text-[11px]"
-                                                                            >
-                                                                                <span className="font-medium text-slate-800">
-                                                                                    {ing.name}
-                                                                                    {ing.strength
-                                                                                        ? ` (${ing.strength})`
-                                                                                        : ''}
-                                                                                </span>
-                                                                                <span className="font-semibold text-slate-700 tabular-nums">
-                                                                                    {ing.qty || '1'}
-                                                                                </span>
-                                                                            </div>
-                                                                        ))}
-                                                                    </div>
-                                                                </div>
-                                                            )}
-
-                                                            {rac.notes && (
-                                                                <p className="mt-1.5 text-[11px] text-slate-600">
-                                                                    <span className="font-semibold">Instruksi:</span>{' '}
-                                                                    {rac.notes}
-                                                                </p>
-                                                            )}
-                                                        </div>
-                                                    ))}
-                                            </div>
-                                        )}
-
-                                        {selected.prescription.notes && (
-                                            <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
-                                                <span className="font-semibold">Instruksi Tambahan Resep:</span>{' '}
-                                                {selected.prescription.notes}
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-                        )}
-
-                        {selected.status !== 'paid' && selected.status !== 'voided' && (
-                            <form
-                                onSubmit={handleConfirmPayment}
-                                className="space-y-3 rounded-lg border border-slate-200 bg-white p-4"
-                            >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                                        Terminal Pembayaran
-                                    </h4>
-                                    <div className="flex gap-1.5">
-                                        <Button
-                                            type="button"
-                                            variant="secondary"
-                                            size="sm"
-                                            onClick={() => {
-                                                const full = String(selected.remainingAmount);
-                                                setPayAmount(full);
-                                                setCashReceived(full);
-                                            }}
-                                        >
-                                            Lunas Penuh
-                                        </Button>
-                                        <Button
-                                            type="button"
-                                            variant="secondary"
-                                            size="sm"
-                                            onClick={() => {
-                                                const half = String(Math.round(selected.remainingAmount / 2));
-                                                setPayAmount(half);
-                                                setCashReceived(half);
-                                            }}
-                                        >
-                                            Bayar 50%
-                                        </Button>
-                                    </div>
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                                    {PAYMENT_METHODS.map((pm) => {
-                                        const disabled = pm.value === 'deposit' && selected.deposits.length === 0;
-                                        return (
-                                            <button
-                                                key={pm.value}
-                                                type="button"
-                                                disabled={disabled}
-                                                onClick={() => setMethod(pm.value)}
-                                                className={`rounded border px-2.5 py-2 text-xs font-semibold transition-all ${
-                                                    method === pm.value
-                                                        ? 'border-[#1778c2] bg-[#1778c2] text-white'
-                                                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40'
-                                                }`}
-                                            >
-                                                {pm.label}
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-
-                                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                                    <TextField
-                                        name="amount"
-                                        label="Nominal Bayar (Rp)"
-                                        value={formatThousandsId(payAmountNum)}
-                                        onChange={(val) => setPayAmount(String(parseDigitsId(val)))}
-                                        required
-                                    />
-
-                                    {method === 'cash' && (
-                                        <div className="space-y-1.5">
-                                            <TextField
-                                                name="cash_received"
-                                                label="Uang Tunai Diterima (Rp)"
-                                                value={formatThousandsId(cashReceivedNum)}
-                                                onChange={(val) => setCashReceived(String(parseDigitsId(val)))}
-                                                required
-                                            />
-                                            <div className="flex flex-wrap gap-1">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setCashReceived(String(payAmountNum))}
-                                                    className="rounded border border-slate-300 px-2 py-0.5 text-[11px] hover:bg-slate-100"
-                                                >
-                                                    Uang Pas
-                                                </button>
-                                                {QUICK_CASH_VALUES.map((val) => (
-                                                    <button
-                                                        key={val}
-                                                        type="button"
-                                                        onClick={() => setCashReceived(String(val))}
-                                                        className="rounded border border-slate-300 px-2 py-0.5 text-[11px] hover:bg-slate-100"
-                                                    >
-                                                        {formatRupiah(val)}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    {(method === 'qris' || method === 'transfer' || method === 'card') && (
-                                        <TextField
-                                            name="reference_no"
-                                            label="No. Referensi / Approval EDC"
-                                            placeholder="Mis. REF-882910"
-                                            value={referenceNo}
-                                            onChange={setReferenceNo}
-                                        />
-                                    )}
-
-                                    {method === 'deposit' && (
-                                        <SelectSearch
-                                            label="Pilih Saldo Deposit Pasien *"
-                                            options={depositOptions}
-                                            value={depositId}
-                                            onChange={setDepositId}
-                                            placeholder="Pilih deposit..."
-                                        />
-                                    )}
-                                </div>
-
-                                {method === 'cash' && (
-                                    <div className="flex items-center justify-between rounded bg-slate-50 px-3 py-2 text-xs">
-                                        <span className="font-medium text-slate-600">Kembalian Pelanggan</span>
-                                        <span className="text-base font-bold text-emerald-600 tabular-nums">
-                                            <Money amount={changeAmount} />
-                                        </span>
-                                    </div>
-                                )}
-
-                                <div className="flex justify-end">
-                                    <Button type="submit" disabled={isPaying}>
-                                        <Icon name="check-circle" size={16} />
-                                        {isPaying ? 'Memproses...' : 'Konfirmasi Pembayaran'}
-                                    </Button>
-                                </div>
-                            </form>
-                        )}
-
-                        {selected.payments.length > 0 && (
-                            <div className="rounded-lg border border-slate-200 bg-white p-4">
-                                <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-600">
-                                    Riwayat Pembayaran
-                                </h4>
-                                <div className="overflow-x-auto">
-                                    <table className="w-full text-left text-xs">
-                                        <thead>
-                                            <tr className="border-b border-slate-200 text-slate-500">
-                                                <th className="py-1.5 pr-3">No. Pembayaran</th>
-                                                <th className="px-3 py-1.5">Metode</th>
-                                                <th className="px-3 py-1.5 text-right">Nominal</th>
-                                                <th className="px-3 py-1.5 text-right">Kembalian</th>
-                                                <th className="px-3 py-1.5">Referensi</th>
-                                                <th className="py-1.5 pl-3">Waktu</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-slate-100">
-                                            {selected.payments.map((p) => (
-                                                <tr key={p.id}>
-                                                    <td className="py-2 pr-3 font-mono font-semibold">
-                                                        {p.paymentNumber}
-                                                    </td>
-                                                    <td className="px-3 py-2 uppercase">{p.paymentMethod}</td>
-                                                    <td className="px-3 py-2 text-right font-semibold tabular-nums">
-                                                        <Money amount={p.amount} />
-                                                    </td>
-                                                    <td className="px-3 py-2 text-right tabular-nums">
-                                                        <Money amount={p.changeAmount} />
-                                                    </td>
-                                                    <td className="px-3 py-2 text-slate-500">{p.referenceNo || '-'}</td>
-                                                    <td className="py-2 pl-3 text-slate-500">
-                                                        {formatDateId(p.paidAt)}
-                                                    </td>
-                                                </tr>
-                                            ))}
+                                                  ))}
                                         </tbody>
                                     </table>
                                 </div>
+
+                                <div className="mt-3 flex justify-end border-t border-slate-200 pt-3">
+                                    <dl className="w-full max-w-xs space-y-1.5 text-xs">
+                                        <div className="flex items-center justify-between text-slate-600">
+                                            <dt>Total Tagihan</dt>
+                                            <dd className="font-semibold text-slate-900 tabular-nums">
+                                                <Money amount={inlineDirty ? inlineSubtotal : selected.grandTotal} />
+                                            </dd>
+                                        </div>
+                                        <div className="flex items-center justify-between text-slate-600">
+                                            <dt>Sudah Dibayar</dt>
+                                            <dd className="font-semibold text-emerald-700 tabular-nums">
+                                                <Money amount={selected.paidAmount} />
+                                            </dd>
+                                        </div>
+                                        <div className="flex items-center justify-between border-t border-slate-200 pt-1.5 text-sm font-bold">
+                                            <dt className="text-slate-800">Sisa Tagihan</dt>
+                                            <dd className="text-[var(--color-primary)] tabular-nums">
+                                                <Money
+                                                    amount={
+                                                        inlineDirty
+                                                            ? Math.max(0, inlineSubtotal - selected.paidAmount)
+                                                            : selected.remainingAmount
+                                                    }
+                                                />
+                                            </dd>
+                                        </div>
+                                    </dl>
+                                </div>
                             </div>
-                        )}
+
+                            {(selected.prescription || (selected.visitTreatments?.length ?? 0) > 0) && (
+                                <div className="rounded-lg border border-slate-200 bg-white p-4">
+                                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                                        <div>
+                                            <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                                                Rincian Resep Dokter (E-Prescription)
+                                                {(selected.visitTreatments?.length ?? 0) > 0 ? ' & Tindakan' : ''}
+                                            </h4>
+                                            {selected.prescription && (
+                                                <p className="mt-0.5 text-[11px] text-slate-500">
+                                                    No. Resep:{' '}
+                                                    <span className="font-mono font-semibold text-teal-700">
+                                                        {selected.prescription.prescriptionNumber}
+                                                    </span>{' '}
+                                                    · Dokter: {selected.prescription.doctorName}
+                                                </p>
+                                            )}
+                                        </div>
+                                        {selected.prescription && (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="secondary"
+                                                onClick={() => setShowPrescriptionModal(true)}
+                                            >
+                                                <Icon name="file-text" size={14} />
+                                                Pratinjau Resep (R/)
+                                            </Button>
+                                        )}
+                                    </div>
+
+                                    {(selected.visitTreatments?.length ?? 0) > 0 && (
+                                        <div className="mb-3 space-y-1.5">
+                                            {selected.visitTreatments!.map((trt) => (
+                                                <div
+                                                    key={trt.id}
+                                                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs"
+                                                >
+                                                    <div>
+                                                        <span className="font-semibold text-slate-800">
+                                                            {trt.treatmentName}
+                                                        </span>
+                                                        <span className="ml-2 font-mono text-[11px] text-slate-500">
+                                                            ({trt.orderNumber} · Qty {trt.qty})
+                                                        </span>
+                                                        {trt.executorName && (
+                                                            <span className="ml-2 text-[11px] text-slate-500">
+                                                                · Pelaksana: {trt.executorName}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <StatusBadge
+                                                        label={trt.status}
+                                                        tone={trt.status === 'completed' ? 'success' : 'warning'}
+                                                    />
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+
+                                    {selected.prescription && (
+                                        <div className="space-y-3">
+                                            {selected.prescription.items.filter((i) => !i.isCompounded).length > 0 && (
+                                                <div className="space-y-2">
+                                                    {selected.prescription.items
+                                                        .filter((i) => !i.isCompounded)
+                                                        .map((rx, idx) => (
+                                                            <div
+                                                                key={rx.id}
+                                                                className="rounded-lg border border-slate-200 bg-slate-50/40 p-3 text-xs"
+                                                            >
+                                                                <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+                                                                    <div className="sm:col-span-2">
+                                                                        <div className="text-[10px] font-medium text-slate-500">
+                                                                            {idx + 1}. Nama Obat
+                                                                        </div>
+                                                                        <div className="font-semibold text-slate-900">
+                                                                            {rx.productName}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div>
+                                                                        <div className="text-[10px] font-medium text-slate-500">
+                                                                            Dosis / Kali
+                                                                        </div>
+                                                                        <div className="text-slate-800">
+                                                                            {rx.dosePerUnit || '—'}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div>
+                                                                        <div className="text-[10px] font-medium text-slate-500">
+                                                                            Frekuensi &amp; Rute
+                                                                        </div>
+                                                                        <div className="text-slate-800">
+                                                                            {[rx.frequency, rx.route]
+                                                                                .filter(Boolean)
+                                                                                .join(' · ') || '—'}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div>
+                                                                        <div className="text-[10px] font-medium text-slate-500">
+                                                                            Durasi &amp; Qty
+                                                                        </div>
+                                                                        <div className="font-semibold text-slate-900 tabular-nums">
+                                                                            {rx.durationDays
+                                                                                ? `${rx.durationDays} hari · `
+                                                                                : ''}
+                                                                            {rx.qty}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div>
+                                                                        <div className="text-[10px] font-medium text-slate-500">
+                                                                            Aturan Pakai (Signa)
+                                                                        </div>
+                                                                        <div className="font-semibold text-teal-700">
+                                                                            {rx.dosageInstruction || '—'}
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+                                                        ))}
+                                                </div>
+                                            )}
+
+                                            {selected.prescription.items.filter((i) => i.isCompounded).length > 0 && (
+                                                <div className="space-y-2.5">
+                                                    {selected.prescription.items
+                                                        .filter((i) => i.isCompounded)
+                                                        .map((rac, rIdx) => (
+                                                            <div
+                                                                key={rac.id}
+                                                                className="rounded-lg border border-teal-200 bg-teal-50/30 p-3 text-xs"
+                                                            >
+                                                                <div className="grid grid-cols-2 gap-2 border-b border-teal-100 pb-2 sm:grid-cols-4">
+                                                                    <div>
+                                                                        <div className="text-[10px] font-medium text-slate-500">
+                                                                            Nama Racikan
+                                                                        </div>
+                                                                        <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                                                                            <span className="rounded bg-teal-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                                                                                {rac.racikanGroup || `R${rIdx + 1}`}
+                                                                            </span>
+                                                                            <span>{rac.productName}</span>
+                                                                        </div>
+                                                                    </div>
+                                                                    <div>
+                                                                        <div className="text-[10px] font-medium text-slate-500">
+                                                                            Bentuk Akhir
+                                                                        </div>
+                                                                        <div className="text-slate-800">
+                                                                            {rac.dosageForm || '—'}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div>
+                                                                        <div className="text-[10px] font-medium text-slate-500">
+                                                                            Jml Bungkus/Pot
+                                                                        </div>
+                                                                        <div className="font-semibold text-slate-900 tabular-nums">
+                                                                            {rac.qty}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div>
+                                                                        <div className="text-[10px] font-medium text-slate-500">
+                                                                            Aturan Pakai (Signa)
+                                                                        </div>
+                                                                        <div className="font-semibold text-teal-700">
+                                                                            {rac.dosageInstruction || '—'}
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+
+                                                                {rac.ingredients.length > 0 && (
+                                                                    <div className="mt-2 rounded border border-slate-200 bg-white p-2">
+                                                                        <div className="mb-1 text-[11px] font-semibold text-slate-600">
+                                                                            Komposisi Bahan Obat (
+                                                                            {rac.ingredients.length} bahan)
+                                                                        </div>
+                                                                        <div className="divide-y divide-slate-100">
+                                                                            {rac.ingredients.map((ing, iIdx) => (
+                                                                                <div
+                                                                                    key={iIdx}
+                                                                                    className="flex items-center justify-between py-1 text-[11px]"
+                                                                                >
+                                                                                    <span className="font-medium text-slate-800">
+                                                                                        {ing.name}
+                                                                                        {ing.strength
+                                                                                            ? ` (${ing.strength})`
+                                                                                            : ''}
+                                                                                    </span>
+                                                                                    <span className="font-semibold text-slate-700 tabular-nums">
+                                                                                        {ing.qty || '1'}
+                                                                                    </span>
+                                                                                </div>
+                                                                            ))}
+                                                                        </div>
+                                                                    </div>
+                                                                )}
+
+                                                                {rac.notes && (
+                                                                    <p className="mt-1.5 text-[11px] text-slate-600">
+                                                                        <span className="font-semibold">
+                                                                            Instruksi:
+                                                                        </span>{' '}
+                                                                        {rac.notes}
+                                                                    </p>
+                                                                )}
+                                                            </div>
+                                                        ))}
+                                                </div>
+                                            )}
+
+                                            {selected.prescription.notes && (
+                                                <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
+                                                    <span className="font-semibold">Instruksi Tambahan Resep:</span>{' '}
+                                                    {selected.prescription.notes}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {selected.status !== 'paid' && selected.status !== 'voided' && (
+                                <form
+                                    onSubmit={handleConfirmPayment}
+                                    className="space-y-3 rounded-lg border border-slate-200 bg-white p-4"
+                                >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                                            Terminal Pembayaran
+                                        </h4>
+                                        <div className="flex gap-1.5">
+                                            <Button
+                                                type="button"
+                                                variant="secondary"
+                                                size="sm"
+                                                onClick={() => {
+                                                    const full = String(selected.remainingAmount);
+                                                    setPayAmount(full);
+                                                    setCashReceived(full);
+                                                }}
+                                            >
+                                                Lunas Penuh
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                variant="secondary"
+                                                size="sm"
+                                                onClick={() => {
+                                                    const half = String(Math.round(selected.remainingAmount / 2));
+                                                    setPayAmount(half);
+                                                    setCashReceived(half);
+                                                }}
+                                            >
+                                                Bayar 50%
+                                            </Button>
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                                        {PAYMENT_METHODS.map((pm) => {
+                                            const disabled = pm.value === 'deposit' && selected.deposits.length === 0;
+                                            return (
+                                                <button
+                                                    key={pm.value}
+                                                    type="button"
+                                                    disabled={disabled}
+                                                    onClick={() => setMethod(pm.value)}
+                                                    className={`rounded border px-2.5 py-2 text-xs font-semibold transition-all ${
+                                                        method === pm.value
+                                                            ? 'border-[var(--color-primary)] bg-[var(--color-primary)] text-white'
+                                                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40'
+                                                    }`}
+                                                >
+                                                    {pm.label}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+
+                                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                                        <TextField
+                                            name="amount"
+                                            label="Nominal Bayar (Rp)"
+                                            value={formatThousandsId(payAmountNum)}
+                                            onChange={(val) => setPayAmount(String(parseDigitsId(val)))}
+                                            required
+                                        />
+
+                                        {method === 'cash' && (
+                                            <div className="space-y-1.5">
+                                                <TextField
+                                                    name="cash_received"
+                                                    label="Uang Tunai Diterima (Rp)"
+                                                    value={formatThousandsId(cashReceivedNum)}
+                                                    onChange={(val) => setCashReceived(String(parseDigitsId(val)))}
+                                                    required
+                                                />
+                                                <div className="flex flex-wrap gap-1">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setCashReceived(String(payAmountNum))}
+                                                        className="rounded border border-slate-300 px-2 py-0.5 text-[11px] hover:bg-slate-100"
+                                                    >
+                                                        Uang Pas
+                                                    </button>
+                                                    {QUICK_CASH_VALUES.map((val) => (
+                                                        <button
+                                                            key={val}
+                                                            type="button"
+                                                            onClick={() => setCashReceived(String(val))}
+                                                            className="rounded border border-slate-300 px-2 py-0.5 text-[11px] hover:bg-slate-100"
+                                                        >
+                                                            {formatRupiah(val)}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {(method === 'qris' || method === 'transfer' || method === 'card') && (
+                                            <TextField
+                                                name="reference_no"
+                                                label="No. Referensi / Approval EDC"
+                                                placeholder="Mis. REF-882910"
+                                                value={referenceNo}
+                                                onChange={setReferenceNo}
+                                            />
+                                        )}
+
+                                        {method === 'deposit' && (
+                                            <SelectSearch
+                                                label="Pilih Saldo Deposit Pasien *"
+                                                options={depositOptions}
+                                                value={depositId}
+                                                onChange={setDepositId}
+                                                placeholder="Pilih deposit..."
+                                            />
+                                        )}
+                                    </div>
+
+                                    {method === 'cash' && (
+                                        <div className="flex items-center justify-between rounded bg-slate-50 px-3 py-2 text-xs">
+                                            <span className="font-medium text-slate-600">Kembalian Pelanggan</span>
+                                            <span className="text-base font-bold text-emerald-600 tabular-nums">
+                                                <Money amount={changeAmount} />
+                                            </span>
+                                        </div>
+                                    )}
+
+                                    <div className="flex justify-end">
+                                        <Button type="submit" disabled={isPaying}>
+                                            <Icon name="check-circle" size={16} />
+                                            {isPaying ? 'Memproses...' : 'Konfirmasi Pembayaran'}
+                                        </Button>
+                                    </div>
+                                </form>
+                            )}
+
+                            {selected.payments.length > 0 && (
+                                <div className="rounded-lg border border-slate-200 bg-white p-4">
+                                    <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-600">
+                                        Riwayat Pembayaran
+                                    </h4>
+                                    <div className="overflow-x-auto">
+                                        <table className="w-full text-left text-xs">
+                                            <thead>
+                                                <tr className="border-b border-slate-200 text-slate-500">
+                                                    <th className="py-1.5 pr-3">No. Pembayaran</th>
+                                                    <th className="px-3 py-1.5">Metode</th>
+                                                    <th className="px-3 py-1.5 text-right">Nominal</th>
+                                                    <th className="px-3 py-1.5 text-right">Kembalian</th>
+                                                    <th className="px-3 py-1.5">Referensi</th>
+                                                    <th className="py-1.5 pl-3">Waktu</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                                {selected.payments.map((p) => (
+                                                    <tr key={p.id}>
+                                                        <td className="py-2 pr-3 font-mono font-semibold">
+                                                            {p.paymentNumber}
+                                                        </td>
+                                                        <td className="px-3 py-2 uppercase">{p.paymentMethod}</td>
+                                                        <td className="px-3 py-2 text-right font-semibold tabular-nums">
+                                                            <Money amount={p.amount} />
+                                                        </td>
+                                                        <td className="px-3 py-2 text-right tabular-nums">
+                                                            <Money amount={p.changeAmount} />
+                                                        </td>
+                                                        <td className="px-3 py-2 text-slate-500">
+                                                            {p.referenceNo || '-'}
+                                                        </td>
+                                                        <td className="py-2 pl-3 text-slate-500">
+                                                            {formatDateId(p.paidAt)}
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
                     </div>
                 )}
             </main>

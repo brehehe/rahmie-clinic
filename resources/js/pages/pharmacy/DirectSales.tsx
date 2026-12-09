@@ -172,7 +172,10 @@ export default function PharmacyDirectSales({
                 onSuccess: () => {
                     form.reset();
                     setShowModal(false);
-                    toast.success('Tagihan penjualan langsung dibuat', 'Pelanggan dapat langsung membayar di Kasir.');
+                    toast.success(
+                        'Tagihan penjualan langsung dibuat',
+                        'Pelanggan dapat langsung membayar di Kasir. Promo produk aktif sudah diterapkan bila ada.',
+                    );
                 },
                 onError: () => {
                     toast.error(

@@ -13,6 +13,26 @@ export function formatRupiah(amount: number | null | undefined): string {
     return idrFormatter.format(amount);
 }
 
+export function formatRupiahCompact(amount: number | null | undefined): string {
+    if (amount === null || amount === undefined || Number.isNaN(amount)) {
+        return '—';
+    }
+    const abs = Math.abs(amount);
+    const sign = amount < 0 ? '-' : '';
+    const fmt = (val: number) =>
+        val
+            .toFixed(2)
+            .replace(/\.?0+$/, '')
+            .replace('.', ',');
+    if (abs >= 1_000_000_000) {
+        return `${sign}Rp ${fmt(abs / 1_000_000_000)} M`;
+    }
+    if (abs >= 1_000_000) {
+        return `${sign}Rp ${fmt(abs / 1_000_000)} jt`;
+    }
+    return idrFormatter.format(amount);
+}
+
 export function formatNumber(value: number | null | undefined): string {
     if (value === null || value === undefined || Number.isNaN(value)) {
         return '—';

@@ -156,6 +156,7 @@ export default function VisitsReport({
             </div>
 
             <ReportToolbar
+                reportKey="visits"
                 basePath="/reports/visits"
                 options={branches}
                 initialOptionId={filters.branch_id}

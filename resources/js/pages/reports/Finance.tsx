@@ -28,6 +28,7 @@ interface LedgerRow {
 
 interface Summary {
     invoiceRevenue: number;
+    depositTopupCollected: number;
     otherIncome: number;
     approvedExpense: number;
     netCashflow: number;
@@ -127,16 +128,29 @@ export default function FinanceReport({
         <AppShell>
             <Head title="Laporan Keuangan & Laba Rugi — Rahmie Clinic" />
             <PageHeader
-                title="Laporan Keuangan &amp; Laba Rugi"
-                description="Ringkasan pendapatan layanan/apotek, pemasukan non-invoice, biaya operasional, dan arus kas bersih."
+                title="Laporan Keuangan &amp; Arus Kas"
+                description="Ringkasan penerimaan kas invoice, top-up deposit (liabilitas), pemasukan non-invoice, biaya operasional, dan arus kas bersih."
             />
 
-            <div className="mb-5 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            {/* Cash receipts, deposit liability, and recognized revenue are different things. */}
+            <div className="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+                <strong className="font-semibold">Kas ≠ Pendapatan.</strong> Angka invoice di sini adalah uang yang
+                diterima (cash/QRIS/transfer/kartu). Top-up deposit dicatat sebagai liabilitas, bukan omzet, dan
+                pemakaian deposit tidak menambah kas.
+            </div>
+
+            <div className="mb-5 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-5">
                 <StatCard
                     label="Omzet Invoice Lunas"
                     value={`Rp ${formatNumber(summary.invoiceRevenue)}`}
                     icon="wallet"
                     tone="primary"
+                />
+                <StatCard
+                    label="Top-up Deposit (Liabilitas)"
+                    value={`Rp ${formatNumber(summary.depositTopupCollected)}`}
+                    icon="wallet"
+                    tone="info"
                 />
                 <StatCard
                     label="Pendapatan Lain"
@@ -166,6 +180,7 @@ export default function FinanceReport({
             </div>
 
             <ReportToolbar
+                reportKey="finance"
                 basePath="/reports/finance"
                 options={branches}
                 initialOptionId={filters.branch_id}

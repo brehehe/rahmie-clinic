@@ -100,7 +100,7 @@ async fn resolve_report_warehouses(user: &User, requested: Option<Uuid>) -> lara
         .collect();
     let mut scope = Warehouse::branch_id.is_null();
     if !branches.is_empty() {
-        scope = scope | Warehouse::branch_id.is_in(branches);
+        scope |= Warehouse::branch_id.is_in(branches);
     }
 
     let warehouses = Warehouse::query()
@@ -585,4 +585,46 @@ pub async fn expenses(
             },
         },
     ))
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct RecordExportForm {
+    #[validate(required, max_length(64))]
+    pub report_key: String,
+    pub branch_id: Option<Uuid>,
+    #[validate(required, max_length(8))]
+    pub format: String,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    #[serde(default)]
+    pub row_count: i64,
+}
+
+/// Records an export triggered from the report page. `reports.export` gates it, and the branch is
+/// resolved through the same scope check as the report itself.
+pub async fn record_export_handler(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Valid(input): Valid<RecordExportForm>,
+) -> laravel::Result<Redirect> {
+    if !user_has_permission(user.id, "reports.export").await? {
+        return Err(laravel::abort(403));
+    }
+    let (branch_id, _) = resolve_report_branch(&user, &session, input.branch_id).await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+
+    crate::actions::exports::record_export(crate::actions::exports::ExportTraceInput {
+        company_id,
+        branch_id,
+        user_id: user.id,
+        report_key: input.report_key,
+        format: input.format,
+        start_date: input.start_date,
+        end_date: input.end_date,
+        row_count: input.row_count,
+    })
+    .await?;
+
+    Ok(Redirect::back())
 }

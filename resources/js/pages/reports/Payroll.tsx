@@ -70,10 +70,21 @@ export default function PayrollReport({
         <AppShell>
             <Head title="Laporan Penggajian — Rahmie Clinic" />
             <PageHeader
-                title="Laporan Penggajian &amp; Insentif SDM"
+                title="Rekap Komisi &amp; Insentif Karyawan"
                 description="Rekapitulasi komisi tindakan dan insentif penjualan produk per karyawan."
             />
+
+            {/*
+                This is a commission summary, not a payroll slip: base salary, overtime, tax, and
+                BPJS are outside the current HR scope and must not be read into these figures.
+            */}
+            <div className="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+                <strong className="font-semibold">Bukan slip gaji.</strong> Angka di halaman ini hanya komisi dan
+                insentif yang tercatat di sistem. Gaji pokok, lembur, pajak, dan BPJS belum termasuk sampai modul HR
+                final tersedia.
+            </div>
             <ReportToolbar
+                reportKey="payroll"
                 basePath="/reports/payroll"
                 options={branches}
                 initialOptionId={filters.branch_id}

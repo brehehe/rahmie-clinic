@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { AppShell } from '@/components/layout/app-shell';
 import { Icon, type IconName } from '@/components/ui/icon';
 import { cn } from '@/lib/cn';
-import { formatNumber, formatRupiah } from '@/lib/formatters';
+import { formatNumber, formatRupiah, formatRupiahCompact } from '@/lib/formatters';
 import type { SharedProps } from '@/types';
 
 interface RoleCountItem {
@@ -339,27 +339,34 @@ export default function Dashboard({
                 </div>
             </div>
 
-            {/* 5 KPI Cards (Gambar 1 & 2, 100% Real DB Data) */}
-            <section aria-label="Indikator Kinerja Utama" className="grid grid-cols-2 gap-3 xl:grid-cols-5">
+            {/* 4 Core KPI Cards */}
+            <section
+                aria-label="Indikator Kinerja Utama"
+                className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4"
+            >
                 {summary.canViewFinance && summary.totalRevenue !== null && (
                     <KpiTile
                         label="Total Pendapatan"
-                        value={formatRupiah(summary.totalRevenue)}
+                        value={formatRupiahCompact(summary.totalRevenue)}
+                        fullValue={formatRupiah(summary.totalRevenue)}
                         delta={summary.revenueDeltaPct}
                         icon="wallet"
                         bgClass="bg-[#ECFDF5] border-[#BBF7D0]"
                         iconClass="bg-[#D1FAE5] text-[#059669]"
+                        sparkColor="#059669"
                     />
                 )}
 
                 {summary.canViewFinance && summary.totalExpenses !== null && (
                     <KpiTile
                         label="Total Biaya"
-                        value={formatRupiah(summary.totalExpenses)}
+                        value={formatRupiahCompact(summary.totalExpenses)}
+                        fullValue={formatRupiah(summary.totalExpenses)}
                         delta={summary.expensesDeltaPct}
                         icon="credit-card"
                         bgClass="bg-[#FFF1F2] border-[#FECDD3]"
                         iconClass="bg-[#FFE4E6] text-[#E11D48]"
+                        sparkColor="#E11D48"
                         invertDeltaColor
                     />
                 )}
@@ -371,27 +378,18 @@ export default function Dashboard({
                     icon="users"
                     bgClass="bg-[#EFF6FF] border-[#BFDBFE]"
                     iconClass="bg-[#DBEAFE] text-[#2563EB]"
+                    sparkColor="#2563EB"
                 />
 
                 <KpiTile
                     label="Total Treatment"
                     value={formatNumber(summary.totalTreatments)}
                     delta={summary.treatmentsDeltaPct}
-                    icon="sparkles"
+                    icon="stethoscope"
                     bgClass="bg-[#F5F3FF] border-[#DDD6FE]"
                     iconClass="bg-[#EDE9FE] text-[#7C3AED]"
+                    sparkColor="#7C3AED"
                 />
-
-                {summary.canViewFinance && summary.productSales !== null && (
-                    <KpiTile
-                        label="Penjualan Produk"
-                        value={formatRupiah(summary.productSales)}
-                        delta={summary.productSalesDeltaPct}
-                        icon="shopping-bag"
-                        bgClass="col-span-2 bg-[#FFFBEB] border-[#FDE68A] xl:col-span-1"
-                        iconClass="bg-[#FEF3C7] text-[#D97706]"
-                    />
-                )}
             </section>
 
             {/* Operational Queues Strip (Klik-langsung sesuai DESIGN.md) */}
@@ -758,80 +756,90 @@ export default function Dashboard({
 interface KpiTileProps {
     label: string;
     value: string;
+    fullValue?: string;
     delta: number | null;
     icon: IconName;
     bgClass: string;
     iconClass: string;
+    sparkColor: string;
     invertDeltaColor?: boolean;
 }
 
-function KpiTile({ label, value, delta, icon, bgClass, iconClass, invertDeltaColor = false }: KpiTileProps) {
+function KpiTile({
+    label,
+    value,
+    fullValue,
+    delta,
+    icon,
+    bgClass,
+    iconClass,
+    sparkColor,
+    invertDeltaColor = false,
+}: KpiTileProps) {
     const isPositive = delta !== null && delta >= 0;
     const good = invertDeltaColor ? !isPositive : isPositive;
+    const gradId = `spark-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+    const linePath = invertDeltaColor
+        ? 'M2 18 C12 16, 18 11, 28 13 C38 15, 48 9, 60 5'
+        : 'M2 20 C12 15, 22 17, 32 11 C42 5, 50 9, 60 4';
+    const areaPath = `${linePath} L60 24 L2 24 Z`;
 
     return (
         <div
             className={cn(
-                'relative overflow-hidden rounded-[var(--radius-card)] border p-3.5 shadow-[var(--shadow-card)] sm:p-4',
+                'relative overflow-hidden rounded-[var(--radius-card)] border p-4 shadow-[var(--shadow-card)] transition-shadow hover:shadow-md',
                 bgClass,
             )}
         >
-            <div className="flex items-start gap-3">
-                <div className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-xl', iconClass)}>
-                    <Icon name={icon} size={20} />
+            <div className="flex items-center gap-3.5">
+                <div className={cn('flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl', iconClass)}>
+                    <Icon name={icon} size={22} />
                 </div>
                 <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-medium text-[var(--color-text-muted)]">{label}</p>
-                    <div className="mt-0.5 flex items-center justify-between gap-2">
-                        <p className="truncate text-lg font-bold tracking-tight text-[var(--color-text)] tabular-nums sm:text-xl">
-                            {value}
-                        </p>
-                        <svg
-                            aria-hidden="true"
-                            viewBox="0 0 64 24"
-                            className="hidden h-6 w-14 shrink-0 opacity-65 sm:block"
-                            fill="none"
-                        >
-                            <path
-                                d={
-                                    invertDeltaColor
-                                        ? 'M2 18 C14 16, 20 8, 30 12 C40 16, 48 6, 62 10'
-                                        : 'M2 20 C14 14, 22 18, 34 10 C44 4, 52 8, 62 3'
-                                }
-                                stroke="currentColor"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                                className={
-                                    invertDeltaColor
-                                        ? 'text-rose-500'
-                                        : label.includes('Pendapatan')
-                                          ? 'text-emerald-600'
-                                          : label.includes('Pasien')
-                                            ? 'text-blue-600'
-                                            : label.includes('Treatment')
-                                              ? 'text-violet-600'
-                                              : 'text-amber-600'
-                                }
-                            />
-                        </svg>
-                    </div>
-                    {delta !== null ? (
-                        <p
+                    <p className="text-xs font-medium text-[var(--color-text-muted)]">{label}</p>
+                    <p
+                        title={fullValue ?? value}
+                        className="mt-0.5 text-xl font-bold tracking-tight text-[var(--color-text)] tabular-nums sm:text-2xl"
+                    >
+                        {value}
+                    </p>
+                </div>
+            </div>
+
+            <div className="mt-3 flex items-end justify-between gap-2">
+                {delta !== null ? (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                        <span
                             className={cn(
-                                'mt-1 flex items-center gap-1 text-[11px] font-semibold tabular-nums',
-                                good ? 'text-[#166534]' : 'text-[#B91C1C]',
+                                'inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-semibold',
+                                good ? 'bg-[#DCFCE7] text-[#15803D]' : 'bg-[#FEE2E2] text-[#B91C1C]',
                             )}
                         >
-                            <span>{delta >= 0 ? '▲' : '▼'}</span>
+                            <span>{delta >= 0 ? '↑' : '↓'}</span>
                             <span>
                                 {delta >= 0 ? '+' : ''}
-                                {delta}% dari periode lalu
+                                {String(delta).replace('.', ',')}%
                             </span>
-                        </p>
-                    ) : (
-                        <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">Data periode berjalan</p>
-                    )}
-                </div>
+                        </span>
+                        <span className="text-[var(--color-text-muted)]">vs periode lalu</span>
+                    </div>
+                ) : (
+                    <span className="text-[11px] font-medium text-[var(--color-text-muted)]">
+                        Data periode berjalan
+                    </span>
+                )}
+
+                <svg aria-hidden="true" viewBox="0 0 64 24" className="h-7 w-16 shrink-0" fill="none">
+                    <defs>
+                        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor={sparkColor} stopOpacity="0.28" />
+                            <stop offset="100%" stopColor={sparkColor} stopOpacity="0" />
+                        </linearGradient>
+                    </defs>
+                    <path d={areaPath} fill={`url(#${gradId})`} />
+                    <path d={linePath} stroke={sparkColor} strokeWidth="2" strokeLinecap="round" />
+                    <circle cx="60" cy={invertDeltaColor ? 5 : 4} r="2.5" fill={sparkColor} />
+                </svg>
             </div>
         </div>
     );

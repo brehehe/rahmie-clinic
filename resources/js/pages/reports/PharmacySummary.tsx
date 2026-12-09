@@ -142,6 +142,7 @@ export default function PharmacySummary({
             </div>
 
             <ReportToolbar
+                reportKey="pharmacysummary"
                 basePath="/reports/pharmacy-summary"
                 options={branches}
                 initialOptionId={filters.branch_id}

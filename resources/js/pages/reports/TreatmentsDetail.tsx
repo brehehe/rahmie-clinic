@@ -64,6 +64,7 @@ export default function TreatmentsDetailReport({
                 description="Rincian per item tindakan perawatan pasien beserta pelaksana dan tarifnya."
             />
             <ReportToolbar
+                reportKey="treatmentsdetail"
                 basePath="/reports/treatments-detail"
                 options={branches}
                 initialOptionId={filters.branch_id}

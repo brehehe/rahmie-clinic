@@ -4,7 +4,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     auth, branch_switches, clinical, dashboard, deposits, ecommerce, finance, hr, inventory, marketing, patients,
-    pharmacy, pos, registrations, reports, treatments, welcome,
+    pharmacy, pos, refunds, registrations, reports, treatments, welcome,
 };
 
 pub fn routes(route: &mut Router) {
@@ -32,8 +32,14 @@ pub fn routes(route: &mut Router) {
         auth_routes.post("/registrations/duty-sessions", registrations::store_duty_session);
         auth_routes.get("/registrations/bookings", registrations::bookings);
         auth_routes.post("/registrations/bookings", registrations::store_booking);
-        auth_routes.post("/registrations/bookings/{appointment}/check-in", registrations::checkin_booking);
-        auth_routes.post("/registrations/bookings/{appointment}/cancel", registrations::cancel_booking);
+        auth_routes.post(
+            "/registrations/bookings/{appointment}/check-in",
+            registrations::checkin_booking,
+        );
+        auth_routes.post(
+            "/registrations/bookings/{appointment}/cancel",
+            registrations::cancel_booking,
+        );
         auth_routes.get("/queue-display", registrations::queue_display);
 
         auth_routes.get("/clinical/queue", clinical::index);
@@ -42,6 +48,7 @@ pub fn routes(route: &mut Router) {
         auth_routes.post("/clinical/visits/{visit}", clinical::store);
         auth_routes.post("/clinical/visits/{visit}/photos", clinical::store_photo);
         auth_routes.post("/clinical/visits/{visit}/photos/delete", clinical::destroy_photo);
+        auth_routes.get("/clinical/photos/{photo}", clinical::photo);
         auth_routes.post("/clinical/visits/{visit}/addendum", clinical::store_addendum);
 
         auth_routes.get("/treatments/orders", treatments::index);
@@ -58,7 +65,10 @@ pub fn routes(route: &mut Router) {
         auth_routes.get("/pharmacy/direct-sales", pharmacy::direct_sales);
         auth_routes.get("/pharmacy/direct-sales/create", pharmacy::create_direct_sale);
         auth_routes.get("/pharmacy/direct-sales/{pharmacy_order}", pharmacy::show_direct_sale);
-        auth_routes.get("/pharmacy/direct-sales/{pharmacy_order}/edit", pharmacy::edit_direct_sale);
+        auth_routes.get(
+            "/pharmacy/direct-sales/{pharmacy_order}/edit",
+            pharmacy::edit_direct_sale,
+        );
         auth_routes.post("/pharmacy/direct-sales", pharmacy::store_direct_sale);
         auth_routes.get("/pharmacy/handovers", pharmacy::handovers);
         auth_routes.get("/pharmacy/handovers/{pharmacy_order}", pharmacy::show_handover);
@@ -73,6 +83,8 @@ pub fn routes(route: &mut Router) {
         auth_routes.post("/pos/invoices/{invoice}/update", pos::update_invoice);
         auth_routes.post("/pos/invoices/{invoice}/void", pos::void_invoice);
         auth_routes.post("/pos/invoices/{invoice}/pay", pos::store_payment);
+        auth_routes.post("/pos/refunds", refunds::store);
+        auth_routes.post("/pos/refunds/{refund}/approve", refunds::approve);
         auth_routes.post("/pos/sessions/open", pos::open_session);
         auth_routes.post("/pos/sessions/{cashier_session}/close", pos::close_session);
         auth_routes.post("/pos/deposits", deposits::store);
@@ -106,10 +118,19 @@ pub fn routes(route: &mut Router) {
         auth_routes.post("/inventory/purchases", inventory::store_purchase);
         auth_routes.get("/inventory/purchases/{purchase_order}", inventory::show_purchase);
         auth_routes.get("/inventory/purchases/{purchase_order}/edit", inventory::edit_purchase);
-        auth_routes.post("/inventory/purchases/{purchase_order}/update", inventory::update_purchase);
+        auth_routes.post(
+            "/inventory/purchases/{purchase_order}/update",
+            inventory::update_purchase,
+        );
         auth_routes.post("/inventory/purchases/{purchase_order}/order", inventory::order_purchase);
-        auth_routes.post("/inventory/purchases/{purchase_order}/receive", inventory::receive_purchase);
-        auth_routes.post("/inventory/purchases/{purchase_order}/cancel", inventory::cancel_purchase);
+        auth_routes.post(
+            "/inventory/purchases/{purchase_order}/receive",
+            inventory::receive_purchase,
+        );
+        auth_routes.post(
+            "/inventory/purchases/{purchase_order}/cancel",
+            inventory::cancel_purchase,
+        );
         auth_routes.get("/inventory/receipts", inventory::receipts);
         auth_routes.get("/inventory/receipts/create", inventory::create_receipt);
         auth_routes.post("/inventory/receipts", inventory::store_receipt);
@@ -120,6 +141,7 @@ pub fn routes(route: &mut Router) {
         auth_routes.get("/inventory/transfers/create", inventory::create_transfer);
         auth_routes.post("/inventory/transfers", inventory::store_transfer);
         auth_routes.get("/inventory/transfers/{transfer}", inventory::show_transfer);
+        auth_routes.post("/inventory/transfers/{transfer}/approve", inventory::approve_transfer);
         auth_routes.post("/inventory/transfers/{transfer}/dispatch", inventory::dispatch_transfer);
         auth_routes.post("/inventory/transfers/{transfer}/receive", inventory::receive_transfer);
         auth_routes.get("/inventory/opnames", inventory::opnames);
@@ -156,14 +178,26 @@ pub fn routes(route: &mut Router) {
         auth_routes.post("/marketing/events/{event}/toggle", marketing::toggle_event);
         auth_routes.get("/marketing/event-discounts", marketing::event_discounts);
         auth_routes.post("/marketing/event-discounts", marketing::store_event_discount);
-        auth_routes.post("/marketing/event-discounts/{item}/delete", marketing::delete_event_discount);
+        auth_routes.post(
+            "/marketing/event-discounts/{item}/delete",
+            marketing::delete_event_discount,
+        );
         auth_routes.get("/marketing/member-discounts", marketing::member_discounts);
         auth_routes.post("/marketing/member-discounts", marketing::store_member_discount);
-        auth_routes.post("/marketing/member-discounts/{discount}/toggle", marketing::toggle_member_discount_handler);
-        auth_routes.post("/marketing/member-discounts/{discount}/delete", marketing::delete_member_discount_handler);
+        auth_routes.post(
+            "/marketing/member-discounts/{discount}/toggle",
+            marketing::toggle_member_discount_handler,
+        );
+        auth_routes.post(
+            "/marketing/member-discounts/{discount}/delete",
+            marketing::delete_member_discount_handler,
+        );
         auth_routes.get("/ecommerce/allocations", ecommerce::allocations);
         auth_routes.post("/ecommerce/allocations", ecommerce::store_allocation);
-        auth_routes.post("/ecommerce/allocations/{allocation}/delete", ecommerce::delete_allocation);
+        auth_routes.post(
+            "/ecommerce/allocations/{allocation}/delete",
+            ecommerce::delete_allocation,
+        );
         auth_routes.get("/ecommerce/orders", ecommerce::orders);
         auth_routes.get("/ecommerce/orders/create", ecommerce::create_order);
         auth_routes.post("/ecommerce/orders", ecommerce::store_order);
@@ -173,6 +207,7 @@ pub fn routes(route: &mut Router) {
         auth_routes.post("/ecommerce/cms", ecommerce::store_cms);
         auth_routes.post("/ecommerce/cms/{content}/toggle", ecommerce::toggle_cms);
         auth_routes.post("/ecommerce/cms/{content}/delete", ecommerce::delete_cms);
+        auth_routes.post("/reports/export-log", reports::record_export_handler);
         auth_routes.get("/reports/pharmacy-summary", reports::pharmacy_summary);
         auth_routes.get("/reports/pharmacy-detail", reports::pharmacy_detail);
         auth_routes.get("/reports/treatments", reports::treatments);

@@ -111,6 +111,16 @@ export default function PatientsRewards({ members, rewardLedger, summary, filter
                 description="Pantau saldo reward aktif tiap anggota dan riwayat perolehan serta pemakaian saldo di Kasir."
             />
 
+            {/*
+                Reward is credited at 1% on a paid invoice while the client decision (D11–D13) for
+                tier, cap, and clawback is still open. Say so instead of implying a final policy.
+            */}
+            <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                <strong className="font-semibold">Aturan reward masih sementara.</strong> Saldo anggota dikreditkan 1%
+                dari transaksi lunas melalui perekomendasi. Persentase, batas pemakaian, dan kebijakan clawback menunggu
+                keputusan resmi sebelum dipakai sebagai kebijakan final.
+            </div>
+
             <section className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <StatCard
                     label="Anggota Aktif"

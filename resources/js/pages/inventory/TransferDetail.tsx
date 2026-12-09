@@ -55,7 +55,14 @@ export default function TransferDetailView({ transfer }: { transfer: TransferDet
                                 ← Daftar Mutasi
                             </Button>
                         </Link>
-                        {(transfer.status === 'draft' || transfer.status === 'approved') && (
+                        {transfer.status === 'draft' && (
+                            <PermissionGate permission="inventory.approve">
+                                <Button onClick={() => router.post(`/inventory/transfers/${transfer.id}/approve`, {})}>
+                                    Setujui
+                                </Button>
+                            </PermissionGate>
+                        )}
+                        {transfer.status === 'approved' && (
                             <PermissionGate permission="inventory.transfer">
                                 <Button onClick={() => router.post(`/inventory/transfers/${transfer.id}/dispatch`, {})}>
                                     Kirim

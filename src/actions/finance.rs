@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
 use crate::actions::document_sequences::next_document_number;
-use crate::models::{Branch, Deposit, DepositTransaction, Expense, Income, Patient};
+use crate::models::{Branch, Deposit, DepositTransaction, Expense, Income, Patient, Payment};
 use crate::support::document_number::DocumentType;
 
 #[derive(Debug, Serialize)]
@@ -375,6 +375,8 @@ pub struct TopupDepositInput {
     pub label: String,
     pub amount: Decimal,
     pub qty_delta: i32,
+    /// How the customer paid the top-up (cash/qris/transfer/card). Ignored for usage entries.
+    pub payment_method: Option<String>,
 }
 
 pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<Deposit> {
@@ -397,23 +399,68 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
+    let (period_year, period_month) =
+        crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
     let bkm_number = next_document_number(
         input.branch.company_id,
         input.branch.id,
         &input.branch.code,
         DocumentType::DepositReceipt,
-        2026,
-        12,
+        period_year,
+        period_month,
     )
     .await?;
 
-    let signed_qty_delta = if is_usage { -input.qty_delta.abs() } else { input.qty_delta.max(0) };
+    let signed_qty_delta = if is_usage {
+        -input.qty_delta.abs()
+    } else {
+        input.qty_delta.max(0)
+    };
     let branch_id = input.branch.id;
     let company_id = input.branch.company_id;
     let patient_id = input.patient_id;
     let actor_id = input.actor_id;
 
     let deposit = db::transaction(async |tx| {
+        // A top-up collects real money, so it must be tied to an open cashier shift before the
+        // balance changes.
+        let topup_payment = if is_usage {
+            None
+        } else {
+            let method = input
+                .payment_method
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| crate::support::payment_method::CASH_DRAWER_METHODS.contains(m))
+                .unwrap_or("cash")
+                .to_string();
+            let session_id = resolve_topup_session(tx, branch_id, actor_id).await?;
+            let payment_id = laravel::str::uuid7();
+            let payment = create!(Payment {
+                id: payment_id,
+                branch_id,
+                cashier_session_id: Some(session_id),
+                patient_id: Some(patient_id),
+                payment_number: format!("PAY-{:X}", payment_id.simple()),
+                payment_method: method.clone(),
+                amount: input.amount.clone(),
+                cash_received: if method == "cash" {
+                    Some(input.amount.clone())
+                } else {
+                    None
+                },
+                change_amount: Decimal::from(0),
+                reference_no: None,
+                idempotency_key: format!("DEP-TOPUP-{}", payment_id.simple()),
+                status: "succeeded",
+                is_deposit_topup: true,
+                paid_at: Timestamp::now(),
+                processed_by: actor_id,
+            })
+            .await?;
+            Some(payment)
+        };
+
         let existing = Deposit::query()
             .filter(
                 Deposit::branch_id.eq(branch_id)
@@ -426,10 +473,9 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
 
         let deposit = if let Some(mut dep) = existing {
             let dep_id = dep.id;
-            let _locked: Option<Uuid> =
-                db::query!(tx, "SELECT id FROM deposits WHERE id = {dep_id} FOR UPDATE")
-                    .scalar()
-                    .await?;
+            let _locked: Option<Uuid> = db::query!(tx, "SELECT id FROM deposits WHERE id = {dep_id} FOR UPDATE")
+                .scalar()
+                .await?;
             let old_bal: f64 = dep.balance.to_string().parse().unwrap_or(0.0);
             let next_bal_f = if is_usage {
                 if old_bal < amount_f {
@@ -439,8 +485,7 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
             } else {
                 old_bal + amount_f
             };
-            let new_bal = Decimal::from_str(&format!("{next_bal_f:.2}"))
-                .unwrap_or_else(|_| dep.balance.clone());
+            let new_bal = Decimal::from_str(&format!("{next_bal_f:.2}")).unwrap_or_else(|_| dep.balance.clone());
             let new_qty = (dep.remaining_qty + signed_qty_delta).max(0);
             update!(dep {
                 balance: new_bal,
@@ -473,7 +518,7 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
             amount: input.amount.clone(),
             qty_delta: signed_qty_delta,
             balance_after: deposit.balance.clone(),
-            payment_id: None,
+            payment_id: topup_payment.as_ref().map(|p| p.id),
             invoice_id: None,
             created_by: Some(actor_id),
             created_at: Timestamp::now(),
@@ -748,7 +793,9 @@ pub async fn list_expenses_data(
             id: row.try_get("id").unwrap_or_default(),
             invoice_number: row.try_get("invoice_number").unwrap_or_default(),
             title: row.try_get("title").unwrap_or_default(),
-            category_name: row.try_get("category_name").unwrap_or_else(|_| "Operasional".to_string()),
+            category_name: row
+                .try_get("category_name")
+                .unwrap_or_else(|_| "Operasional".to_string()),
             recorded_on: row.try_get("recorded_on").unwrap_or_default(),
             amount: row.try_get("amount").unwrap_or(0.0),
             status: row.try_get("status").unwrap_or_default(),
@@ -878,4 +925,24 @@ pub async fn update_expense_status(
     .await;
 
     Ok(expense)
+}
+
+/// Returns the caller's open cashier session for the branch, locking it for the balance change.
+async fn resolve_topup_session(
+    tx: &mut db::AnyTransaction<'_>,
+    branch_id: Uuid,
+    cashier_id: Uuid,
+) -> laravel::Result<Uuid> {
+    let session_id: Option<Uuid> = db::query!(
+        tx,
+        "SELECT id FROM cashier_sessions
+         WHERE branch_id = {branch_id} AND cashier_id = {cashier_id} AND status = 'open'
+         ORDER BY opened_at DESC
+         LIMIT 1
+         FOR UPDATE"
+    )
+    .scalar()
+    .await?;
+
+    session_id.ok_or_else(|| laravel::abort(409))
 }

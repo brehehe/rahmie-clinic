@@ -1,6 +1,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentType {
     PatientCode,
+    PurchaseOrder,
     PharmacyBill,
     Prescription,
     DepositReceipt,
@@ -15,6 +16,7 @@ impl DocumentType {
     pub const fn code(self) -> &'static str {
         match self {
             Self::PatientCode => "PL",
+            Self::PurchaseOrder => "PO",
             Self::PharmacyBill => "APK",
             Self::Prescription => "RES",
             Self::DepositReceipt => "BKM",

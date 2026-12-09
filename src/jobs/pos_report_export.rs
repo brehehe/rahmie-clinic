@@ -21,6 +21,17 @@ pub struct ExportJobStatus {
     pub filename: String,
     pub rows: usize,
     pub error: Option<String>,
+    /// Export owner; defaults to `None` for rows written before ownership tracking.
+    #[serde(default, skip_serializing)]
+    pub owner_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub branch_id: Option<String>,
+}
+
+impl ExportJobStatus {
+    pub fn is_owned_by(&self, user_id: &str) -> bool {
+        self.owner_id.as_deref() == Some(user_id)
+    }
 }
 
 pub fn export_dir() -> PathBuf {
@@ -45,6 +56,7 @@ pub fn write_export_status(status: &ExportJobStatus) -> laravel::Result<()> {
 #[derive(Queueable)]
 pub struct GeneratePosReportPdf {
     pub export_id: String,
+    pub owner_id: String,
     pub branch_id: Option<Uuid>,
     pub report_key: String,
     pub title: String,
@@ -99,12 +111,16 @@ fn fmt_id_num(val: f64) -> String {
 #[job]
 impl GeneratePosReportPdf {
     pub async fn handle(self) -> laravel::Result<()> {
+        let owner_id = Some(self.owner_id.clone());
+        let branch_label = self.branch_id.map(|id| id.to_string());
         let _ = write_export_status(&ExportJobStatus {
             export_id: self.export_id.clone(),
             status: "processing".to_string(),
             filename: self.filename.clone(),
             rows: 0,
             error: None,
+            owner_id: owner_id.clone(),
+            branch_id: branch_label.clone(),
         });
 
         let result = self.build_pdf().await;
@@ -116,6 +132,8 @@ impl GeneratePosReportPdf {
                     filename: self.filename,
                     rows: row_count,
                     error: None,
+                    owner_id: owner_id.clone(),
+                    branch_id: branch_label.clone(),
                 });
             }
             Err(err) => {
@@ -125,6 +143,8 @@ impl GeneratePosReportPdf {
                     filename: self.filename,
                     rows: 0,
                     error: Some(err.to_string()),
+                    owner_id: owner_id.clone(),
+                    branch_id: branch_label.clone(),
                 });
             }
         }

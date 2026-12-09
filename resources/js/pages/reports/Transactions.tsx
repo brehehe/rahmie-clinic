@@ -151,6 +151,7 @@ export default function TransactionsReport({
             <TransactionTrendChart data={chart_series} />
 
             <ReportToolbar
+                reportKey="transactions"
                 basePath="/reports/transactions"
                 options={branches}
                 initialOptionId={filters.branch_id}

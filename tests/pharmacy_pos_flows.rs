@@ -1,5 +1,5 @@
-use app::actions::pos::{PosInvoiceLineInput, create_pos_invoice};
-use app::models::{Branch, HandoverStatus, Invoice, InvoiceStatus, Payment, User};
+use app::actions::pos::{PosInvoiceLineInput, create_pos_invoice, open_cashier_session};
+use app::models::{Branch, HandoverStatus, Invoice, InvoiceStatus, Payment, Treatment, User};
 use laravel::numeric::Decimal;
 use laravel::testing::prelude::*;
 use serde_json::json;
@@ -47,6 +47,21 @@ async fn successive_payments_have_unique_numbers_and_keep_idempotency() -> larav
         })
         .await?;
 
+    // The invoice total now comes from the master treatment price, not the request.
+    let (treatment_id, treatment_price) = app
+        .scope(async || -> laravel::Result<_> {
+            let treatment = Treatment::query().first().await?.unwrap();
+            Ok((treatment.id, treatment.base_price))
+        })
+        .await?;
+
+    // Collection requires an open shift.
+    app.scope(async || -> laravel::Result<()> {
+        open_cashier_session(branch_id, cashier.id, Decimal::from(0)).await?;
+        Ok(())
+    })
+    .await?;
+
     let mut payment_numbers = Vec::new();
     for index in 1..=2 {
         let invoice = app
@@ -57,10 +72,10 @@ async fn successive_payments_have_unique_numbers_and_keep_idempotency() -> larav
                     None,
                     vec![PosInvoiceLineInput {
                         item_type: "treatment".to_string(),
-                        source_id: laravel::str::uuid7(),
+                        source_id: treatment_id,
                         description: "Payment regression".to_string(),
                         qty: 1,
-                        unit_price: Decimal::from(125_000),
+                        discount_amount: None,
                     }],
                 )
                 .await
@@ -69,8 +84,8 @@ async fn successive_payments_have_unique_numbers_and_keep_idempotency() -> larav
         let key = format!("payment-number-regression-{index}");
         let payload = json!({
             "payment_method": "cash",
-            "amount": "125000.00",
-            "cash_received": "125000.00",
+            "amount": treatment_price.to_string(),
+            "cash_received": treatment_price.to_string(),
             "idempotency_key": key,
         });
         let url = format!("/pos/invoices/{}/pay", invoice.id);
@@ -86,7 +101,7 @@ async fn successive_payments_have_unique_numbers_and_keep_idempotency() -> larav
         let payment_number = app
             .scope(async || -> laravel::Result<_> {
                 let invoice = Invoice::find_or_fail(invoice.id).await?;
-                assert_eq!(invoice.paid_amount, Decimal::from(125_000));
+                assert_eq!(invoice.paid_amount, treatment_price);
                 assert_eq!(invoice.status, InvoiceStatus::Paid.as_str());
                 let payments = Payment::query().filter(Payment::idempotency_key.eq(&key)).get().await?;
                 assert_eq!(payments.len(), 1);

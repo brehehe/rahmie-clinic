@@ -32,6 +32,18 @@ interface MovementRow {
     balanceAfter: number;
 }
 
+interface ReceiptItemRow {
+    id: string;
+    sku: string;
+    productName: string;
+    unit: string;
+    qtyOrdered: number;
+    qtyReceived: number;
+    qtyDamaged: number;
+    batchNumber: string | null;
+    expiredDate: string | null;
+}
+
 const RECEIPT_STATUS: Record<string, { label: string; tone: 'warning' | 'success' | 'danger' }> = {
     pending: { label: 'Menunggu Approval', tone: 'warning' },
     approved: { label: 'Disetujui (Masuk Stok)', tone: 'success' },
@@ -40,9 +52,11 @@ const RECEIPT_STATUS: Record<string, { label: string; tone: 'warning' | 'success
 
 export default function ReceiptDetailView({
     receipt,
+    items = [],
     movements,
 }: {
     receipt: ReceiptDetail;
+    items?: ReceiptItemRow[];
     movements: MovementRow[];
 }) {
     const [processing, setProcessing] = useState(false);
@@ -74,6 +88,39 @@ export default function ReceiptDetailView({
             },
         );
     };
+
+    const itemColumns: ColumnDef<ReceiptItemRow>[] = [
+        { key: 'sku', header: 'SKU', render: (r) => <span className="font-mono text-xs">{r.sku}</span> },
+        { key: 'productName', header: 'Produk', render: (r) => <span className="font-medium">{r.productName}</span> },
+        {
+            key: 'qtyOrdered',
+            header: 'Qty PO',
+            align: 'right',
+            render: (r) => formatNumber(r.qtyOrdered),
+        },
+        {
+            key: 'qtyReceived',
+            header: 'Diterima',
+            align: 'right',
+            render: (r) => <strong className="text-emerald-700">{formatNumber(r.qtyReceived)}</strong>,
+        },
+        {
+            key: 'qtyDamaged',
+            header: 'Rusak (Karantina)',
+            align: 'right',
+            render: (r) =>
+                r.qtyDamaged > 0 ? <strong className="text-rose-600">{formatNumber(r.qtyDamaged)}</strong> : '—',
+        },
+        {
+            key: 'batchNumber',
+            header: 'Batch / Exp',
+            render: (r) => (
+                <span className="text-xs text-slate-600">
+                    {r.batchNumber ?? '—'} {r.expiredDate ? `• Exp: ${r.expiredDate}` : ''}
+                </span>
+            ),
+        },
+    ];
 
     const columns: ColumnDef<MovementRow>[] = [
         { key: 'sku', header: 'SKU', render: (r) => <span className="font-mono text-xs">{r.sku}</span> },
@@ -160,6 +207,19 @@ export default function ReceiptDetailView({
                     )}
                 </div>
             </div>
+
+            {items.length > 0 && (
+                <div className="mb-5">
+                    <DataTable
+                        caption="Rincian item penerimaan"
+                        columns={itemColumns}
+                        rows={items}
+                        getRowId={(r) => r.id}
+                        emptyTitle="Belum ada item"
+                        emptyDescription="Tidak ada item pada dokumen ini."
+                    />
+                </div>
+            )}
 
             <DataTable
                 caption={isPending ? 'Rincian item yang akan diterima' : 'Daftar item diterima'}

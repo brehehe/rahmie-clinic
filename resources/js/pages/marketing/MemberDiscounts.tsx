@@ -148,6 +148,16 @@ export default function MemberDiscounts({ discounts }: { discounts: MemberDiscou
                 }
             />
 
+            {/*
+                Tier rules are stored but not yet applied at checkout: the applicable tier set,
+                stacking rules, and caps are still open decisions (D06–D09).
+            */}
+            <div className="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+                <strong className="font-semibold">Belum berlaku di kasir.</strong> Aturan tier di bawah tersimpan
+                sebagai konfigurasi. Penerapan otomatis saat checkout menunggu keputusan basis tier dan aturan stacking
+                sebelum diaktifkan.
+            </div>
+
             <DataTable
                 caption="Daftar Aturan Diskon Berdasarkan Tier Anggota"
                 columns={columns}

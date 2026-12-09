@@ -173,6 +173,7 @@ export default function CashierReport({
             </div>
 
             <ReportToolbar
+                reportKey="cashier"
                 basePath="/reports/cashier"
                 options={branches}
                 initialOptionId={filters.branch_id}

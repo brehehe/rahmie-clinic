@@ -8,9 +8,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
-use crate::models::{
-    Branch, Commission, Treatment, TreatmentCategory, TreatmentOrder, TreatmentOrderItem,
-};
+use crate::models::{Branch, Commission, Treatment, TreatmentCategory, TreatmentOrder, TreatmentOrderItem};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,10 +177,7 @@ pub async fn list_treatment_orders_data(
 
     let branch_name = branch_name_res?;
 
-    let order_ids: Vec<Uuid> = order_rows
-        .iter()
-        .filter_map(|r| r.try_get::<Uuid>("id").ok())
-        .collect();
+    let order_ids: Vec<Uuid> = order_rows.iter().filter_map(|r| r.try_get::<Uuid>("id").ok()).collect();
 
     let mut items_by_order: HashMap<Uuid, (f64, Vec<String>)> = HashMap::new();
     if !order_ids.is_empty() {
@@ -202,7 +197,9 @@ pub async fn list_treatment_orders_data(
             if let Ok(oid) = item.try_get::<Uuid>("treatment_order_id") {
                 let subtotal: f64 = item.try_get("subtotal").unwrap_or(0.0);
                 let qty: i32 = item.try_get("qty").unwrap_or(1);
-                let name: String = item.try_get("treatment_name").unwrap_or_else(|_| "Tindakan".to_string());
+                let name: String = item
+                    .try_get("treatment_name")
+                    .unwrap_or_else(|_| "Tindakan".to_string());
                 let entry = items_by_order.entry(oid).or_insert_with(|| (0.0, Vec::new()));
                 entry.0 += subtotal;
                 entry.1.push(format!("{name} x{qty}"));
@@ -277,9 +274,16 @@ pub async fn start_treatment_order(
     .update()
     .await?;
 
-    update!(order {
-        status: "in_progress",
-    })
+    update!(order { status: "in_progress" }).await?;
+
+    // A visit in the treatment room is no longer "being examined".
+    let visit_id = order.visit_id;
+    db::query!(
+        "UPDATE visits
+         SET status = 'in_treatment', updated_at = {now}
+         WHERE id = {visit_id} AND status = 'examined'"
+    )
+    .update()
     .await?;
 
     let _ = record_audit_log(AuditEntry {
@@ -337,12 +341,10 @@ pub async fn complete_treatment_order(
     .update()
     .await?;
 
-    update!(order {
-        status: "completed",
-    })
-    .await?;
+    update!(order { status: "completed" }).await?;
 
-    // Record service commission (5% default on treatment execution) if base > 0
+    // Commission is recorded as `pending` here and only becomes `earned` when the related invoice
+    // is paid. This keeps payout from ever preceding collection.
     if total_base > 0.0 {
         let rate = 5.0_f64;
         let comm_amt = ((total_base * rate / 100.0) * 100.0).round() / 100.0;
@@ -359,13 +361,13 @@ pub async fn complete_treatment_order(
             base_amount: base_dec,
             commission_rate: rate_dec,
             commission_amount: comm_dec,
-            status: "earned",
+            status: "pending",
             notes: notes.clone(),
         })
         .await?;
     }
 
-    // Optional nurse/therapist product recommendation marker
+    // Optional nurse/therapist product recommendation marker, also settled on payment.
     if let Some(rec_emp_id) = recommended_by_employee_id {
         create!(Commission {
             branch_id: order.branch_id,
@@ -376,7 +378,7 @@ pub async fn complete_treatment_order(
             base_amount: Decimal::default(),
             commission_rate: Decimal::default(),
             commission_amount: Decimal::default(),
-            status: "earned",
+            status: "pending",
             notes: Some(notes.unwrap_or_else(|| "Rekomendasi produk ruang tindakan".to_string())),
         })
         .await?;
@@ -478,6 +480,7 @@ pub async fn list_master_treatments(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create_master_treatment(
     company_id: Uuid,
     code: String,
@@ -616,4 +619,55 @@ async fn fetch_clinical_executors() -> Vec<ExecutorOption> {
             role_label: row.try_get("role_name").unwrap_or_default(),
         })
         .collect()
+}
+
+/// Marks treatment commissions for this invoice as earned once the invoice is fully paid.
+pub async fn settle_commissions_for_invoice(
+    tx: &mut laravel::db::AnyTransaction<'_>,
+    invoice_id: Uuid,
+) -> laravel::Result<()> {
+    let now = laravel::now();
+    db::query!(
+        tx,
+        "UPDATE commissions c
+         SET status = 'earned', updated_at = {now}
+         WHERE c.status = 'pending'
+           AND c.source_type IN ('treatment_order', 'product_recommendation')
+           AND c.source_id IN (
+               SELECT tord.id
+               FROM treatment_orders tord
+               INNER JOIN treatment_order_items toi ON toi.treatment_order_id = tord.id
+               INNER JOIN invoice_items ii ON ii.source_id = toi.id AND ii.item_type = 'treatment'
+               WHERE ii.invoice_id = {invoice_id}
+           )"
+    )
+    .update()
+    .await?;
+    Ok(())
+}
+
+/// Reverses commissions tied to an invoice without deleting history. Used when a paid invoice is
+/// voided or refunded.
+pub async fn reverse_commissions_for_invoice(
+    tx: &mut laravel::db::AnyTransaction<'_>,
+    invoice_id: Uuid,
+) -> laravel::Result<()> {
+    let now = laravel::now();
+    db::query!(
+        tx,
+        "UPDATE commissions c
+         SET status = 'reversed', updated_at = {now}
+         WHERE c.status IN ('pending', 'earned')
+           AND c.source_type IN ('treatment_order', 'product_recommendation')
+           AND c.source_id IN (
+               SELECT tord.id
+               FROM treatment_orders tord
+               INNER JOIN treatment_order_items toi ON toi.treatment_order_id = tord.id
+               INNER JOIN invoice_items ii ON ii.source_id = toi.id AND ii.item_type = 'treatment'
+               WHERE ii.invoice_id = {invoice_id}
+           )"
+    )
+    .update()
+    .await?;
+    Ok(())
 }

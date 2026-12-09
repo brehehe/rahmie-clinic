@@ -6,8 +6,8 @@ use laravel::str::Uuid;
 
 use crate::actions::pharmacy_pos::{ProcessPaymentInput, process_invoice_payment};
 use crate::actions::pos::{
-    PosInvoiceLineInput, close_cashier_session, create_pos_invoice, get_active_cashier_session, get_pos_workspace_data,
-    open_cashier_session, query_pos_report_data, update_pos_invoice, void_pos_invoice,
+    PosInvoiceLineInput, close_cashier_session, create_pos_invoice, get_pos_workspace_data, open_cashier_session,
+    query_pos_report_data, update_pos_invoice, void_pos_invoice,
 };
 use crate::actions::rbac::{user_has_branch_access, user_has_permission};
 use crate::jobs::pos_report_export::{
@@ -59,6 +59,8 @@ pub struct PosInvoiceItemInput {
     pub description: String,
     pub qty: i32,
     pub unit_price: Decimal,
+    #[serde(default)]
+    pub discount_amount: Option<Decimal>,
 }
 
 #[laravel::input]
@@ -144,13 +146,12 @@ pub async fn store_payment(
         return Err(laravel::abort(404));
     }
 
-    let active_session = get_active_cashier_session(invoice.branch_id, user.id).await?;
-
+    // Missing shift is rejected inside the action with 409 so the check happens in the same
+    // transaction as the payment.
     process_invoice_payment(ProcessPaymentInput {
         invoice_id: invoice.id,
         branch_id: invoice.branch_id,
         cashier_id: user.id,
-        cashier_session_id: active_session.map(|s| s.id),
         payment_method: input.payment_method,
         amount: input.amount,
         cash_received: input.cash_received,
@@ -228,7 +229,7 @@ pub async fn store_invoice(
                 source_id: i.source_id,
                 description: i.description,
                 qty: i.qty,
-                unit_price: i.unit_price,
+                discount_amount: i.discount_amount,
             })
             .collect(),
     )
@@ -261,7 +262,7 @@ pub async fn update_invoice(
                 source_id: i.source_id,
                 description: i.description,
                 qty: i.qty,
-                unit_price: i.unit_price,
+                discount_amount: i.discount_amount,
             })
             .collect(),
     )
@@ -346,11 +347,14 @@ pub async fn dispatch_report_pdf(
         filename: filename.clone(),
         rows: 0,
         error: None,
+        owner_id: Some(user.id.to_string()),
+        branch_id: branch_id.map(|id| id.to_string()),
     };
     write_export_status(&initial)?;
 
     GeneratePosReportPdf {
         export_id: export_id.clone(),
+        owner_id: user.id.to_string(),
         branch_id,
         report_key,
         title: input.title.unwrap_or_else(|| "SALES REPORT".to_string()),
@@ -378,6 +382,9 @@ pub async fn report_pdf_status(
         .collect();
     let content = std::fs::read_to_string(export_status_path(&safe_id)).map_err(|_| laravel::abort(404))?;
     let status: ExportJobStatus = serde_json::from_str(&content).map_err(|_| laravel::abort(500))?;
+    if !status.is_owned_by(&user.id.to_string()) {
+        return Err(laravel::abort(404));
+    }
     Ok(Json(status))
 }
 
@@ -392,6 +399,14 @@ pub async fn download_report_pdf(
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect();
+    let status_content: Option<String> = std::fs::read_to_string(export_status_path(&safe_id)).ok();
+    let owned = status_content
+        .and_then(|content| serde_json::from_str::<ExportJobStatus>(&content).ok())
+        .is_some_and(|status| status.is_owned_by(&user.id.to_string()));
+    if !owned {
+        return Err(laravel::abort(404));
+    }
+
     let pdf_path = export_pdf_path(&safe_id);
     if !pdf_path.exists() {
         return Err(laravel::abort(404));

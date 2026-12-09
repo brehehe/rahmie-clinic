@@ -145,6 +145,7 @@ export default function TreatmentsReport({
             </div>
 
             <ReportToolbar
+                reportKey="treatments"
                 basePath="/reports/treatments"
                 options={branches}
                 initialOptionId={filters.branch_id}

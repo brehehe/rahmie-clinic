@@ -173,13 +173,7 @@ pub async fn update_membership(
         return Err(laravel::abort(403));
     }
 
-    update_patient_membership(
-        patient,
-        input.member_position,
-        input.referred_by_patient_id,
-        user.id,
-    )
-    .await?;
+    update_patient_membership(patient, input.member_position, input.referred_by_patient_id, user.id).await?;
 
     Ok(Redirect::back())
 }

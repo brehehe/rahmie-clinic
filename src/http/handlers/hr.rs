@@ -3,12 +3,11 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 
 use crate::actions::hr::{
-    CreateEmployeeInput, UpdateEmployeeInput, create_branch_master, create_doctor_schedule,
-    create_employee_full, delete_doctor_schedule, get_employee_catalog, get_employee_detail,
-    list_branches_master_data, list_doctor_schedules_data, list_employees_data,
-    list_role_permissions_matrix, list_roles_and_users_data, toggle_branch_status,
-    toggle_doctor_schedule, toggle_employee_status, toggle_role_permission,
-    update_employee_full, update_user_access,
+    CreateEmployeeInput, UpdateEmployeeInput, create_branch_master, create_doctor_schedule, create_employee_full,
+    delete_doctor_schedule, get_employee_catalog, get_employee_detail, list_branches_master_data,
+    list_doctor_schedules_data, list_employees_data, list_role_permissions_matrix, list_roles_and_users_data,
+    toggle_branch_status, toggle_doctor_schedule, toggle_employee_status, toggle_role_permission, update_employee_full,
+    update_user_access,
 };
 use crate::actions::rbac::user_has_permission;
 use crate::models::{Branch, User};
@@ -279,13 +278,7 @@ pub async fn update_user_access_handler(
         return Err(laravel::abort(403));
     }
 
-    update_user_access(
-        target_user,
-        input.role_ids,
-        input.branch_ids,
-        input.default_branch_id,
-    )
-    .await?;
+    update_user_access(target_user, input.role_ids, input.branch_ids, input.default_branch_id).await?;
     Ok(Redirect::back())
 }
 

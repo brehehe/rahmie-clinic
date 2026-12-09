@@ -5,6 +5,23 @@ use laravel::db;
 
 use crate::models::{Branch, User};
 
+/// Commands that write or delete bulk synthetic data may only run against a developer or CI
+/// database. `APP_ENV` is the single source of truth so a production shell cannot bypass it with
+/// `--force`.
+fn assert_non_production(command: &str, console: &mut Console) -> bool {
+    let env = &laravel::config().app.env;
+    if crate::support::environment::allows_bulk_writes(env) {
+        return true;
+    }
+
+    console.error(format!(
+        "`{command}` ditolak: hanya boleh dijalankan pada APP_ENV=local atau testing (saat ini `{}`). \
+         Perintah ini membuat/menghapus data massal dan tidak boleh menyentuh database operasional.",
+        env.as_str()
+    ));
+    false
+}
+
 /// Generate transaksi dummy (default 50.000.000 data) secara batch untuk uji performa, atau hapus dengan `--clear`.
 #[command("dummy:transactions")]
 pub async fn dummy_transactions(
@@ -25,6 +42,10 @@ pub async fn dummy_transactions(
     force: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
+    if !assert_non_production("dummy:transactions", console) {
+        return Ok(());
+    }
+
     if clear {
         return clear_dummy_transactions(force, console).await;
     }
@@ -183,16 +204,18 @@ pub async fn dummy_transactions_clear(
     force: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
+    if !assert_non_production("dummy:transactions:clear", console) {
+        return Ok(());
+    }
+
     clear_dummy_transactions(force, console).await
 }
 
 async fn clear_dummy_transactions(force: bool, console: &mut Console) -> laravel::Result<()> {
-    let existing: Option<i64> = db::query!(
-        "SELECT COUNT(*) FROM invoices WHERE invoice_number LIKE 'DUMMY-INV-%'"
-    )
-    .scalar()
-    .await
-    .unwrap_or(Some(0));
+    let existing: Option<i64> = db::query!("SELECT COUNT(*) FROM invoices WHERE invoice_number LIKE 'DUMMY-INV-%'")
+        .scalar()
+        .await
+        .unwrap_or(Some(0));
     let total_dummy = existing.unwrap_or(0);
 
     if total_dummy == 0 {

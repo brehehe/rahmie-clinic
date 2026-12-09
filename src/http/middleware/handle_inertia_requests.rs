@@ -11,11 +11,8 @@ impl inertia::Middleware for HandleInertiaRequests {
         let current_user: Option<User> = request.user().await.ok().flatten();
 
         let (permissions, roles, branches) = if let Some(ref user) = current_user {
-            let (perms_res, roles_res, br_res) = tokio::join!(
-                user_permissions(user.id),
-                user_roles(user.id),
-                user_branches(user.id),
-            );
+            let (perms_res, roles_res, br_res) =
+                tokio::join!(user_permissions(user.id), user_roles(user.id), user_branches(user.id),);
             (
                 perms_res.unwrap_or_default(),
                 roles_res.unwrap_or_default(),

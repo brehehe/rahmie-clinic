@@ -74,6 +74,7 @@ export default function ExpensesReport({
                 description="Rincian pengeluaran dan biaya operasional klinik lintas cabang beserta status approval."
             />
             <ReportToolbar
+                reportKey="expenses"
                 basePath="/reports/expenses"
                 options={branches}
                 initialOptionId={filters.branch_id}

@@ -88,6 +88,7 @@ export default function DepositsIndex({
     const [topupType, setTopupType] = useState<'treatment' | 'product'>('treatment');
     const [selectedCatalogId, setSelectedCatalogId] = useState('');
     const [txType, setTxType] = useState<'topup' | 'usage'>('topup');
+    const [topupMethod, setTopupMethod] = useState<'cash' | 'qris' | 'transfer' | 'card'>('cash');
     const [totalQty, setTotalQty] = useState(1);
     const [usedQty, setUsedQty] = useState(0);
     const [amountDigits, setAmountDigits] = useState(0);
@@ -135,6 +136,7 @@ export default function DepositsIndex({
                 label: labelText,
                 amount: amountDigits,
                 qty_delta: txType === 'topup' ? saldoQty : usedQty,
+                payment_method: txType === 'topup' ? topupMethod : undefined,
             },
             {
                 preserveScroll: true,
@@ -148,6 +150,7 @@ export default function DepositsIndex({
                     setAmountDigits(0);
                     setNotes('');
                     setAttachmentName('');
+                    setTopupMethod('cash');
                 },
                 onError: () => toast.error('Gagal menyimpan transaksi deposit. Periksa saldo & input.'),
                 onFinish: () => setSubmitting(false),
@@ -382,6 +385,32 @@ export default function DepositsIndex({
                                     placeholder="Pilih"
                                 />
                             </div>
+
+                            {txType === 'topup' && (
+                                <div>
+                                    <SelectSearch
+                                        label="Metode Pembayaran Top-up *"
+                                        value={topupMethod}
+                                        onChange={(val) =>
+                                            setTopupMethod(
+                                                val === 'qris'
+                                                    ? 'qris'
+                                                    : val === 'transfer'
+                                                      ? 'transfer'
+                                                      : val === 'card'
+                                                        ? 'card'
+                                                        : 'cash',
+                                            )
+                                        }
+                                        options={[
+                                            { value: 'cash', label: 'Tunai' },
+                                            { value: 'qris', label: 'QRIS' },
+                                            { value: 'transfer', label: 'Transfer Bank' },
+                                            { value: 'card', label: 'Kartu EDC' },
+                                        ]}
+                                    />
+                                </div>
+                            )}
 
                             <div>
                                 <SelectSearch

@@ -259,9 +259,14 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                         </div>
 
                         <div className="mt-5 flex items-center justify-between border-t border-[var(--color-border)] pt-4">
-                            <span className="text-sm font-medium text-[var(--color-text-secondary)]">
-                                Estimasi Subtotal Baru
-                            </span>
+                            <div>
+                                <span className="text-sm font-medium text-[var(--color-text-secondary)]">
+                                    Estimasi Subtotal Baru
+                                </span>
+                                <p className="text-xs text-[var(--color-text-secondary)]">
+                                    Promo produk aktif dihitung ulang saat disimpan.
+                                </p>
+                            </div>
                             <span className="text-lg font-bold tabular-nums text-[var(--color-primary)]">
                                 <Money amount={subtotal} />
                             </span>

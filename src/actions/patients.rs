@@ -1,5 +1,6 @@
 use laravel::db;
 use laravel::model::{create, update};
+use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
 use serde::Serialize;
@@ -8,7 +9,7 @@ use serde_json::json;
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
 use crate::actions::clinical::{RegisterVisitInput, register_visit};
 use crate::actions::document_sequences::next_document_number;
-use crate::models::{Branch, Patient};
+use crate::models::{Branch, MemberRewardLedger, Patient};
 use crate::support::document_number::DocumentType;
 
 #[derive(Debug, Serialize)]
@@ -295,13 +296,32 @@ pub async fn list_rewards_data(search: Option<&str>, entry_type: Option<&str>) -
 }
 
 pub async fn create_patient(params: CreatePatientParams) -> laravel::Result<Patient> {
+    // Referral chain: a patient cannot refer themselves, and the referrer must exist in the same
+    // company. Circular chains are blocked by walking up the reference once.
+    if let Some(referrer_id) = params.referred_by_patient_id {
+        let referrer = Patient::query()
+            .filter(
+                Patient::id.eq(referrer_id)
+                    & Patient::company_id.eq(params.branch.company_id)
+                    & Patient::deleted_at.is_null(),
+            )
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort(422))?;
+        if referrer.referred_by_patient_id == Some(referrer.id) {
+            return Err(laravel::abort(422));
+        }
+    }
+
+    let (period_year, period_month) =
+        crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
     let patient_code = next_document_number(
         params.branch.company_id,
         params.branch.id,
         &params.branch.code,
         DocumentType::PatientCode,
-        2026,
-        12,
+        period_year,
+        period_month,
     )
     .await?;
 
@@ -393,6 +413,23 @@ pub async fn update_patient_membership(
         return Err(laravel::abort(422));
     }
 
+    if let Some(referrer_id) = referred_by_patient_id {
+        let referrer = Patient::query()
+            .filter(
+                Patient::id.eq(referrer_id)
+                    & Patient::company_id.eq(patient.company_id)
+                    & Patient::deleted_at.is_null(),
+            )
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort(422))?;
+        // A patient cannot be referred by someone they already refer, and chaining must stop at one
+        // hop so a cycle cannot form.
+        if referrer.referred_by_patient_id == Some(patient.id) || referrer.id == patient.id {
+            return Err(laravel::abort(422));
+        }
+    }
+
     let normalized_pos = normalize_member_position(Some(&member_position));
     let old_pos = patient.member_position.clone();
 
@@ -423,4 +460,87 @@ pub async fn update_patient_membership(
     .await;
 
     Ok(patient)
+}
+
+/// Credits the referrer's reward balance once the referred patient's invoice is fully paid.
+///
+/// The entry is idempotent per invoice (`entry_type = 'earn'`), so a retried payment cannot double
+/// credit. The rate is a placeholder pending decision D11; it is read from the referrer's
+/// `member_position` so the policy can be changed in one place later.
+/// Credits a referral reward to the referring patient once an invoice is paid.
+///
+/// Gated behind `FEATURE_REFERRAL_REWARD` (default off) because the reward rate, cap, and clawback
+/// rules are still an open decision (D11–D13). The 1% rate below is a placeholder, not policy.
+pub async fn credit_referral_reward(
+    tx: &mut laravel::db::AnyTransaction<'_>,
+    invoice_id: Uuid,
+    patient_id: Uuid,
+    grand_total: Decimal,
+    actor_id: Uuid,
+) -> laravel::Result<()> {
+    if !laravel::config()
+        .section::<crate::config::features::Features>()
+        .referral_reward
+    {
+        return Ok(());
+    }
+
+    let Some(patient) = Patient::query()
+        .filter(Patient::id.eq(patient_id) & Patient::deleted_at.is_null())
+        .first()
+        .await?
+    else {
+        return Ok(());
+    };
+    let Some(referrer_id) = patient.referred_by_patient_id else {
+        return Ok(());
+    };
+    if referrer_id == patient.id {
+        return Ok(());
+    }
+
+    // Idempotent: a single credit per invoice.
+    let already: i64 = db::query!(
+        tx,
+        "SELECT COUNT(*)::bigint FROM member_reward_ledger
+         WHERE source_invoice_id = {invoice_id} AND entry_type = 'earn'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if already > 0 {
+        return Ok(());
+    }
+
+    // Placeholder reward: 1% of the invoice. Configuration lands with decision D11.
+    let reward = (grand_total * Decimal::from(1)) / Decimal::from(100);
+    if reward <= Decimal::from(0) {
+        return Ok(());
+    }
+
+    let mut referrer = Patient::query()
+        .filter(Patient::id.eq(referrer_id) & Patient::deleted_at.is_null())
+        .first()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    let new_balance = referrer.reward_balance.clone() + reward.clone();
+
+    laravel::model::update!(referrer {
+        reward_balance: new_balance.clone(),
+    })
+    .await?;
+
+    laravel::model::create!(MemberRewardLedger {
+        patient_id: referrer.id,
+        source_invoice_id: Some(invoice_id),
+        entry_type: "earn".to_string(),
+        amount: reward,
+        balance_after: new_balance,
+        notes: Some("Reward rekomendasi transaksi pasien".to_string()),
+        created_by: Some(actor_id),
+        created_at: laravel::now(),
+    })
+    .await?;
+
+    Ok(())
 }

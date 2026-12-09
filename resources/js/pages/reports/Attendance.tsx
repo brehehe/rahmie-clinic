@@ -59,10 +59,17 @@ export default function AttendanceReport({
         <AppShell>
             <Head title="Laporan Absensi Karyawan — Rahmie Clinic" />
             <PageHeader
-                title="Laporan Absensi Karyawan"
+                title="Rekap Aktivitas Operasional Karyawan"
                 description="Rekapitulasi kehadiran operasional berdasarkan shift kasir, sesi jaga dokter, dan aktivitas login."
             />
+
+            <div className="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+                <strong className="font-semibold">Bukan absensi HR penuh.</strong> Halaman ini menghitung shift kasir,
+                sesi jaga dokter, dan login terakhir. Absensi kehadiran resmi (masuk/pulang, cuti, lembur) menunggu
+                modul HR terpisah.
+            </div>
             <ReportToolbar
+                reportKey="attendance"
                 basePath="/reports/attendance"
                 options={branches}
                 initialOptionId={filters.branch_id}

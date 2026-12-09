@@ -133,6 +133,7 @@ export default function InventoryReport({
             </div>
 
             <ReportToolbar
+                reportKey="inventory"
                 basePath="/reports/inventory"
                 options={warehouses}
                 optionParamName="warehouse_id"

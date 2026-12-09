@@ -63,6 +63,7 @@ export default function IncomesReport({
                 description="Rincian seluruh penerimaan kas klinik baik dari pembayaran kasir maupun pemasukan non-invoice."
             />
             <ReportToolbar
+                reportKey="incomes"
                 basePath="/reports/incomes"
                 options={branches}
                 initialOptionId={filters.branch_id}

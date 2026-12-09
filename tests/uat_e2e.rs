@@ -6,6 +6,7 @@ use app::actions::pharmacy_pos::{
     DirectSaleInput, DirectSaleLine, ProcessPaymentInput, create_direct_pharmacy_sale, handover_pharmacy_order,
     process_invoice_payment,
 };
+use app::actions::pos::open_cashier_session;
 use app::models::{
     Branch, Invoice, MedicalRecord, PharmacyOrder, Product, ProductStock, StockOpname, StockOpnameItem, StockTransfer,
     StockTransferItem, Treatment, User, Warehouse,
@@ -133,6 +134,15 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
         assert_eq!(saved_rec.status, "finalized");
 
         // BP-02: Direct pharmacy sale -> Handover blocked before payment -> Idempotent payment -> Handover succeeds
+        // The sale price now comes from the product master, not the request.
+        let sunscreen = Product::query()
+            .filter(Product::sku.eq("CR-0001"))
+            .first()
+            .await
+            .unwrap()
+            .expect("seeded sunscreen product should exist");
+        let sunscreen_price = sunscreen.sell_price.clone();
+
         let (order, invoice) = create_direct_pharmacy_sale(DirectSaleInput {
             branch: branch.clone(),
             pharmacist_id: pharmacist.id,
@@ -141,10 +151,9 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
             customer_name: "Siti Uji Coba".to_string(),
             customer_phone: "081200001111".to_string(),
             items: vec![DirectSaleLine {
-                product_id: None,
+                product_id: Some(sunscreen.id),
                 product_name: "Hydra Whitening Sunscreen".to_string(),
                 qty: 1,
-                unit_price: Decimal::from(150_000),
             }],
         })
         .await
@@ -154,15 +163,19 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
         let unpaid_handover = handover_pharmacy_order(order.id, branch.id, pharmacist.id, None).await;
         assert!(unpaid_handover.is_err(), "handover must be rejected before payment");
 
+        // Cash collection requires an open shift for the cashier.
+        let _session = open_cashier_session(branch.id, cashier.id, Decimal::from(0))
+            .await
+            .expect("cashier shift should open");
+
         // UAT-10: Idempotent payment confirmation
         let idemp = "uat-pay-001".to_string();
         let pay1 = process_invoice_payment(ProcessPaymentInput {
             invoice_id: invoice.id,
             branch_id: branch.id,
             cashier_id: cashier.id,
-            cashier_session_id: None,
             payment_method: "qris".to_string(),
-            amount: Decimal::from(150_000),
+            amount: sunscreen_price.clone(),
             cash_received: None,
             reference_no: Some("QRIS-123".to_string()),
             idempotency_key: idemp.clone(),
@@ -175,9 +188,8 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
             invoice_id: invoice.id,
             branch_id: branch.id,
             cashier_id: cashier.id,
-            cashier_session_id: None,
             payment_method: "qris".to_string(),
-            amount: Decimal::from(150_000),
+            amount: sunscreen_price.clone(),
             cash_received: None,
             reference_no: Some("QRIS-123".to_string()),
             idempotency_key: idemp,
@@ -318,6 +330,7 @@ async fn uat_bp03_stock_transfer_in_transit_and_maker_checker_opname() {
         create!(StockOpnameItem {
             stock_opname_id: opname.id,
             product_id: product.id,
+            product_batch_id: None,
             system_qty: 20,
             physical_qty: 18,
             variance_qty: -2,

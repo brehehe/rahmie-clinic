@@ -85,6 +85,7 @@ export default function MutationsDetailReport({
                 description="Kartu stok lengkap seluruh pergerakan masuk dan keluar barang per dokumen transaksi."
             />
             <ReportToolbar
+                reportKey="mutationsdetail"
                 basePath="/reports/mutations-detail"
                 options={warehouses}
                 optionParamName="warehouse_id"

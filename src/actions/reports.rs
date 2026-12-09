@@ -207,7 +207,11 @@ pub struct FinanceChartPoint {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FinanceReportSummary {
+    /// Cash physically received for invoice payments (cash/qris/transfer/card). Excludes deposit
+    /// redemption, which settles a liability instead of collecting money.
     pub invoice_revenue: f64,
+    /// Money collected from deposit top-ups; a liability, not revenue.
+    pub deposit_topup_collected: f64,
     pub other_income: f64,
     pub approved_expense: f64,
     pub net_cashflow: f64,
@@ -696,7 +700,7 @@ pub async fn get_cashier_report(
 
     let mut total_payments = 0_i64;
     let mut total_collected = 0.0_f64;
-    let methods = method_rows?
+    let mut methods: Vec<PaymentMethodSummaryRow> = method_rows?
         .into_iter()
         .map(|r| {
             let cnt: i64 = r.try_get("tx_count").unwrap_or(0);
@@ -710,6 +714,37 @@ pub async fn get_cashier_report(
             }
         })
         .collect();
+
+    // Refunds are money leaving the drawer. They are listed as their own line (negative) so the
+    // cashier report stops overstating what was actually kept.
+    let refund_rows = db::query!(
+        "SELECT payment_method, COUNT(*)::bigint AS tx_count, COALESCE(SUM(amount), 0)::float8 AS total_amount
+         FROM refunds
+         WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
+           AND status IN ('approved', 'processing', 'completed')
+           AND completed_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+           AND completed_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+         GROUP BY payment_method"
+    )
+    .select()
+    .await
+    .unwrap_or_default();
+
+    for row in refund_rows {
+        let cnt: i64 = row.try_get("tx_count").unwrap_or(0);
+        let amt: f64 = row.try_get("total_amount").unwrap_or(0.0);
+        methods.push(PaymentMethodSummaryRow {
+            payment_method: format!(
+                "REFUND · {}",
+                row.try_get::<String>("payment_method")
+                    .unwrap_or_default()
+                    .to_uppercase()
+            ),
+            tx_count: cnt,
+            total_amount: -amt,
+        });
+    }
+    methods.sort_by(|a, b| b.total_amount.total_cmp(&a.total_amount));
 
     let summary = CashierReportSummary {
         total_sessions: sum_row
@@ -749,8 +784,10 @@ pub async fn get_finance_report(
         async {
             if let Some(bid) = branch_id {
                 db::query!(
-                    "(SELECT p.id::text AS id, 'Pemasukan' AS entry_type, p.payment_number AS document_number,
-                             ('Kasir · ' || UPPER(p.payment_method)) AS category,
+                    "(SELECT p.id::text AS id,
+                             CASE WHEN p.is_deposit_topup THEN 'Deposit' ELSE 'Pemasukan' END AS entry_type,
+                             p.payment_number AS document_number,
+                             (CASE WHEN p.is_deposit_topup THEN 'Deposit · ' ELSE 'Kasir · ' END || UPPER(p.payment_method)) AS category,
                              COALESCE(pat.name, 'Pelanggan Walk-in') AS description,
                              COALESCE(p.amount, 0)::float8 AS amount, p.status, p.paid_at::text AS tx_date
                       FROM payments p
@@ -791,8 +828,10 @@ pub async fn get_finance_report(
                 .unwrap_or_default()
             } else {
                 db::query!(
-                    "(SELECT p.id::text AS id, 'Pemasukan' AS entry_type, p.payment_number AS document_number,
-                             ('Kasir · ' || UPPER(p.payment_method)) AS category,
+                    "(SELECT p.id::text AS id,
+                             CASE WHEN p.is_deposit_topup THEN 'Deposit' ELSE 'Pemasukan' END AS entry_type,
+                             p.payment_number AS document_number,
+                             (CASE WHEN p.is_deposit_topup THEN 'Deposit · ' ELSE 'Kasir · ' END || UPPER(p.payment_method)) AS category,
                              COALESCE(pat.name, 'Pelanggan Walk-in') AS description,
                              COALESCE(p.amount, 0)::float8 AS amount, p.status, p.paid_at::text AS tx_date
                       FROM payments p
@@ -843,33 +882,48 @@ pub async fn get_finance_report(
                    AND recorded_on <= COALESCE({ed}::date, '2999-12-31'::date))"
         )
         .scalar::<i64>(),
-        // The existing chart date matches paid_at::date only in the Jakarta session timezone.
+        // In UTC, a Jakarta payment date maps to that date or the preceding date.
+        // Up to two payment dates can share a UTC date; read the preceding day for its contributions.
         db::query!(
             "WITH daily_methods AS MATERIALIZED (
-                 SELECT report_day AS tx_day, payment_method, tx_count, amount
+                 SELECT report_day, payment_method, tx_count, amount
                  FROM report_daily_payments
-                 WHERE current_setting('TimeZone') = 'Asia/Jakarta'
-                   AND ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
+                 WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
                    AND report_day BETWEEN {pay_start}::timestamp::date AND {pay_end}::timestamp::date
                    AND tx_count > 0
+             ), utc_chart_start AS (
+                 SELECT MIN(report_day) - 1 AS day
+                 FROM (
+                     SELECT DISTINCT report_day FROM daily_methods
+                     ORDER BY report_day DESC LIMIT 62
+                 ) recent_days
+                 WHERE current_setting('TimeZone') = 'UTC'
+                   AND current_setting('DateStyle') LIKE 'ISO,%'
+             ), chart_days AS (
+                 SELECT report_day AS tx_day, amount
+                 FROM daily_methods
+                 WHERE current_setting('TimeZone') = 'Asia/Jakarta'
                  UNION ALL
                  SELECT bucket.*
                  FROM branches b
+                 CROSS JOIN utc_chart_start
                  CROSS JOIN generate_series(
-                     {pay_start}::timestamp, {pay_end}::timestamp, interval '31 days'
+                     GREATEST({pay_start}::timestamp, utc_chart_start.day::timestamp),
+                     {pay_end}::timestamp, interval '31 days'
                  ) AS ranges(range_start)
                  CROSS JOIN LATERAL (
                      SELECT (p.paid_at AT TIME ZONE 'Asia/Jakarta')::date AS tx_day,
-                            p.payment_method, COUNT(*) AS tx_count, SUM(p.amount) AS amount
+                            SUM(p.amount) AS amount
                      FROM payments p
                      WHERE p.branch_id = b.id AND p.status = 'succeeded'
                        AND p.paid_at >= ranges.range_start
                        AND p.paid_at < ranges.range_start + interval '31 days'
                        AND p.paid_at <= {pay_end}::timestamp
-                     GROUP BY tx_day, p.payment_method
+                     GROUP BY tx_day
                  ) AS bucket
                  WHERE current_setting('TimeZone') <> 'Asia/Jakarta'
                    AND ({branch_id}::uuid IS NULL OR b.id = {branch_id})
+                   AND EXISTS (SELECT 1 FROM daily_methods)
              )
              SELECT NULL::text AS tx_day, UPPER(payment_method) AS payment_method,
                     SUM(tx_count)::bigint AS tx_count, COALESCE(SUM(amount), 0)::float8 AS total_amount
@@ -877,7 +931,7 @@ pub async fn get_finance_report(
              GROUP BY payment_method
              UNION ALL
              (SELECT tx_day::text AS tx_day, NULL, 0, COALESCE(SUM(amount), 0)::float8
-              FROM daily_methods
+              FROM chart_days
               GROUP BY tx_day
               ORDER BY tx_day DESC
               LIMIT 31)
@@ -949,6 +1003,7 @@ pub async fn get_finance_report(
         .collect();
     let mut total_count = other_entry_count?.unwrap_or(0);
     let mut inv_rev = 0.0_f64;
+    let mut deposit_topup_collected = 0.0_f64;
     let mut method_breakdown = Vec::new();
     let mut day_map: std::collections::BTreeMap<String, (f64, f64)> = std::collections::BTreeMap::new();
 
@@ -958,10 +1013,16 @@ pub async fn get_finance_report(
             day_map.entry(day).or_insert((0.0, 0.0)).0 += amount;
         } else {
             let tx_count: i64 = row.try_get("tx_count")?;
+            let method: String = row.try_get("payment_method")?;
             total_count += tx_count;
+            if method.eq_ignore_ascii_case(crate::support::payment_method::DEPOSIT_TOPUP_METHOD) {
+                // Kept out of invoice revenue; it is a liability and shown separately.
+                deposit_topup_collected += amount;
+                continue;
+            }
             inv_rev += amount;
             method_breakdown.push(PaymentMethodSummaryRow {
-                payment_method: row.try_get("payment_method")?,
+                payment_method: method,
                 tx_count,
                 total_amount: amount,
             });
@@ -1003,6 +1064,7 @@ pub async fn get_finance_report(
         pagination,
         summary: FinanceReportSummary {
             invoice_revenue: inv_rev,
+            deposit_topup_collected,
             other_income: other_inc,
             approved_expense: exp,
             net_cashflow: inv_rev + other_inc - exp,

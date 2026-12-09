@@ -11,6 +11,7 @@ pub mod marketing;
 pub mod patients;
 pub mod pharmacy;
 pub mod pos;
+pub mod refunds;
 pub mod registrations;
 pub mod reports;
 pub mod treatments;

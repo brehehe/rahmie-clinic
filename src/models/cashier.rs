@@ -69,6 +69,8 @@ pub struct Invoice {
     pub paid_amount: Decimal,
     #[default]
     pub status: String,
+    pub discount_reason: Option<String>,
+    pub discount_approved_by: Option<Uuid>,
     pub issued_by: Option<Uuid>,
     pub issued_at: Timestamp,
     pub created_at: Timestamp,
@@ -93,6 +95,9 @@ pub struct InvoiceItem {
     #[default]
     pub discount_amount: Decimal,
     pub line_total: Decimal,
+    /// Set when the discount came from an active promotion, so the invoice explains itself.
+    pub promotion_item_id: Option<Uuid>,
+    pub promotion_name: Option<String>,
 }
 
 #[model]
@@ -111,6 +116,9 @@ pub struct Payment {
     pub idempotency_key: String,
     #[default]
     pub status: String,
+    /// True when this payment is a deposit top-up: cash in, but a liability rather than revenue.
+    #[default]
+    pub is_deposit_topup: bool,
     pub paid_at: Timestamp,
     pub processed_by: Uuid,
     pub created_at: Timestamp,
@@ -139,6 +147,11 @@ pub struct Refund {
     pub requested_by: Uuid,
     pub approved_by: Option<Uuid>,
     pub completed_at: Option<Timestamp>,
+    /// How the money went back. Cash refunds reduce the shift's expected cash.
+    #[default]
+    pub payment_method: String,
+    pub cashier_session_id: Option<Uuid>,
+    pub cashier_id: Option<Uuid>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

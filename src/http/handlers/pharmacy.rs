@@ -4,8 +4,8 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 
 use crate::actions::pharmacy::{
-    UpdatePharmacyOrderInput, UpdatePharmacyOrderLine, get_pharmacy_order_detail,
-    list_direct_sale_catalog, list_pharmacy_orders_data, update_pharmacy_order,
+    UpdatePharmacyOrderInput, UpdatePharmacyOrderLine, get_pharmacy_order_detail, list_direct_sale_catalog,
+    list_pharmacy_orders_data, update_pharmacy_order,
 };
 use crate::actions::pharmacy_pos::{
     DirectSaleInput, DirectSaleLine, create_direct_pharmacy_sale, handover_pharmacy_order,
@@ -156,13 +156,7 @@ pub async fn handovers(
         return Err(laravel::abort(403));
     }
 
-    let data = list_pharmacy_orders_data(
-        branch_id,
-        filters.search.as_deref(),
-        filters.status.as_deref(),
-        None,
-    )
-    .await?;
+    let data = list_pharmacy_orders_data(branch_id, filters.search.as_deref(), filters.status.as_deref(), None).await?;
 
     Ok(inertia::render(
         "pharmacy/Handovers",
@@ -212,7 +206,6 @@ pub async fn store_direct_sale(
                 product_id: i.product_id,
                 product_name: i.product_name,
                 qty: i.qty,
-                unit_price: i.unit_price,
             })
             .collect(),
     })
@@ -240,10 +233,7 @@ pub struct UpdatePharmacyOrderRequest {
     pub items: Vec<UpdateOrderLineInput>,
 }
 
-pub async fn create_direct_sale(
-    Authenticated(user): Authenticated<User>,
-    session: Session,
-) -> laravel::Result<Page> {
+pub async fn create_direct_sale(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Page> {
     if !user_has_permission(user.id, "prescriptions.verify").await? {
         return Err(laravel::abort(403));
     }
@@ -270,10 +260,7 @@ pub async fn create_direct_sale(
     ))
 }
 
-pub async fn show_order(
-    Authenticated(user): Authenticated<User>,
-    order: PharmacyOrder,
-) -> laravel::Result<Page> {
+pub async fn show_order(Authenticated(user): Authenticated<User>, order: PharmacyOrder) -> laravel::Result<Page> {
     if !user_has_permission(user.id, "prescriptions.verify").await? {
         return Err(laravel::abort(403));
     }
@@ -290,10 +277,7 @@ pub async fn show_order(
     ))
 }
 
-pub async fn edit_order(
-    Authenticated(user): Authenticated<User>,
-    order: PharmacyOrder,
-) -> laravel::Result<Page> {
+pub async fn edit_order(Authenticated(user): Authenticated<User>, order: PharmacyOrder) -> laravel::Result<Page> {
     if !user_has_permission(user.id, "prescriptions.verify").await? {
         return Err(laravel::abort(403));
     }
@@ -312,10 +296,7 @@ pub async fn edit_order(
     ))
 }
 
-pub async fn show_direct_sale(
-    Authenticated(user): Authenticated<User>,
-    order: PharmacyOrder,
-) -> laravel::Result<Page> {
+pub async fn show_direct_sale(Authenticated(user): Authenticated<User>, order: PharmacyOrder) -> laravel::Result<Page> {
     if !user_has_permission(user.id, "prescriptions.verify").await? {
         return Err(laravel::abort(403));
     }
@@ -332,10 +313,7 @@ pub async fn show_direct_sale(
     ))
 }
 
-pub async fn edit_direct_sale(
-    Authenticated(user): Authenticated<User>,
-    order: PharmacyOrder,
-) -> laravel::Result<Page> {
+pub async fn edit_direct_sale(Authenticated(user): Authenticated<User>, order: PharmacyOrder) -> laravel::Result<Page> {
     if !user_has_permission(user.id, "prescriptions.verify").await? {
         return Err(laravel::abort(403));
     }
@@ -393,10 +371,7 @@ pub async fn update_order(
     Ok(Redirect::to(target))
 }
 
-pub async fn show_handover(
-    Authenticated(user): Authenticated<User>,
-    order: PharmacyOrder,
-) -> laravel::Result<Page> {
+pub async fn show_handover(Authenticated(user): Authenticated<User>, order: PharmacyOrder) -> laravel::Result<Page> {
     if !user_has_permission(user.id, "prescriptions.dispense").await? {
         return Err(laravel::abort(403));
     }
