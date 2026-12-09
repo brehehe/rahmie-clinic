@@ -97,7 +97,7 @@ Status: **`Aktif`** — seluruh kriteria keluar terpenuhi. Yang tersisa hanya pe
 
 | ID | Status | Implementasi |
 | :--- | :--- | :--- |
-| Q1 | Selesai | Suite bertambah dari 2 test menjadi 109 test di 26 file (transaksi, refund, diskon, persediaan, keuangan, RBAC, konkurensi). |
+| Q1 | Selesai | Suite bertambah dari 2 test menjadi 120 test di 27 file (transaksi, refund, diskon, persediaan, keuangan, RBAC, konkurensi). |
 | Q2 | Selesai | `src/console/mod.rs` kini menjadwalkan `reports:reconcile` (02:15) dan `exports:prune` (03:00) selain `inspire`. |
 | Q3 | Selesai | `example_middleware` dan `example-channel` sudah tidak ada; kanal privat per cabang memakai `user_has_branch_access`. |
 | Q4 | Selesai | `ROADMAP.md` diperbarui per menu (status nyata + tautan dokumen), `REPOSITORY_AUDIT.md` ditandai sebagai snapshot historis dengan tabel kondisi sekarang. |
@@ -124,7 +124,7 @@ Bukti validasi:
 
 - `cargo fmt --all -- --check` — lulus
 - `cargo clippy --all-targets -- -D warnings` — 0 temuan
-- `cargo test -- --test-threads=1` — 109 test lulus
+- `cargo test -- --test-threads=1` — 120 test lulus
 - `cargo run -- schedule:list` — `inspire` (setiap jam), `reports:reconcile` (02:15), `exports:prune` (03:00)
 - `APP_ENV=production cargo run -- dummy:transactions --count 1 --force` — ditolak, begitu pula `dummy:transactions:clear --force`
 - `cargo run -- exports:prune` — berjalan pada `storage/app/pos_exports`

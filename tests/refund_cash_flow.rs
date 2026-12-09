@@ -26,6 +26,7 @@ fn line(source_id: laravel::str::Uuid) -> PosInvoiceLineInput {
         description: "Perawatan uji refund".to_string(),
         qty: 1,
         discount_amount: None,
+        discount_reason: None,
     }
 }
 
@@ -185,6 +186,14 @@ async fn a_refund_appears_in_the_cashier_report_as_money_out() -> laravel::Resul
             .expect("baris refund harus muncul di laporan kasir");
         assert_eq!(refund_row.tx_count, 1);
         assert_eq!(refund_row.total_amount, -25_000.0);
+
+        // The refund must not be subtracted from the money collected a second time. `total_collected`
+        // is what came in (100.000); the refund is reported on its own line and in its own total.
+        assert_eq!(
+            report.summary.total_collected, 100_000.0,
+            "total_collected harus tetap jumlah uang yang masuk, bukan dikurangi refund"
+        );
+        assert_eq!(report.summary.total_refunded, 25_000.0);
         Ok(())
     })
     .await

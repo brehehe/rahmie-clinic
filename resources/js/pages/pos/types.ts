@@ -78,6 +78,7 @@ export interface PosInvoiceRow {
     patientPhone: string | null;
     subtotal: number;
     discountTotal: number;
+    discountReason: string | null;
     taxTotal: number;
     grandTotal: number;
     paidAmount: number;

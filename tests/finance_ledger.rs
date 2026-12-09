@@ -68,6 +68,7 @@ async fn topup_then_payment_does_not_double_count_revenue() -> laravel::Result<(
                     description: "Perawatan".to_string(),
                     qty: 1,
                     discount_amount: None,
+                    discount_reason: None,
                 }],
             )
             .await?;

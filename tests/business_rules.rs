@@ -22,6 +22,7 @@ fn line(source_id: laravel::str::Uuid, qty: i32, discount: Option<i64>) -> PosIn
         description: "Perawatan uji".to_string(),
         qty,
         discount_amount: discount.map(Decimal::from),
+        discount_reason: None,
     }
 }
 

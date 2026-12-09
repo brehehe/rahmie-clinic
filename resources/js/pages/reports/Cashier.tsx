@@ -32,6 +32,7 @@ interface Summary {
     totalSessions: number;
     totalPayments: number;
     totalCollected: number;
+    totalRefunded: number;
     totalVariance: number;
 }
 
@@ -150,7 +151,7 @@ export default function CashierReport({
                 description="Audit pembukaan/penutupan shift kasir, selisih kas, serta rekapitulasi metode pembayaran."
             />
 
-            <div className="mb-5 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="mb-5 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-5">
                 <StatCard label="Total Shift Kasir" value={formatNumber(summary.totalSessions)} icon="file-text" />
                 <StatCard
                     label="Transaksi Lunas"
@@ -163,6 +164,12 @@ export default function CashierReport({
                     value={`Rp ${formatNumber(summary.totalCollected)}`}
                     icon="wallet"
                     tone="primary"
+                />
+                <StatCard
+                    label="Total Refund"
+                    value={`Rp ${formatNumber(summary.totalRefunded)}`}
+                    icon="wallet"
+                    tone="warning"
                 />
                 <StatCard
                     label="Akumulasi Selisih Kas"

@@ -103,7 +103,7 @@ Status: **`Teruji`**. Ringkasan per temuan:
 
 | ID | Status | Implementasi |
 | :--- | :--- | :--- |
-| B1 | Selesai (diskon manual) | Diskon per baris di POS (`discount_amount`), dialokasikan ke `invoice_items.discount_amount`, dihitung server-side, dijepit agar baris tidak negatif, tercatat di audit. Diskon tier/promo tetap menunggu D06–D09. |
+| B1 | Selesai (diskon manual) | Diskon per baris di POS (`discount_amount`), dialokasikan ke `invoice_items.discount_amount`, dihitung server-side, dijepit agar baris tidak negatif, tercatat di audit. Alasan diskon manual (opsional) disimpan di `invoices.discount_reason` dan tampil di laporan transaksi; wajib-tidaknya alasan dan persetujuan di atas limit tetap menunggu D10. Diskon tier/promo tetap menunggu D06–D09. |
 | B2 | Selesai | Top-up deposit membuat `payments` (metode asli: cash/qris/transfer/card) + wajib shift; pemakaian deposit tidak menambah kas. Laporan mengecualikan `deposit_topup` dari omzet dan menandainya sebagai `Deposit` (liabilitas). |
 | B3 | Ditunda | Paket treatment belum diaktifkan; tidak ada tombol jual/pakai sampai D15–D17 disetujui. |
 | B4 | Selesai (sementara) | Reward rekomendasi dikreditkan sekali per invoice saat lunas lewat `member_reward_ledger` (`entry_type = earn`). Persentase 1% adalah placeholder sampai D11. |
@@ -121,6 +121,13 @@ Perubahan pendukung:
 - Migrasi `2026_12_09_000049` menambah `invoice_items.promotion_item_id` dan
   `invoice_items.promotion_name` supaya invoice tetap menjelaskan asal diskon setelah event dihapus.
 - Migrasi `2026_12_09_000043` menambah `invoices.discount_reason` dan `invoices.discount_approved_by` untuk jejak audit.
+- Kolom `discount_reason` kini benar-benar diisi: kasir bisa mengetik alasan per baris saat ada diskon
+  manual, alasan digabung ke header invoice (`"<baris>: <alasan>"`), dan dihitung ulang setiap invoice
+  diedit. Promo yang menang tidak meminjam alasan manual. Laporan transaksi (layar, PDF, CSV)
+  menampilkan kolom "Alasan Diskon", dan `audit_logs.reason` menyimpan alasan tiap versi invoice
+  (baris invoice hanya menyimpan versi terakhir, jadi audit log yang menjaga riwayatnya).
+  `discount_approved_by` sengaja tetap kosong sampai D10 menjawab siapa yang boleh menyetujui dan
+  pada batas berapa.
 - `CASH_DRAWER_METHODS` dan `DEPOSIT_TOPUP_METHOD` dipusatkan di `src/support/payment_method.rs`.
 - UI deposit menambahkan pilihan metode top-up; UI POS menambahkan kolom Diskon per baris.
 - Halaman reward menampilkan banner bahwa aturan masih sementara.

@@ -28,7 +28,7 @@ Audit kode 9 Desember 2026 menemukan sisa celah yang **tidak** bisa ditutup tanp
 | Rate komisi rekomendasi produk | Baris komisi dibuat dengan `base_amount = 0`, `commission_rate = 0`; komisi tindakan memakai 5% hardcoded di `src/actions/treatments.rs` | D18–D19: rate per peran/tindakan dan apakah rekomendasi produk dibayar |
 | `quarantined_qty` tidak pernah berkurang | Bertambah saat penerimaan rusak, tidak ada alur release/write-off | D27: kebijakan karantina (release, lelang, musnah) |
 | Refund tidak mengembalikan stok | Refund hanya mencatat uang keluar | D24: apakah barang retur kembali ke stok, karantina, atau dibuang |
-| Diskon manual tanpa alasan/approver | Kolom `invoices.discount_reason`/`discount_approved_by` ada tetapi tidak pernah diisi; diskon manual per baris tidak menyimpan alasan | D10: apakah kasir wajib mengisi alasan dan/atau persetujuan |
+| Persetujuan diskon manual | Alasan diskon manual kini **disimpan** (`discount_reason`, opsional, tampil di laporan transaksi), tetapi `discount_approved_by` tetap kosong dan tidak ada batas nominal | D10: apakah alasan wajib dan/atau perlu persetujuan di atas limit |
 | Reservasi stok | `stock_reservations`/`reserved_qty` tidak pernah ditulis | D25: kapan stok fisik berkurang |
 | Refund tunai tanpa shift terbuka | Diizinkan, tetapi tidak teratribusi ke shift | D20: apakah refund tunai wajib lewat shift kasir |
 

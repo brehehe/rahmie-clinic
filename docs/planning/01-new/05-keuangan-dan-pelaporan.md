@@ -143,3 +143,37 @@ Catatan lanjutan yang belum dikerjakan (butuh keputusan):
 
 - Refund belum mengembalikan stok produk ke gudang. Apakah barang retur masuk kembali, karantina, atau dibuang adalah keputusan operasional.
 - Ringkasan harian (`report_daily_payments`) masih mengukur uang masuk; refund ditampilkan terpisah di laporan kasir, belum dinetkan ke omzet harian.
+
+#### Koreksi 9 Desember 2026: refund tidak boleh mengurangi "Total Pembayaran Masuk"
+
+Saat menambahkan baris refund ke laporan kasir, baris itu ikut dijumlahkan ke `total_collected`, sehingga
+kartu "Total Pembayaran Masuk" turun diam-diam setiap kali ada refund. Angka itu menjadi tidak sama
+dengan tabel di bawahnya, yang sudah memisahkan uang masuk dan refund.
+
+Perbaikan: `total_collected` kembali berarti **uang yang masuk**, dan refund punya angka sendiri
+(`total_refunded`, kartu "Total Refund"). Test `a_refund_appears_in_the_cashier_report_as_money_out`
+sekarang mengunci keduanya: 100.000 masuk dan 25.000 refund, bukan 75.000.
+
+Catatan: temuan audit "top-up deposit dihitung sebagai kas masuk" **tidak terbukti**. Top-up memang
+membuat `Payment` dengan `cashier_session_id`, dan migrasi `000048` sudah menyimpannya sebagai baris
+`DEPOSIT_TOPUP` terpisah, bukan mencampurnya dengan pendapatan kasir.
+
+#### Koreksi 9 Desember 2026: alasan diskon manual ikut terlihat di laporan
+
+Diskon manual sudah tersimpan per baris, tetapi alasannya tidak pernah ditulis ke mana pun, sehingga
+laporan transaksi hanya menampilkan angka potongan tanpa penjelasan. Sekarang:
+
+- Kasir dapat mengetik alasan per baris saat ada diskon manual (opsional — D10 belum diputuskan).
+- Alasan digabung ke header invoice (`"<nama baris>: <alasan>"`) dan **dihitung ulang** setiap invoice
+  diedit, sehingga catatan lama tidak menggambarkan diskon yang sudah berubah.
+- Diskon dari promo tidak meminjam alasan manual: promo menjelaskan dirinya sendiri lewat
+  `promotion_name`, dan alasan yang diketik di sebelah promo yang menang akan menyesatkan.
+- Laporan transaksi (layar, PDF, CSV) dan laporan diskon POS (termasuk versi cetak) menampilkan
+  kolom "Alasan Diskon".
+- `audit_logs.reason` menyimpan alasan pada `pos.invoice.created` dan `pos.invoice.updated`. Baris
+  invoice hanya menyimpan versi terakhir; audit log yang menjaga riwayatnya.
+
+`discount_approved_by` sengaja tetap kosong: siapa yang boleh menyetujui dan pada batas nominal
+berapa adalah D10.
+
+Bukti: `tests/manual_discount_audit.rs` — 11 test.

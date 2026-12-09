@@ -29,6 +29,7 @@
 | `tests/commission_settlement.rs` (baru) | Komisi `pending` → `earned` hanya setelah invoice lunas |
 | `tests/migration_naming.rs` (baru) | Prefix migrasi baru tidak boleh bentrok; prefix historis tidak boleh di-rename |
 | `tests/db_verify_detection.rs` (baru) | `db:verify` benar-benar mendeteksi tiap kerusakan yang diklaimnya |
+| `tests/manual_discount_audit.rs` (baru) | 11 test: alasan diskon manual tersimpan, alasan kosong tidak jadi spasi, promo tidak meminjam alasan manual, dihitung ulang saat edit, hilang saat diskon dihapus, alasan beberapa baris terkumpul, tampil di laporan transaksi dan laporan diskon POS, serta audit log menyimpan alasan tiap versi |
 
 ## 3. Matriks test per fase
 

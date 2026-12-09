@@ -110,6 +110,8 @@ pub struct PosInvoiceRow {
     pub patient_phone: Option<String>,
     pub subtotal: f64,
     pub discount_total: f64,
+    /// Why a manual discount was granted; `None` when the discount came from a promotion.
+    pub discount_reason: Option<String>,
     pub tax_total: f64,
     pub grand_total: f64,
     pub paid_amount: f64,
@@ -255,6 +257,7 @@ struct PosWorkspaceInvoice {
     visit_id: Option<Uuid>,
     subtotal: Decimal,
     discount_total: Decimal,
+    discount_reason: Option<String>,
     tax_total: Decimal,
     grand_total: Decimal,
     paid_amount: Decimal,
@@ -292,6 +295,7 @@ pub async fn get_pos_workspace_data(
         "visit_id",
         "subtotal",
         "discount_total",
+        "discount_reason",
         "tax_total",
         "grand_total",
         "paid_amount",
@@ -933,6 +937,7 @@ pub async fn get_pos_workspace_data(
             patient_phone,
             subtotal: d2f(&inv.subtotal),
             discount_total: d2f(&inv.discount_total),
+            discount_reason: inv.discount_reason,
             tax_total: d2f(&inv.tax_total),
             grand_total,
             paid_amount,
@@ -1179,6 +1184,10 @@ pub struct PosInvoiceLineInput {
     pub qty: i32,
     /// Manual per-line discount requested by the cashier. Zero when absent.
     pub discount_amount: Option<Decimal>,
+    /// Why the cashier granted a manual discount. Optional because the approval policy that would
+    /// make it mandatory is still an open decision (D10); recorded whenever it is supplied so the
+    /// audit trail exists as soon as the policy lands.
+    pub discount_reason: Option<String>,
 }
 
 /// Price snapshot resolved on the server from the master record. `line_total` is
@@ -1196,6 +1205,37 @@ struct PricedLine {
     /// The promotion that produced the discount, when it beat the cashier's manual discount.
     promotion_item_id: Option<Uuid>,
     promotion_name: Option<String>,
+    /// The cashier's stated reason, kept only when the manual discount was the one applied. A
+    /// promotion explains itself; a reason typed next to a promotion that won would be misleading.
+    discount_reason: Option<String>,
+}
+
+/// Collects the cashier's manual-discount reasons into a single invoice-level note.
+///
+/// The reason lives on the line the cashier typed it against, but the invoice header is what an
+/// auditor opens first. Lines whose discount came from a promotion have no reason (the promotion
+/// names itself), so only manual discounts contribute here.
+fn manual_discount_reason(priced: &[PricedLine]) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for line in priced {
+        let Some(reason) = line.discount_reason.as_deref() else {
+            continue;
+        };
+        if line.discount_amount <= Decimal::from(0) {
+            continue;
+        }
+        parts.push(format!("{}: {reason}", line.description));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join("; ");
+    // The column is free text; keep it bounded so a long note cannot bloat the row.
+    Some(if joined.chars().count() > 1000 {
+        joined.chars().take(1000).collect()
+    } else {
+        joined
+    })
 }
 
 fn qty_decimal(qty: i32) -> Decimal {
@@ -1277,6 +1317,15 @@ async fn resolve_priced_lines(
             discount_amount: discount,
             line_total,
             net_total,
+            discount_reason: if promotion.is_none() {
+                line.discount_reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_string)
+            } else {
+                None
+            },
             promotion_item_id: promotion.as_ref().map(|p| p.promotion_item_id),
             promotion_name: promotion.map(|p| p.promotion_name),
         });
@@ -1348,6 +1397,10 @@ pub async fn create_pos_invoice(
     )
     .await?;
 
+    // Computed outside the transaction so the same text can go into both the invoice header and
+    // the audit entry: a discount with no reason on the audit trail is what the finding was about.
+    let invoice_discount_reason = manual_discount_reason(&priced);
+
     let invoice = db::transaction(async |_tx| {
         let subtotal = priced
             .iter()
@@ -1355,6 +1408,7 @@ pub async fn create_pos_invoice(
         let discount_total = priced
             .iter()
             .fold(Decimal::from(0), |acc, line| acc + line.discount_amount.clone());
+        let discount_reason = invoice_discount_reason.clone();
 
         let inv = create!(Invoice {
             company_id: branch.company_id,
@@ -1366,7 +1420,7 @@ pub async fn create_pos_invoice(
             discount_total: discount_total.clone(),
             grand_total: subtotal - discount_total,
             status: InvoiceStatus::Issued.as_str().to_string(),
-            discount_reason: None,
+            discount_reason,
             discount_approved_by: None,
             issued_by: Some(cashier_id),
             issued_at: Timestamp::now(),
@@ -1405,7 +1459,7 @@ pub async fn create_pos_invoice(
         after_data: None,
         ip_address: None,
         user_agent: None,
-        reason: None,
+        reason: invoice_discount_reason,
     })
     .await;
 
@@ -1476,6 +1530,9 @@ pub async fn update_pos_invoice(
         let net = subtotal.clone() - discount_total.clone() + inv.tax_total.clone();
         let grand_total = if net < Decimal::from(0) { Decimal::from(0) } else { net };
         let now = Timestamp::now();
+        // Re-derive the reason from the lines that are actually on the invoice now. Leaving the old
+        // note would describe a discount the cashier has since changed.
+        let discount_reason = manual_discount_reason(&priced);
 
         db::query!(
             tx,
@@ -1483,6 +1540,7 @@ pub async fn update_pos_invoice(
              SET subtotal = {subtotal},
                  discount_total = {discount_total},
                  grand_total = {grand_total},
+                 discount_reason = {discount_reason},
                  updated_at = {now}
              WHERE id = {invoice_id}"
         )
@@ -1509,7 +1567,9 @@ pub async fn update_pos_invoice(
         after_data: None,
         ip_address: None,
         user_agent: None,
-        reason: None,
+        // The invoice row keeps only the latest reason, so the audit log is what preserves the
+        // justification for each version. Without this, an edited discount erases the original.
+        reason: updated.discount_reason.clone(),
     })
     .await;
 
@@ -1570,6 +1630,8 @@ pub struct PosReportRow {
     pub issued_at: Timestamp,
     pub grand_total: f64,
     pub discount_total: f64,
+    /// Why a manual discount was granted; `None` when the discount came from a promotion.
+    pub discount_reason: Option<String>,
     pub tax_total: f64,
     pub paid_amount: f64,
     pub status: String,
@@ -1603,6 +1665,7 @@ pub(crate) fn pos_report_rows(
             db::raw!("COALESCE(patients.name, 'Pelanggan Langsung (Walk-in)')").alias("patient_name"),
             db::raw!("invoices.grand_total::float8").alias("grand_total"),
             db::raw!("invoices.discount_total::float8").alias("discount_total"),
+            db::raw!("invoices.discount_reason").alias("discount_reason"),
             db::raw!("invoices.tax_total::float8").alias("tax_total"),
             db::raw!("invoices.paid_amount::float8").alias("paid_amount"),
         ]);

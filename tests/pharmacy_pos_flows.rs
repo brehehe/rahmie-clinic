@@ -76,6 +76,7 @@ async fn successive_payments_have_unique_numbers_and_keep_idempotency() -> larav
                         description: "Payment regression".to_string(),
                         qty: 1,
                         discount_amount: None,
+                        discount_reason: None,
                     }],
                 )
                 .await

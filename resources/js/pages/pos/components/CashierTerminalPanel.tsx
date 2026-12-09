@@ -100,6 +100,7 @@ export function CashierTerminalPanel({
             unit_price: number;
             qty: number;
             discount_amount: number;
+            discount_reason: string;
             detail_subtitle?: string | null;
         }>
     >([]);
@@ -122,6 +123,7 @@ export function CashierTerminalPanel({
                     unit_price: it.unitPrice,
                     qty: it.qty,
                     discount_amount: it.discountAmount ?? 0,
+                    discount_reason: '',
                     detail_subtitle: it.detailSubtitle ?? null,
                 };
             }),
@@ -174,6 +176,12 @@ export function CashierTerminalPanel({
                     qty: Math.max(1, Number(l.qty) || 1),
                     unit_price: String(Math.max(0, Number(l.unit_price) || 0)),
                     discount_amount: String(Math.max(0, Number(l.discount_amount) || 0)),
+                    // Only sent when a manual discount exists; a reason next to a promotion would
+                    // describe a discount the promotion already explains.
+                    discount_reason:
+                        Number(l.discount_amount) > 0 && l.discount_reason.trim()
+                            ? l.discount_reason.trim()
+                            : null,
                 })),
             },
             {
@@ -528,6 +536,7 @@ export function CashierTerminalPanel({
                                                             unit_price: first.price,
                                                             qty: 1,
                                                             discount_amount: 0,
+                                                            discount_reason: '',
                                                         },
                                                     ]);
                                                     setInlineDirty(true);
@@ -555,6 +564,7 @@ export function CashierTerminalPanel({
                                                                         unit_price: it.unitPrice,
                                                                         qty: it.qty,
                                                                         discount_amount: it.discountAmount ?? 0,
+                                                                        discount_reason: '',
                                                                     };
                                                                 }),
                                                             );
@@ -790,6 +800,30 @@ export function CashierTerminalPanel({
                                                                       className="h-7 w-20 rounded border border-slate-300 px-2 text-right tabular-nums"
                                                                       placeholder="0"
                                                                   />
+                                                                  {Number(line.discount_amount) > 0 && (
+                                                                      <input
+                                                                          type="text"
+                                                                          value={line.discount_reason}
+                                                                          maxLength={255}
+                                                                          placeholder="Alasan diskon (opsional)"
+                                                                          onChange={(e) => {
+                                                                              const nextReason = e.target.value;
+                                                                              setInlineLines((prev) =>
+                                                                                  prev.map((item, i) =>
+                                                                                      i === index
+                                                                                          ? {
+                                                                                                ...item,
+                                                                                                discount_reason:
+                                                                                                    nextReason,
+                                                                                            }
+                                                                                          : item,
+                                                                                  ),
+                                                                              );
+                                                                              setInlineDirty(true);
+                                                                          }}
+                                                                          className="mt-1 h-7 w-full rounded border border-amber-300 bg-amber-50 px-2 text-left text-xs"
+                                                                      />
+                                                                  )}
                                                               </td>
                                                               <td className="py-2 pl-2 text-right font-semibold tabular-nums">
                                                                   <Money

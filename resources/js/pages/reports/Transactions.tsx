@@ -18,6 +18,7 @@ interface Row {
     status: string;
     subtotal: number;
     discountAmount: number;
+    discountReason: string | null;
     grandTotal: number;
     paidAmount: number;
     balanceDue: number;
@@ -72,6 +73,11 @@ export default function TransactionsReport({
             render: (r) => (
                 <span className="text-slate-500">
                     <Money amount={r.discountAmount} />
+                    {r.discountReason && (
+                        <span className="mt-0.5 block max-w-[16rem] text-left text-[11px] leading-tight text-amber-700">
+                            {r.discountReason}
+                        </span>
+                    )}
                 </span>
             ),
         },
@@ -169,6 +175,7 @@ export default function TransactionsReport({
                             { header: 'Status', width: 55 },
                             { header: 'Subtotal (Rp)', width: 70, align: 'right' },
                             { header: 'Diskon (Rp)', width: 65, align: 'right' },
+                            { header: 'Alasan Diskon', width: 90 },
                             { header: 'Tagihan (Rp)', width: 70, align: 'right' },
                             { header: 'Terbayar (Rp)', width: 70, align: 'right' },
                             { header: 'Sisa (Rp)', width: 65, align: 'right' },
@@ -181,6 +188,7 @@ export default function TransactionsReport({
                             r.status,
                             String(r.subtotal),
                             String(r.discountAmount),
+                            r.discountReason ?? '',
                             String(r.grandTotal),
                             String(r.paidAmount),
                             String(r.balanceDue),
@@ -198,6 +206,7 @@ export default function TransactionsReport({
                             'Status',
                             'Subtotal',
                             'Diskon',
+                            'Alasan Diskon',
                             'Total Tagihan',
                             'Terbayar',
                             'Sisa Tagihan',
@@ -210,6 +219,7 @@ export default function TransactionsReport({
                             r.status,
                             String(r.subtotal),
                             String(r.discountAmount),
+                            r.discountReason ?? '',
                             String(r.grandTotal),
                             String(r.paidAmount),
                             String(r.balanceDue),

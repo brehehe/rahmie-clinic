@@ -83,7 +83,7 @@ sama dengan jumlah berkas, membandingkan skema dengan database acuan (`pg_dump -
 seed + `db:verify`, lalu menjalankan seluruh test pada database baru itu.
 
 Hasil 9 Desember 2026: **57 dari 57 migrasi**, skema **identik**, `db:verify` 0 selisih,
-**109 test lulus**. CI menjalankan jalur migrasi-dari-nol yang sama pada setiap push.
+**120 test lulus**. CI menjalankan jalur migrasi-dari-nol yang sama pada setiap push.
 
 ### 3.3 Prosedur manual (bila skrip tidak bisa dipakai)
 

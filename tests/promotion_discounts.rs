@@ -20,6 +20,7 @@ fn line(source_id: Uuid, qty: i32, discount: Option<i64>) -> PosInvoiceLineInput
         description: "Perawatan uji".to_string(),
         qty,
         discount_amount: discount.map(Decimal::from),
+        discount_reason: None,
     }
 }
 

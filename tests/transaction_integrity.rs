@@ -57,6 +57,7 @@ fn line(item_type: &str, source_id: laravel::str::Uuid, qty: i32) -> PosInvoiceL
         description: "Uji transaksi".to_string(),
         qty,
         discount_amount: None,
+        discount_reason: None,
     }
 }
 

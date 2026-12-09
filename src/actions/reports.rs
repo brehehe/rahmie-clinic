@@ -171,7 +171,10 @@ pub struct PaymentMethodSummaryRow {
 pub struct CashierReportSummary {
     pub total_sessions: i64,
     pub total_payments: i64,
+    /// Money collected. Refunds are not subtracted here; see `total_refunded`.
     pub total_collected: f64,
+    /// Money handed back to customers in the same period.
+    pub total_refunded: f64,
     pub total_variance: f64,
 }
 
@@ -730,9 +733,11 @@ pub async fn get_cashier_report(
     .await
     .unwrap_or_default();
 
+    let mut total_refunded = 0.0_f64;
     for row in refund_rows {
         let cnt: i64 = row.try_get("tx_count").unwrap_or(0);
         let amt: f64 = row.try_get("total_amount").unwrap_or(0.0);
+        total_refunded += amt;
         methods.push(PaymentMethodSummaryRow {
             payment_method: format!(
                 "REFUND · {}",
@@ -752,7 +757,11 @@ pub async fn get_cashier_report(
             .and_then(|r| r.try_get("total_sessions").ok())
             .unwrap_or(0),
         total_payments,
+        // Money that came in. Refunds are reported separately instead of being netted off here:
+        // the per-method rows show them as negative lines, and subtracting them twice would make
+        // the headline figure disagree with the table underneath it.
         total_collected,
+        total_refunded,
         total_variance: sum_row
             .as_ref()
             .and_then(|r| r.try_get("total_variance").ok())
@@ -1386,6 +1395,9 @@ pub struct TransactionReportRow {
     pub status: String,
     pub subtotal: f64,
     pub discount_amount: f64,
+    /// Why a manual discount was granted. `None` when the discount came from a promotion, which
+    /// names itself on the invoice line instead.
+    pub discount_reason: Option<String>,
     pub grand_total: f64,
     pub paid_amount: f64,
     pub balance_due: f64,
@@ -2067,6 +2079,7 @@ pub async fn get_transactions_report(
                         inv.status,
                         COALESCE(inv.subtotal, 0)::float8 AS subtotal,
                         COALESCE(inv.discount_total, 0)::float8 AS discount_amount,
+                        inv.discount_reason,
                         COALESCE(inv.grand_total, 0)::float8 AS grand_total,
                         COALESCE(inv.paid_amount, 0)::float8 AS paid_amount,
                         GREATEST(COALESCE(inv.grand_total, 0) - COALESCE(inv.paid_amount, 0), 0)::float8 AS balance_due,
@@ -2091,6 +2104,7 @@ pub async fn get_transactions_report(
                         inv.status,
                         COALESCE(inv.subtotal, 0)::float8 AS subtotal,
                         COALESCE(inv.discount_total, 0)::float8 AS discount_amount,
+                        inv.discount_reason,
                         COALESCE(inv.grand_total, 0)::float8 AS grand_total,
                         COALESCE(inv.paid_amount, 0)::float8 AS paid_amount,
                         GREATEST(COALESCE(inv.grand_total, 0) - COALESCE(inv.paid_amount, 0), 0)::float8 AS balance_due,
@@ -2118,6 +2132,7 @@ pub async fn get_transactions_report(
                         inv.status,
                         COALESCE(inv.subtotal, 0)::float8 AS subtotal,
                         COALESCE(inv.discount_total, 0)::float8 AS discount_amount,
+                        inv.discount_reason,
                         COALESCE(inv.grand_total, 0)::float8 AS grand_total,
                         COALESCE(inv.paid_amount, 0)::float8 AS paid_amount,
                         GREATEST(COALESCE(inv.grand_total, 0) - COALESCE(inv.paid_amount, 0), 0)::float8 AS balance_due,
@@ -2142,6 +2157,7 @@ pub async fn get_transactions_report(
                         inv.status,
                         COALESCE(inv.subtotal, 0)::float8 AS subtotal,
                         COALESCE(inv.discount_total, 0)::float8 AS discount_amount,
+                        inv.discount_reason,
                         COALESCE(inv.grand_total, 0)::float8 AS grand_total,
                         COALESCE(inv.paid_amount, 0)::float8 AS paid_amount,
                         GREATEST(COALESCE(inv.grand_total, 0) - COALESCE(inv.paid_amount, 0), 0)::float8 AS balance_due,
@@ -2224,6 +2240,7 @@ pub async fn get_transactions_report(
             status: r.try_get("status").unwrap_or_default(),
             subtotal: r.try_get("subtotal").unwrap_or(0.0),
             discount_amount: r.try_get("discount_amount").unwrap_or(0.0),
+            discount_reason: r.try_get("discount_reason").ok().flatten(),
             grand_total: r.try_get("grand_total").unwrap_or(0.0),
             paid_amount: r.try_get("paid_amount").unwrap_or(0.0),
             balance_due: r.try_get("balance_due").unwrap_or(0.0),

@@ -479,6 +479,9 @@ export function PosReportsPanel({
                                 <th className="border-r border-slate-200 px-3 py-2">Pasien / Pelanggan</th>
                                 <th className="border-r border-slate-200 px-3 py-2">Tanggal</th>
                                 <th className="border-r border-slate-200 px-3 py-2 text-right">Diskon</th>
+                                {reportKey === 'report-discount' && (
+                                    <th className="border-r border-slate-200 px-3 py-2">Alasan Diskon</th>
+                                )}
                                 <th className="border-r border-slate-200 px-3 py-2 text-right">Grand Total</th>
                                 <th className="border-r border-slate-200 px-3 py-2 text-right">Terbayar</th>
                                 <th className="px-3 py-2">Status</th>
@@ -502,6 +505,11 @@ export function PosReportsPanel({
                                     <td className="border-r border-slate-100 px-3 py-2 text-right tabular-nums">
                                         <Money amount={inv.discountTotal} />
                                     </td>
+                                    {reportKey === 'report-discount' && (
+                                        <td className="border-r border-slate-100 px-3 py-2 text-[11px] leading-tight text-amber-700">
+                                            {inv.discountReason ?? '-'}
+                                        </td>
+                                    )}
                                     <td className="border-r border-slate-100 px-3 py-2 text-right font-semibold tabular-nums">
                                         <Money amount={inv.grandTotal} />
                                     </td>

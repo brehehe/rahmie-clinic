@@ -12,6 +12,7 @@ interface RemoteReportRow {
     issuedAt: string;
     grandTotal: number;
     discountTotal: number;
+    discountReason: string | null;
     taxTotal: number;
     paidAmount: number;
     status: string;
@@ -135,6 +136,7 @@ export function PosReportsPanel({
                 issuedAt: inv.issuedAt,
                 grandTotal: inv.grandTotal,
                 discountTotal: inv.discountTotal,
+                discountReason: inv.discountReason,
                 taxTotal: inv.taxTotal,
                 paidAmount: inv.paidAmount,
                 status: inv.status,
@@ -196,6 +198,7 @@ export function PosReportsPanel({
                     'CUSTOMER',
                     'TOTAL BILLING',
                     'DISCOUNT',
+                    'DISCOUNT REASON',
                     'NET SALES',
                     'TAX',
                     'PAID',
@@ -208,6 +211,7 @@ export function PosReportsPanel({
                     inv.patientName,
                     String(inv.grandTotal),
                     String(inv.discountTotal),
+                    inv.discountReason ?? '',
                     String(inv.grandTotal - inv.discountTotal),
                     String(inv.taxTotal),
                     String(inv.paidAmount),
@@ -723,7 +727,16 @@ export function PosReportsPanel({
                                             </td>
                                         )}
                                         {showCols.noteKet && (
-                                            <td className="border border-slate-300 px-2 py-1.5">{inv.patientName}</td>
+                                            <td className="border border-slate-300 px-2 py-1.5">
+                                                {inv.patientName}
+                                                {/* The printed discount report is what gets signed and filed, so
+                                                    the reason has to be on paper, not only on screen. */}
+                                                {reportKey === 'report-discount' && inv.discountReason && (
+                                                    <span className="mt-0.5 block text-[10px] leading-tight text-amber-700">
+                                                        {inv.discountReason}
+                                                    </span>
+                                                )}
+                                            </td>
                                         )}
                                     </tr>
                                 ))}

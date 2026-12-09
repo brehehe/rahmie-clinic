@@ -32,6 +32,7 @@ fn line(source_id: laravel::str::Uuid) -> PosInvoiceLineInput {
         description: "Uji konkurensi".to_string(),
         qty: 1,
         discount_amount: None,
+        discount_reason: None,
     }
 }
 

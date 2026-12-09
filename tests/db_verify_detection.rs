@@ -36,6 +36,7 @@ async fn a_paid_invoice() -> laravel::Result<Invoice> {
             description: "Perawatan uji verifikasi".to_string(),
             qty: 1,
             discount_amount: None,
+            discount_reason: None,
         }],
     )
     .await?;

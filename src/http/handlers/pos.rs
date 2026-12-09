@@ -61,6 +61,10 @@ pub struct PosInvoiceItemInput {
     pub unit_price: Decimal,
     #[serde(default)]
     pub discount_amount: Option<Decimal>,
+    /// Optional because the policy that would make it mandatory is still open (D10).
+    #[validate(max_length(255))]
+    #[serde(default)]
+    pub discount_reason: Option<String>,
 }
 
 #[laravel::input]
@@ -230,6 +234,7 @@ pub async fn store_invoice(
                 description: i.description,
                 qty: i.qty,
                 discount_amount: i.discount_amount,
+                discount_reason: i.discount_reason,
             })
             .collect(),
     )
@@ -263,6 +268,7 @@ pub async fn update_invoice(
                 description: i.description,
                 qty: i.qty,
                 discount_amount: i.discount_amount,
+                discount_reason: i.discount_reason,
             })
             .collect(),
     )

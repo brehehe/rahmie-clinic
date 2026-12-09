@@ -281,6 +281,7 @@ async fn expired_batches_are_never_sold() -> laravel::Result<()> {
                 description: product.name.clone(),
                 qty: 1,
                 discount_amount: None,
+                discount_reason: None,
             }],
         )
         .await;
@@ -336,6 +337,7 @@ async fn oversell_is_rejected_instead_of_going_negative() -> laravel::Result<()>
                 description: product.name.clone(),
                 qty: 3,
                 discount_amount: None,
+                discount_reason: None,
             }],
         )
         .await;

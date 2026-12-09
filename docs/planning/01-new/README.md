@@ -60,7 +60,7 @@ Bagian ini menjadi titik awal. Jangan mengklaim status di luar tabel ini tanpa b
 
 Tabel di atas adalah potret 8 Desember 2026 dan **bukan status sekarang**. Setiap baris yang
 menyebut kekurangan sudah ditutup pada §8 dokumen fase terkait (Fase 1–5). Per 9 Desember 2026
-suite berisi 109 test di 26 file, dan `dummy:transactions`, scheduler, serta sinkronisasi dokumen
+suite berisi 120 test di 27 file, dan `dummy:transactions`, scheduler, serta sinkronisasi dokumen
 ditutup pada [Fase 6](06-kualitas-dan-observabilitas.md).
 
 ## 5. Yang sengaja belum ditambahkan

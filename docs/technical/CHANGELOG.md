@@ -49,10 +49,13 @@ Audit ulang kode menemukan beberapa bug yang tidak tertangkap dokumen. Yang dipe
 - **Guard edit invoice diperjelas.** `update_pos_invoice` kini menyatakan status yang boleh diedit secara positif (`draft`/`issued` dengan `paid_amount = 0`), sehingga invoice `refunded`/`voided` tidak bisa menjadi editable lagi bila penanganan `paid_amount` berubah.
 - **Guard penomoran migrasi.** `tests/migration_naming.rs` menolak prefix migrasi baru yang bentrok, mengunci empat prefix ganda historis yang tidak boleh di-rename, dan memastikan migrasi baru berurut setelah `000049`.
 
+- **Alasan diskon manual kini tersimpan dan terlihat.** `invoices.discount_reason` ada sejak migrasi `000043` tetapi tidak pernah diisi, sehingga potongan harga 100% pun tidak meninggalkan jejak. Sekarang kasir dapat mengetik alasan per baris, alasan digabung ke header invoice dan dihitung ulang saat invoice diedit, promo yang menang tidak meminjam alasan manual, dan laporan transaksi (layar/PDF/CSV) menampilkan kolom "Alasan Diskon". `discount_approved_by` tetap kosong sampai D10 diputuskan.
+- **Refund tidak lagi mengurangi "Total Pembayaran Masuk".** Baris refund negatif ikut dijumlahkan ke `total_collected`, sehingga kartu ringkasan laporan kasir turun diam-diam setiap ada refund dan tidak cocok dengan tabel di bawahnya. `total_collected` kini hanya uang masuk; refund dilaporkan sebagai `total_refunded` dan kartu "Total Refund" tersendiri.
 - **`db:verify` kini diuji deteksinya.** Pemeriksaan konsistensi diekstrak ke `consistency_problems()` dan `tests/db_verify_detection.rs` merusak satu baris per pemeriksaan untuk membuktikan laporan yang tepat muncul. Sebelumnya deteksi hanya divalidasi manual sekali.
-- **Migrasi dari database kosong dibuktikan.** `scripts/fresh-migration-check.sh` membuat database baru, menjalankan 57 migrasi, membandingkan skema dengan `pg_dump -s`, seed, `db:verify`, lalu seluruh test. Hasil: 57/57 migrasi, skema identik, 0 selisih, 109 test lulus. CI menjalankan jalur migrasi-dari-nol yang sama dan memeriksa jumlah migrasi tercatat = jumlah berkas.
+- **Migrasi dari database kosong dibuktikan.** `scripts/fresh-migration-check.sh` membuat database baru, menjalankan 57 migrasi, membandingkan skema dengan `pg_dump -s`, seed, `db:verify`, lalu seluruh test. Hasil: 57/57 migrasi, skema identik, 0 selisih, 120 test lulus. CI menjalankan jalur migrasi-dari-nol yang sama dan memeriksa jumlah migrasi tercatat = jumlah berkas.
 
 ### Tests
+- `tests/manual_discount_audit.rs`: 11 test — alasan diskon manual tersimpan, alasan kosong tidak jadi spasi, promo tidak meminjam alasan manual, alasan dihitung ulang saat invoice diedit, alasan hilang saat diskon dihapus, alasan beberapa baris terkumpul, laporan transaksi maupun laporan diskon POS menampilkannya, dan audit log menyimpan alasan tiap versi (termasuk setelah invoice diedit).
 - `tests/db_verify_detection.rs`: 6 test — database bersih tanpa masalah, total invoice berubah, payment tanpa alokasi, saldo deposit tidak sesuai ledger, baris invoice dihapus, dan sanity check nominal invoice.
 - `tests/promotion_discounts.rs`: 17 test promo event (persen, nominal, event kedaluwarsa/nonaktif, target lain, tumpang tindih, interaksi dengan diskon manual, jepit harga baris, reprice saat update, invoice lunas tidak berubah, penjualan langsung Farmasi, edit order Farmasi, resep, billing tindakan, akumulasi diskon di invoice kunjungan).
 - `tests/business_rules.rs`: 2 test baru (reward aktif tepat sekali, reward mati tidak menulis ledger).
@@ -62,7 +65,7 @@ Audit ulang kode menemukan beberapa bug yang tidak tertangkap dokumen. Yang dipe
 - `tests/inventory_integrity.rs`: 3 test baru — PO yang sudah disubmit bisa dibatalkan, PO yang sudah diterima tidak bisa dibatalkan, dan reject GR pending tidak mengubah status PO.
 - `tests/commission_settlement.rs`: 1 test — komisi tindakan dan rekomendasi produk sama-sama `pending` lalu menjadi `earned` setelah invoice lunas (membantah temuan audit yang menyatakan komisi rekomendasi tidak pernah settle).
 - `tests/migration_naming.rs`: 3 test penjaga penomoran migrasi.
-- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -- --test-threads=1` (109 test) lulus.
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test -- --test-threads=1` (120 test) lulus.
 
 ## [0.6.0] — 2026-12-09 — Fase 5: Keuangan & Pelaporan
 
