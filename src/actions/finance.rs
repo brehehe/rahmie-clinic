@@ -1,5 +1,3 @@
-use std::str::FromStr;
-
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::numeric::Decimal;
@@ -35,6 +33,8 @@ pub struct DepositTxRow {
     pub patient_name: String,
     pub patient_code: String,
     pub deposit_label: String,
+    pub invoice_number: Option<String>,
+    pub payment_method: Option<String>,
     pub tx_type: String,
     pub amount: f64,
     pub qty_delta: i32,
@@ -164,6 +164,7 @@ fn parse_civil_date(raw: &str) -> Date {
 }
 
 pub async fn list_deposits_data(
+    company_id: Uuid,
     branch_id: Option<Uuid>,
     search: Option<&str>,
     service_type: Option<&str>,
@@ -213,6 +214,7 @@ pub async fn list_deposits_data(
                         COALESCE(dt.balance_after, 0)::float8 AS balance_after,
                         dt.created_at::text AS created_at,
                         COALESCE(d.label, '-') AS deposit_label,
+                        i.invoice_number, pay.payment_method,
                         COALESCE(p.name, 'Pasien') AS patient_name,
                         COALESCE(p.patient_code, '—') AS patient_code,
                         COALESCE(u.name, 'Sistem') AS created_by_name
@@ -220,10 +222,14 @@ pub async fn list_deposits_data(
                  LEFT JOIN deposits d ON d.id = dt.deposit_id
                  LEFT JOIN patients p ON p.id = d.patient_id
                  LEFT JOIN users u ON u.id = dt.created_by
+                 LEFT JOIN invoices i ON i.id = dt.invoice_id AND i.branch_id = dt.branch_id
+                 LEFT JOIN payments pay ON pay.id = dt.payment_id AND pay.branch_id = dt.branch_id
                  WHERE ({branch_id}::uuid IS NULL OR dt.branch_id = {branch_id})
+                   AND ({svc_filter}::text IS NULL OR LOWER(d.service_type) = {svc_filter})
                    AND (
                      {search_pattern}::text IS NULL
                      OR dt.document_number ILIKE {search_pattern}
+                     OR i.invoice_number ILIKE {search_pattern}
                      OR d.label ILIKE {search_pattern}
                      OR p.name ILIKE {search_pattern}
                      OR p.patient_code ILIKE {search_pattern}
@@ -250,7 +256,7 @@ pub async fn list_deposits_data(
         },
         async {
             Patient::query()
-                .filter(Patient::deleted_at.is_null())
+                .filter(Patient::company_id.eq(company_id) & Patient::deleted_at.is_null())
                 .order_by(Patient::name.asc())
                 .limit(100)
                 .get()
@@ -261,7 +267,7 @@ pub async fn list_deposits_data(
             db::query!(
                 "SELECT id::text AS id, name, COALESCE(base_price, 0)::float8 AS price
                  FROM treatments
-                 WHERE is_active = TRUE AND deleted_at IS NULL
+                 WHERE company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL
                  ORDER BY name ASC
                  LIMIT 100"
             )
@@ -273,7 +279,7 @@ pub async fn list_deposits_data(
             db::query!(
                 "SELECT id::text AS id, name, COALESCE(sell_price, 0)::float8 AS price
                  FROM products
-                 WHERE is_active = TRUE AND deleted_at IS NULL
+                 WHERE company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL
                  ORDER BY name ASC
                  LIMIT 100"
             )
@@ -306,6 +312,8 @@ pub async fn list_deposits_data(
             patient_name: row.try_get("patient_name").unwrap_or_else(|_| "Pasien".to_string()),
             patient_code: row.try_get("patient_code").unwrap_or_else(|_| "—".to_string()),
             deposit_label: row.try_get("deposit_label").unwrap_or_default(),
+            invoice_number: row.try_get("invoice_number").unwrap_or_default(),
+            payment_method: row.try_get("payment_method").unwrap_or_default(),
             tx_type: row.try_get("tx_type").unwrap_or_default(),
             amount: row.try_get("amount").unwrap_or(0.0),
             qty_delta: row.try_get("qty_delta").unwrap_or(0),
@@ -380,24 +388,24 @@ pub struct TopupDepositInput {
 }
 
 pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<Deposit> {
-    let amount_f: f64 = input.amount.to_string().parse().unwrap_or(0.0);
+    let amount = input.amount;
     let clean_label = input.label.trim().to_string();
-    if amount_f <= 0.0 || clean_label.is_empty() {
+    if amount <= Decimal::from(0) || amount != amount.round(2) || clean_label.is_empty() {
         return Err(laravel::abort(422));
     }
 
-    let svc = match input.service_type.trim().to_lowercase().as_str() {
-        "product" => "product".to_string(),
-        _ => "treatment".to_string(),
+    let svc = if input.service_type.trim().eq_ignore_ascii_case("product") {
+        "product"
+    } else {
+        "treatment"
     };
-    let is_usage = matches!(input.tx_type.trim().to_lowercase().as_str(), "usage" | "refund");
-    let tx_type_str = if is_usage { "usage" } else { "topup" };
+    let tx_type = input.tx_type.trim().to_ascii_lowercase();
+    if !matches!(tx_type.as_str(), "usage" | "topup") {
+        return Err(laravel::abort(422));
+    }
+    let is_usage = tx_type == "usage";
 
-    let _patient = Patient::query()
-        .filter(Patient::id.eq(input.patient_id) & Patient::deleted_at.is_null())
-        .first()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
+    crate::actions::patients::require_company_patient(input.branch.company_id, input.patient_id).await?;
 
     let (period_year, period_month) =
         crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
@@ -412,7 +420,7 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
     .await?;
 
     let signed_qty_delta = if is_usage {
-        -input.qty_delta.abs()
+        -input.qty_delta.checked_abs().ok_or_else(|| laravel::abort(422))?
     } else {
         input.qty_delta.max(0)
     };
@@ -422,18 +430,18 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
     let actor_id = input.actor_id;
 
     let deposit = db::transaction(async |tx| {
-        // A top-up collects real money, so it must be tied to an open cashier shift before the
-        // balance changes.
+        // A row lock alone cannot serialize two first top-ups for the same account.
+        let account_key = format!("deposit:{branch_id}:{patient_id}:{svc}:{clean_label}");
+        db::query!(tx, "SELECT pg_advisory_xact_lock(hashtextextended({account_key}, 0))")
+            .select()
+            .await?;
         let topup_payment = if is_usage {
             None
         } else {
-            let method = input
-                .payment_method
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| crate::support::payment_method::CASH_DRAWER_METHODS.contains(m))
-                .unwrap_or("cash")
-                .to_string();
+            let method = input.payment_method.as_deref().map(str::trim).unwrap_or("cash");
+            if !crate::support::payment_method::CASH_DRAWER_METHODS.contains(&method) {
+                return Err(laravel::abort(422));
+            }
             let session_id = resolve_topup_session(tx, branch_id, actor_id).await?;
             let payment_id = laravel::str::uuid7();
             let payment = create!(Payment {
@@ -442,13 +450,9 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
                 cashier_session_id: Some(session_id),
                 patient_id: Some(patient_id),
                 payment_number: format!("PAY-{:X}", payment_id.simple()),
-                payment_method: method.clone(),
-                amount: input.amount.clone(),
-                cash_received: if method == "cash" {
-                    Some(input.amount.clone())
-                } else {
-                    None
-                },
+                payment_method: method,
+                amount: amount.clone(),
+                cash_received: if method == "cash" { Some(amount.clone()) } else { None },
                 change_amount: Decimal::from(0),
                 reference_no: None,
                 idempotency_key: format!("DEP-TOPUP-{}", payment_id.simple()),
@@ -461,36 +465,37 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
             Some(payment)
         };
 
-        let existing = Deposit::query()
-            .filter(
-                Deposit::branch_id.eq(branch_id)
-                    & Deposit::patient_id.eq(patient_id)
-                    & Deposit::service_type.eq(svc.clone())
-                    & Deposit::label.eq(clean_label.clone()),
-            )
-            .first()
-            .await?;
+        let existing = db::query!(
+            tx,
+            "SELECT id FROM deposits
+             WHERE branch_id = {branch_id} AND patient_id = {patient_id} AND company_id = {company_id}
+               AND service_type = {svc} AND label = {clean_label}
+             ORDER BY id LIMIT 2 FOR UPDATE"
+        )
+        .select_as::<Uuid>()
+        .await?;
+        if existing.len() > 1 {
+            return Err(laravel::abort(409));
+        }
 
-        let deposit = if let Some(mut dep) = existing {
-            let dep_id = dep.id;
-            let _locked: Option<Uuid> = db::query!(tx, "SELECT id FROM deposits WHERE id = {dep_id} FOR UPDATE")
-                .scalar()
-                .await?;
-            let old_bal: f64 = dep.balance.to_string().parse().unwrap_or(0.0);
-            let next_bal_f = if is_usage {
-                if old_bal < amount_f {
-                    return Err(laravel::abort(422));
-                }
-                old_bal - amount_f
+        let deposit = if let Some(id) = existing.first() {
+            let mut dep = Deposit::find_or_fail(*id).await?;
+            let new_bal = if is_usage {
+                dep.balance.clone() - amount.clone()
             } else {
-                old_bal + amount_f
+                dep.balance.clone() + amount.clone()
             };
-            let new_bal = Decimal::from_str(&format!("{next_bal_f:.2}")).unwrap_or_else(|_| dep.balance.clone());
-            let new_qty = (dep.remaining_qty + signed_qty_delta).max(0);
+            let new_qty = dep
+                .remaining_qty
+                .checked_add(signed_qty_delta)
+                .ok_or_else(|| laravel::abort(422))?;
+            if new_bal < Decimal::from(0) || new_qty < 0 {
+                return Err(laravel::abort(422));
+            }
             update!(dep {
                 balance: new_bal,
                 remaining_qty: new_qty,
-                updated_at: Timestamp::now(),
+                updated_at: Timestamp::now()
             })
             .await?;
             dep
@@ -502,10 +507,10 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
                 company_id,
                 branch_id,
                 patient_id,
-                service_type: svc.clone(),
+                service_type: svc,
                 label: clean_label.clone(),
-                balance: input.amount.clone(),
-                remaining_qty: signed_qty_delta.max(0),
+                balance: amount.clone(),
+                remaining_qty: signed_qty_delta,
             })
             .await?
         };
@@ -514,8 +519,8 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
             deposit_id: deposit.id,
             branch_id,
             document_number: bkm_number.clone(),
-            tx_type: tx_type_str,
-            amount: input.amount.clone(),
+            tx_type: tx_type.clone(),
+            amount: amount.clone(),
             qty_delta: signed_qty_delta,
             balance_after: deposit.balance.clone(),
             payment_id: topup_payment.as_ref().map(|p| p.id),
@@ -533,7 +538,7 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
         company_id: Some(company_id),
         branch_id: Some(branch_id),
         actor_id: Some(actor_id),
-        action: "deposit.topup".to_string(),
+        action: format!("deposit.{tx_type}"),
         resource_type: "deposit".to_string(),
         resource_id: Some(deposit.id),
         request_id: None,
@@ -541,7 +546,7 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
         after_data: Some(json!({
             "document_number": bkm_number,
             "patient_id": patient_id,
-            "amount": amount_f,
+            "amount": amount,
             "label": clean_label,
         })),
         ip_address: None,

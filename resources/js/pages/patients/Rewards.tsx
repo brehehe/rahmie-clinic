@@ -34,6 +34,8 @@ interface MemberSummaryRow {
 interface RewardsPageProps {
     members: MemberSummaryRow[];
     rewardLedger: RewardLedgerRow[];
+    redemptionPercent: string | null;
+    rewardPolicy: { percent: string; maxPerInvoice: string } | null;
     summary: {
         memberCount: number;
         totalRewardBalance: number;
@@ -45,11 +47,20 @@ const ENTRY_TYPE_OPTIONS: SelectSearchOption[] = [
     { value: 'all', label: 'Semua Jenis Mutasi' },
     { value: 'earn', label: 'Perolehan Saldo (Earn)' },
     { value: 'redeem', label: 'Pemakaian di Kasir (Redeem)' },
+    { value: 'restore', label: 'Pengembalian Saldo dari Refund' },
     { value: 'adjustment', label: 'Penyesuaian (Adjustment)' },
     { value: 'reversal', label: 'Koreksi / Refund (Reversal)' },
+    { value: 'clawback', label: 'Koreksi reward karena refund' },
 ];
 
-export default function PatientsRewards({ members, rewardLedger, summary, filters }: RewardsPageProps) {
+export default function PatientsRewards({
+    members,
+    rewardLedger,
+    rewardPolicy,
+    redemptionPercent,
+    summary,
+    filters,
+}: RewardsPageProps) {
     const [search, setSearch] = useState(filters.search ?? '');
     const [entryType, setEntryType] = useState(filters.entryType ?? 'all');
 
@@ -82,7 +93,7 @@ export default function PatientsRewards({ members, rewardLedger, summary, filter
             header: 'Jenis Mutasi',
             render: (r) => (
                 <StatusBadge
-                    label={r.entryType}
+                    label={ENTRY_TYPE_OPTIONS.find((option) => option.value === r.entryType)?.label ?? r.entryType}
                     tone={r.entryType === 'earn' ? 'success' : r.entryType === 'redeem' ? 'info' : 'warning'}
                 />
             ),
@@ -108,17 +119,16 @@ export default function PatientsRewards({ members, rewardLedger, summary, filter
 
             <PageHeader
                 title="Saldo Anggota / Reward Rekomendasi"
-                description="Pantau saldo reward aktif tiap anggota dan riwayat perolehan serta pemakaian saldo di Kasir."
+                description="Pantau perolehan, pemakaian, dan pengembalian saldo anggota."
             />
 
-            {/*
-                Reward is credited at 1% on a paid invoice while the client decision (D11–D13) for
-                tier, cap, and clawback is still open. Say so instead of implying a final policy.
-            */}
-            <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                <strong className="font-semibold">Aturan reward masih sementara.</strong> Saldo anggota dikreditkan 1%
-                dari transaksi lunas melalui perekomendasi. Persentase, batas pemakaian, dan kebijakan clawback menunggu
-                keputusan resmi sebelum dipakai sebagai kebijakan final.
+            <div className="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+                {rewardPolicy
+                    ? `Reward perekomendasi ${rewardPolicy.percent}% dari bagian transaksi lunas di luar pembayaran saldo anggota, maksimal ${formatRupiah(Number(rewardPolicy.maxPerInvoice))} per tagihan.`
+                    : 'Perolehan reward otomatis sedang nonaktif.'}{' '}
+                {redemptionPercent
+                    ? `Pemakaian saldo di kasir dibatasi ${redemptionPercent}% dari nilai akhir tagihan.`
+                    : 'Pemakaian saldo di kasir sedang nonaktif.'}
             </div>
 
             <section className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -132,7 +142,6 @@ export default function PatientsRewards({ members, rewardLedger, summary, filter
                 <StatCard
                     label="Total Saldo Reward Beredar"
                     value={formatRupiah(summary.totalRewardBalance)}
-                    periodLabel="Dapat dipakai di Kasir sesuai batas %"
                     icon="wallet"
                     tone="primary"
                 />

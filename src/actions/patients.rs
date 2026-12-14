@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
 use crate::actions::clinical::{RegisterVisitInput, register_visit};
 use crate::actions::document_sequences::next_document_number;
-use crate::models::{Branch, MemberRewardLedger, Patient};
+use crate::models::{Branch, Invoice, MemberRewardLedger, Patient, Refund};
 use crate::support::document_number::DocumentType;
 
 #[derive(Debug, Serialize)]
@@ -103,7 +103,7 @@ fn normalize_member_position(raw: Option<&str>) -> String {
     }
 }
 
-async fn fetch_patients_summary() -> PatientsSummary {
+async fn fetch_patients_summary(company_id: Uuid) -> PatientsSummary {
     let row = db::query!(
         "SELECT
             COUNT(*)::bigint AS total_patients,
@@ -111,7 +111,7 @@ async fn fetch_patients_summary() -> PatientsSummary {
             COALESCE(SUM(reward_balance), 0)::float8 AS total_reward_balance,
             COALESCE(SUM(total_visits), 0)::bigint AS total_visits
          FROM patients
-         WHERE deleted_at IS NULL"
+         WHERE company_id = {company_id} AND deleted_at IS NULL"
     )
     .select()
     .await
@@ -134,7 +134,7 @@ async fn fetch_patients_summary() -> PatientsSummary {
     }
 }
 
-async fn query_patients_list(search: Option<&str>, position: Option<&str>) -> Vec<PatientListRow> {
+async fn query_patients_list(company_id: Uuid, search: Option<&str>, position: Option<&str>) -> Vec<PatientListRow> {
     let search_pattern = search
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -155,8 +155,8 @@ async fn query_patients_list(search: Option<&str>, position: Option<&str>) -> Ve
                 p.total_visits,
                 p.last_visit_at::text AS last_visit_at
          FROM patients p
-         LEFT JOIN patients ref ON ref.id = p.referred_by_patient_id
-         WHERE p.deleted_at IS NULL
+         LEFT JOIN patients ref ON ref.id = p.referred_by_patient_id AND ref.company_id = p.company_id
+         WHERE p.company_id = {company_id} AND p.deleted_at IS NULL
            AND ({members_only}::bool = FALSE OR p.member_position <> 'umum')
            AND ({exact_pos}::text IS NULL OR LOWER(p.member_position) = {exact_pos})
            AND (
@@ -196,13 +196,13 @@ async fn query_patients_list(search: Option<&str>, position: Option<&str>) -> Ve
         .collect()
 }
 
-async fn fetch_consultants() -> Vec<ConsultantOption> {
+async fn fetch_consultants(company_id: Uuid) -> Vec<ConsultantOption> {
     let rows = db::query!(
         "SELECT DISTINCT u.id::text AS id, u.name
          FROM users u
          INNER JOIN user_roles ur ON ur.user_id = u.id
          INNER JOIN roles r ON r.id = ur.role_id
-         WHERE u.is_active = TRUE
+         WHERE u.company_id = {company_id} AND r.company_id = u.company_id AND u.is_active = TRUE
            AND u.deleted_at IS NULL
            AND r.code IN ('dokter', 'doctor', 'perawat', 'beauty_therapist', 'apoteker', 'super_admin')
          ORDER BY u.name ASC"
@@ -219,11 +219,15 @@ async fn fetch_consultants() -> Vec<ConsultantOption> {
         .collect()
 }
 
-pub async fn list_patients_data(search: Option<&str>, position: Option<&str>) -> laravel::Result<PatientsPageData> {
+pub async fn list_patients_data(
+    company_id: Uuid,
+    search: Option<&str>,
+    position: Option<&str>,
+) -> laravel::Result<PatientsPageData> {
     let (patients, consultants, summary) = tokio::join!(
-        query_patients_list(search, position),
-        fetch_consultants(),
-        fetch_patients_summary(),
+        query_patients_list(company_id, search, position),
+        fetch_consultants(company_id),
+        fetch_patients_summary(company_id),
     );
 
     Ok(PatientsPageData {
@@ -233,7 +237,11 @@ pub async fn list_patients_data(search: Option<&str>, position: Option<&str>) ->
     })
 }
 
-pub async fn list_rewards_data(search: Option<&str>, entry_type: Option<&str>) -> laravel::Result<RewardsPageData> {
+pub async fn list_rewards_data(
+    company_id: Uuid,
+    search: Option<&str>,
+    entry_type: Option<&str>,
+) -> laravel::Result<RewardsPageData> {
     let search_pattern = search
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -244,7 +252,7 @@ pub async fn list_rewards_data(search: Option<&str>, entry_type: Option<&str>) -
         .map(|s| s.to_lowercase());
 
     let (members, ledger_rows, summary) = tokio::join!(
-        query_patients_list(search, Some("members_only")),
+        query_patients_list(company_id, search, Some("members_only")),
         async {
             db::query!(
                 "SELECT l.id::text AS id, l.patient_id::text AS patient_id,
@@ -256,8 +264,8 @@ pub async fn list_rewards_data(search: Option<&str>, entry_type: Option<&str>) -
                         l.notes,
                         l.created_at::text AS created_at
                  FROM member_reward_ledger l
-                 LEFT JOIN patients p ON p.id = l.patient_id
-                 WHERE ({entry_filter}::text IS NULL OR LOWER(l.entry_type) = {entry_filter})
+                 JOIN patients p ON p.id = l.patient_id
+                 WHERE p.company_id = {company_id} AND ({entry_filter}::text IS NULL OR LOWER(l.entry_type) = {entry_filter})
                    AND (
                      {search_pattern}::text IS NULL
                      OR p.name ILIKE {search_pattern}
@@ -270,7 +278,7 @@ pub async fn list_rewards_data(search: Option<&str>, entry_type: Option<&str>) -
             .await
             .unwrap_or_default()
         },
-        fetch_patients_summary(),
+        fetch_patients_summary(company_id),
     );
 
     let reward_ledger: Vec<RewardLedgerRow> = ledger_rows
@@ -293,6 +301,17 @@ pub async fn list_rewards_data(search: Option<&str>, entry_type: Option<&str>) -
         reward_ledger,
         summary,
     })
+}
+
+pub(crate) async fn require_company_patient(company_id: Uuid, patient_id: Uuid) -> laravel::Result<()> {
+    let exists = Patient::query()
+        .filter(Patient::id.eq(patient_id) & Patient::company_id.eq(company_id) & Patient::deleted_at.is_null())
+        .exists()
+        .await?;
+    if !exists {
+        return Err(laravel::abort(404));
+    }
+    Ok(())
 }
 
 pub async fn create_patient(params: CreatePatientParams) -> laravel::Result<Patient> {
@@ -342,47 +361,51 @@ pub async fn create_patient(params: CreatePatientParams) -> laravel::Result<Pati
     let company_id = params.branch.company_id;
     let branch_for_visit = params.branch.clone();
 
-    let patient = create!(Patient {
-        company_id,
-        origin_branch_id: params.branch.id,
-        patient_code,
-        name: params.name.trim().to_string(),
-        birth_date,
-        phone: params.phone.filter(|s| !s.trim().is_empty()),
-        gender: params.gender.filter(|s| !s.trim().is_empty()),
-        marital_status: params.marital_status.filter(|s| !s.trim().is_empty()),
-        nik: params.nik.filter(|s| !s.trim().is_empty()),
-        address: params.address.filter(|s| !s.trim().is_empty()),
-        guardian_name: params.guardian_name.filter(|s| !s.trim().is_empty()),
-        email: params.email.filter(|s| !s.trim().is_empty()),
-        member_position: member_position.clone(),
-        referred_by_patient_id: params.referred_by_patient_id,
-        created_by: Some(params.actor_id),
+    let patient = db::transaction(async |_| {
+        let patient = create!(Patient {
+            company_id,
+            origin_branch_id: params.branch.id,
+            patient_code,
+            name: params.name.trim().to_string(),
+            birth_date,
+            phone: params.phone.filter(|s| !s.trim().is_empty()),
+            gender: params.gender.filter(|s| !s.trim().is_empty()),
+            marital_status: params.marital_status.filter(|s| !s.trim().is_empty()),
+            nik: params.nik.filter(|s| !s.trim().is_empty()),
+            address: params.address.filter(|s| !s.trim().is_empty()),
+            guardian_name: params.guardian_name.filter(|s| !s.trim().is_empty()),
+            email: params.email.filter(|s| !s.trim().is_empty()),
+            member_position: member_position.clone(),
+            referred_by_patient_id: params.referred_by_patient_id,
+            created_by: Some(params.actor_id),
+        })
+        .await?;
+
+        if let Some(purpose_raw) = params.visit_purpose.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let purpose = match purpose_raw {
+                "pharmacy" => "pharmacy",
+                "treatment" => "treatment",
+                _ => "doctor",
+            };
+            register_visit(RegisterVisitInput {
+                company_id,
+                branch: branch_for_visit,
+                actor_id: params.actor_id,
+                patient_id: Some(patient.id),
+                new_patient_name: None,
+                new_patient_phone: None,
+                new_patient_gender: None,
+                purpose: purpose.to_string(),
+                poli_name: None,
+                source: "offline".to_string(),
+                consultant_id: params.consultant_id,
+                appointment_id: None,
+            })
+            .await?;
+        }
+        Ok(patient)
     })
     .await?;
-
-    if let Some(purpose_raw) = params.visit_purpose.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let (purpose, poli_name) = match purpose_raw {
-            "pharmacy" => ("pharmacy".to_string(), Some("Apotek Cabang".to_string())),
-            "treatment" => ("treatment".to_string(), Some("Perawatan".to_string())),
-            _ => ("doctor".to_string(), Some("Dokter".to_string())),
-        };
-        let _ = register_visit(RegisterVisitInput {
-            company_id,
-            branch: branch_for_visit,
-            actor_id: params.actor_id,
-            patient_id: Some(patient.id),
-            new_patient_name: None,
-            new_patient_phone: None,
-            new_patient_gender: None,
-            purpose,
-            poli_name,
-            source: "offline".to_string(),
-            consultant_id: params.consultant_id,
-            appointment_id: None,
-        })
-        .await;
-    }
 
     let _ = record_audit_log(AuditEntry {
         company_id: Some(params.branch.company_id),
@@ -462,85 +485,390 @@ pub async fn update_patient_membership(
     Ok(patient)
 }
 
-/// Credits the referrer's reward balance once the referred patient's invoice is fully paid.
-///
-/// The entry is idempotent per invoice (`entry_type = 'earn'`), so a retried payment cannot double
-/// credit. The rate is a placeholder pending decision D11; it is read from the referrer's
-/// `member_position` so the policy can be changed in one place later.
-/// Credits a referral reward to the referring patient once an invoice is paid.
-///
-/// Gated behind `FEATURE_REFERRAL_REWARD` (default off) because the reward rate, cap, and clawback
-/// rules are still an open decision (D11–D13). The 1% rate below is a placeholder, not policy.
+pub fn member_reward_redemption_percent() -> Option<Decimal> {
+    let config = laravel::config();
+    let features = config.section::<crate::config::features::Features>();
+    let percent: Decimal = features.member_reward_max_percent.parse().ok()?;
+    (features.member_reward_redeem && percent > Decimal::from(0) && percent <= Decimal::from(100)).then_some(percent)
+}
+
+pub(crate) fn reward_redemption_available(
+    invoice_total: &Decimal,
+    paid_amount: &Decimal,
+    percent: &Decimal,
+    balance: Decimal,
+    used: Decimal,
+) -> Decimal {
+    let raw_cap = invoice_total.clone() * percent.clone() / Decimal::from(100);
+    let rounded = raw_cap.round(2);
+    let cap = if rounded > raw_cap {
+        rounded - Decimal::from(1) / Decimal::from(100)
+    } else {
+        rounded
+    };
+
+    (cap - used)
+        .min(balance)
+        .min(invoice_total.clone() - paid_amount.clone())
+        .max(Decimal::from(0))
+}
+
+pub(crate) async fn redeem_member_reward(
+    tx: &mut db::AnyTransaction<'_>,
+    invoice: &Invoice,
+    payment_id: Uuid,
+    amount: &Decimal,
+    actor_id: Uuid,
+) -> laravel::Result<()> {
+    let percent = member_reward_redemption_percent().ok_or_else(|| laravel::abort(422))?;
+    let patient_id = invoice.patient_id.ok_or_else(|| laravel::abort(422))?;
+    let company_id = invoice.company_id;
+    let invoice_id = invoice.id;
+
+    // Hold both rows in ID order when one settlement can debit the buyer and credit their referrer.
+    db::query!(
+        tx,
+        "SELECT id FROM patients
+         WHERE company_id = {company_id}
+           AND (id = {patient_id} OR id = (SELECT referred_by_patient_id FROM patients WHERE id = {patient_id}))
+         ORDER BY id FOR UPDATE"
+    )
+    .select()
+    .await?;
+    let balance = lock_reward_balance(tx, company_id, patient_id)
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    let used = reward_paid_amount(tx, invoice_id).await? - amount.clone();
+    let available = reward_redemption_available(
+        &invoice.grand_total,
+        &invoice.paid_amount,
+        &percent,
+        balance.clone(),
+        used,
+    );
+    if amount > &available || *amount != amount.round(2) {
+        return Err(laravel::abort(422));
+    }
+    let refunded: bool = db::query!(
+        tx,
+        "SELECT EXISTS (
+            SELECT 1 FROM refunds WHERE invoice_id = {invoice_id} AND status IN ('approved', 'processing', 'completed')
+         )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if refunded {
+        return Err(laravel::abort(409));
+    }
+
+    let new_balance = balance - amount.clone();
+    record_reward_entry(
+        tx,
+        patient_id,
+        invoice_id,
+        actor_id,
+        RewardEntry::Redeem(payment_id),
+        -amount.clone(),
+        new_balance,
+    )
+    .await
+}
+
+pub(crate) async fn restore_member_reward(
+    tx: &mut db::AnyTransaction<'_>,
+    invoice: &Invoice,
+    refund: &Refund,
+    actor_id: Uuid,
+) -> laravel::Result<()> {
+    let payment_id = refund.payment_id;
+    let invoice_id = invoice.id;
+    let patient_id = db::query!(
+        tx,
+        "SELECT patient_id FROM member_reward_ledger
+         WHERE source_payment_id = {payment_id} AND source_invoice_id = {invoice_id}
+           AND entry_type = 'redeem' AND amount < 0"
+    )
+    .scalar::<Uuid>()
+    .await?
+    .ok_or_else(|| laravel::abort(409))?;
+    let company_id = invoice.company_id;
+    let balance = db::query!(
+        tx,
+        "SELECT reward_balance FROM patients WHERE id = {patient_id} AND company_id = {company_id} FOR UPDATE"
+    )
+    .scalar::<Decimal>()
+    .await?
+    .ok_or_else(|| laravel::abort(409))?;
+    let amount = refund.amount.clone();
+    let new_balance = balance + amount.clone();
+    record_reward_entry(
+        tx,
+        patient_id,
+        invoice_id,
+        actor_id,
+        RewardEntry::Restore(refund.id),
+        amount,
+        new_balance,
+    )
+    .await
+}
+
+async fn reward_paid_amount(tx: &mut db::AnyTransaction<'_>, invoice_id: Uuid) -> laravel::Result<Decimal> {
+    Ok(db::query!(
+        tx,
+        "SELECT COALESCE(SUM(a.allocated_amount), 0)
+         FROM payment_allocations a JOIN payments p ON p.id = a.payment_id
+         WHERE a.invoice_id = {invoice_id} AND p.status = 'succeeded' AND p.payment_method = 'reward'"
+    )
+    .scalar::<Decimal>()
+    .await?
+    .unwrap_or_default())
+}
+
+pub fn referral_reward_policy() -> Option<(Decimal, Decimal)> {
+    let config = laravel::config();
+    let features = config.section::<crate::config::features::Features>();
+    if !features.referral_reward || !features.referral_reward_clawback {
+        return None;
+    }
+    let rate: Decimal = features.referral_reward_percent.parse().ok()?;
+    let cap = features
+        .referral_reward_max_per_invoice
+        .parse::<Decimal>()
+        .ok()?
+        .round(2);
+    if rate <= Decimal::from(0) || rate > Decimal::from(100) || cap <= Decimal::from(0) {
+        return None;
+    }
+    Some((rate, cap))
+}
+
 pub async fn credit_referral_reward(
-    tx: &mut laravel::db::AnyTransaction<'_>,
+    tx: &mut db::AnyTransaction<'_>,
     invoice_id: Uuid,
-    patient_id: Uuid,
-    grand_total: Decimal,
+    actor_id: Uuid,
+) -> laravel::Result<()> {
+    let Some((rate, cap)) = referral_reward_policy() else {
+        return Ok(());
+    };
+    let row = db::query!(
+        tx,
+        "SELECT company_id, patient_id, grand_total, status
+         FROM invoices WHERE id = {invoice_id} FOR UPDATE"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .next();
+    let Some(row) = row else {
+        return Err(laravel::abort(404));
+    };
+    if row.try_get::<String>("status")? != "paid" {
+        return Ok(());
+    }
+    let Some(patient_id) = row.try_get::<Option<Uuid>>("patient_id")? else {
+        return Ok(());
+    };
+    let company_id = row.try_get("company_id")?;
+    let grand_total: Decimal = row.try_get("grand_total")?;
+    let referrer_id = Patient::query()
+        .filter(Patient::id.eq(patient_id) & Patient::company_id.eq(company_id) & Patient::deleted_at.is_null())
+        .first()
+        .await?
+        .and_then(|patient| patient.referred_by_patient_id)
+        .filter(|id| *id != patient_id);
+    let Some(referrer_id) = referrer_id else {
+        return Ok(());
+    };
+
+    let already: bool = db::query!(
+        tx,
+        "SELECT EXISTS (
+            SELECT 1 FROM member_reward_ledger WHERE source_invoice_id = {invoice_id} AND entry_type = 'earn'
+         )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if already {
+        return Ok(());
+    }
+
+    let refunded: Decimal = db::query!(
+        tx,
+        "SELECT COALESCE(SUM(amount), 0) FROM refunds
+         WHERE invoice_id = {invoice_id} AND status IN ('approved', 'processing', 'completed') AND payment_method <> 'reward'"
+    )
+    .scalar()
+    .await?
+    .unwrap_or_default();
+    let eligible = (grand_total - reward_paid_amount(tx, invoice_id).await? - refunded).max(Decimal::from(0));
+    let reward = (eligible * rate / Decimal::from(100)).min(cap).round(2);
+    if reward <= Decimal::from(0) {
+        return Ok(());
+    }
+    let Some(balance) = lock_reward_balance(tx, company_id, referrer_id).await? else {
+        return Ok(());
+    };
+    let new_balance = balance + reward.clone();
+    record_reward_entry(
+        tx,
+        referrer_id,
+        invoice_id,
+        actor_id,
+        RewardEntry::Earn,
+        reward,
+        new_balance,
+    )
+    .await
+}
+
+pub(crate) async fn reverse_referral_reward(
+    tx: &mut db::AnyTransaction<'_>,
+    invoice: &Invoice,
+    refunded: &Decimal,
     actor_id: Uuid,
 ) -> laravel::Result<()> {
     if !laravel::config()
         .section::<crate::config::features::Features>()
-        .referral_reward
+        .referral_reward_clawback
+        || invoice.paid_amount <= Decimal::from(0)
     {
         return Ok(());
     }
-
-    let Some(patient) = Patient::query()
-        .filter(Patient::id.eq(patient_id) & Patient::deleted_at.is_null())
-        .first()
-        .await?
-    else {
-        return Ok(());
-    };
-    let Some(referrer_id) = patient.referred_by_patient_id else {
-        return Ok(());
-    };
-    if referrer_id == patient.id {
-        return Ok(());
-    }
-
-    // Idempotent: a single credit per invoice.
-    let already: i64 = db::query!(
+    let invoice_id = invoice.id;
+    let rows = db::query!(
         tx,
-        "SELECT COUNT(*)::bigint FROM member_reward_ledger
-         WHERE source_invoice_id = {invoice_id} AND entry_type = 'earn'"
+        "SELECT patient_id,
+                MIN(created_at) FILTER (WHERE entry_type = 'earn') AS earned_at,
+                COALESCE(SUM(amount) FILTER (WHERE entry_type = 'earn'), 0) AS earned,
+                COALESCE(SUM(-amount) FILTER (WHERE entry_type = 'clawback' AND amount < 0), 0) AS reversed
+         FROM member_reward_ledger
+         WHERE source_invoice_id = {invoice_id} AND entry_type IN ('earn', 'clawback')
+         GROUP BY patient_id HAVING COUNT(*) FILTER (WHERE entry_type = 'earn') > 0
+         ORDER BY patient_id"
+    )
+    .select()
+    .await?;
+    let reward_paid = reward_paid_amount(tx, invoice_id).await?;
+    for row in rows {
+        let patient_id = row.try_get("patient_id")?;
+        let earned: Decimal = row.try_get("earned")?;
+        let reversed: Decimal = row.try_get("reversed")?;
+        let earned_at: laravel::time::Timestamp = row.try_get("earned_at")?;
+        let earlier_refunds: Decimal = db::query!(
+            tx,
+            "SELECT COALESCE(SUM(amount), 0) FROM refunds
+             WHERE invoice_id = {invoice_id} AND status IN ('approved', 'processing', 'completed') AND payment_method <> 'reward'
+               AND completed_at < {earned_at}"
+        )
+        .scalar()
+        .await?
+        .unwrap_or_default();
+        let earned_basis = invoice.paid_amount.clone() - reward_paid.clone() - earlier_refunds.clone();
+        if earned_basis <= Decimal::from(0) {
+            continue;
+        }
+        let refundable_after_earning = (refunded.clone() - earlier_refunds).max(Decimal::from(0));
+        let target = (earned.clone() * refundable_after_earning / earned_basis)
+            .min(earned)
+            .round(2);
+        let due = target - reversed;
+        if due <= Decimal::from(0) {
+            continue;
+        }
+        let balance = lock_reward_balance(tx, invoice.company_id, patient_id)
+            .await?
+            .unwrap_or_default();
+        let debit = balance.clone().max(Decimal::from(0)).min(due.clone());
+        if debit > Decimal::from(0) {
+            let new_balance = balance - debit.clone();
+            record_reward_entry(
+                tx,
+                patient_id,
+                invoice_id,
+                actor_id,
+                RewardEntry::Clawback,
+                -debit.clone(),
+                new_balance,
+            )
+            .await?;
+        }
+        if debit < due {
+            record_audit_log(AuditEntry {
+                company_id: Some(invoice.company_id),
+                branch_id: Some(invoice.branch_id),
+                actor_id: Some(actor_id),
+                action: "member_reward.clawback_pending".into(),
+                resource_type: "invoice".into(),
+                resource_id: Some(invoice.id),
+                request_id: None,
+                before_data: None,
+                after_data: Some(json!({ "remaining_amount": due - debit })),
+                ip_address: None,
+                user_agent: None,
+                reason: Some("Saldo perekomendasi tidak cukup untuk koreksi refund".into()),
+            })
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn lock_reward_balance(
+    tx: &mut db::AnyTransaction<'_>,
+    company_id: Uuid,
+    patient_id: Uuid,
+) -> laravel::Result<Option<Decimal>> {
+    db::query!(
+        tx,
+        "SELECT reward_balance FROM patients
+         WHERE id = {patient_id} AND company_id = {company_id} AND deleted_at IS NULL FOR UPDATE"
     )
     .scalar()
-    .await?
-    .unwrap_or(0);
-    if already > 0 {
-        return Ok(());
-    }
+    .await
+}
 
-    // Placeholder reward: 1% of the invoice. Configuration lands with decision D11.
-    let reward = (grand_total * Decimal::from(1)) / Decimal::from(100);
-    if reward <= Decimal::from(0) {
-        return Ok(());
-    }
+enum RewardEntry {
+    Earn,
+    Clawback,
+    Redeem(Uuid),
+    Restore(Uuid),
+}
 
-    let mut referrer = Patient::query()
-        .filter(Patient::id.eq(referrer_id) & Patient::deleted_at.is_null())
-        .first()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
-    let new_balance = referrer.reward_balance.clone() + reward.clone();
-
-    laravel::model::update!(referrer {
-        reward_balance: new_balance.clone(),
-    })
+async fn record_reward_entry(
+    tx: &mut db::AnyTransaction<'_>,
+    patient_id: Uuid,
+    invoice_id: Uuid,
+    actor_id: Uuid,
+    entry: RewardEntry,
+    amount: Decimal,
+    new_balance: Decimal,
+) -> laravel::Result<()> {
+    db::query!(
+        tx,
+        "UPDATE patients SET reward_balance = {new_balance} WHERE id = {patient_id}"
+    )
+    .update()
     .await?;
-
-    laravel::model::create!(MemberRewardLedger {
-        patient_id: referrer.id,
+    let (entry_type, source_payment_id, source_refund_id) = match entry {
+        RewardEntry::Earn => ("earn", None, None),
+        RewardEntry::Clawback => ("clawback", None, None),
+        RewardEntry::Redeem(id) => ("redeem", Some(id), None),
+        RewardEntry::Restore(id) => ("restore", None, Some(id)),
+    };
+    create!(MemberRewardLedger {
+        patient_id,
         source_invoice_id: Some(invoice_id),
-        entry_type: "earn".to_string(),
-        amount: reward,
+        source_payment_id,
+        source_refund_id,
+        entry_type: entry_type,
+        amount,
         balance_after: new_balance,
-        notes: Some("Reward rekomendasi transaksi pasien".to_string()),
         created_by: Some(actor_id),
         created_at: laravel::now(),
     })
     .await?;
-
     Ok(())
 }

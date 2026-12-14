@@ -10,6 +10,21 @@ pub struct VisitAssigned {
 }
 
 #[derive(Event)]
+#[event(broadcast(
+    name = "queue.patient.called",
+    private = "branches.{branch_id}.queue-display",
+    immediately
+))]
+pub struct QueuePatientCalled {
+    pub(crate) branch_id: Uuid,
+    pub visit_id: Uuid,
+    pub call_timestamp: i64,
+    pub queue_code: String,
+    pub poli_name: String,
+    pub patient_first_name: Option<String>,
+}
+
+#[derive(Event)]
 #[event(broadcast(private = "branches.{branch_id}.cashier"))]
 pub struct TreatmentOrdered {
     pub branch_id: Uuid,

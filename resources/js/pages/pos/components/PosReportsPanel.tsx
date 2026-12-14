@@ -254,7 +254,7 @@ export function PosReportsPanel({
                         { header: 'TOTAL NOMINAL (RP)', width: 180, align: 'right' },
                     ],
                     rows: methodRecap.map((m) => [
-                        m.paymentMethod.toUpperCase(),
+                        m.paymentMethod === 'reward' ? 'Saldo Anggota' : m.paymentMethod.toUpperCase(),
                         String(m.txCount),
                         fmtNum(m.totalAmount),
                     ]),
@@ -777,9 +777,9 @@ export function PosReportsPanel({
                                 </thead>
                                 <tbody>
                                     {methodRecap.map((m) => (
-                                        <tr key={m.paymentMethod}>
+                                        <tr key={m.paymentMethod === 'reward' ? 'Saldo Anggota' : m.paymentMethod}>
                                             <td className="border border-slate-300 px-3 py-2 font-semibold uppercase">
-                                                {m.paymentMethod}
+                                                {m.paymentMethod === 'reward' ? 'Saldo Anggota' : m.paymentMethod}
                                             </td>
                                             <td className="border border-slate-300 px-3 py-2 text-right tabular-nums">
                                                 {m.txCount}

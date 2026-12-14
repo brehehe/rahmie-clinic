@@ -10,7 +10,7 @@ use crate::actions::hr::{
     update_user_access,
 };
 use crate::actions::rbac::user_has_permission;
-use crate::models::{Branch, User};
+use crate::models::{Branch, Employee, Role, User};
 
 #[laravel::query]
 pub struct EmployeeFilters {
@@ -59,7 +59,6 @@ pub struct UpdateEmployeeForm {
     pub position_id: Option<Uuid>,
     #[serde(default = "default_true")]
     pub is_active: bool,
-    pub role_id: Option<Uuid>,
 }
 
 #[laravel::input]
@@ -100,7 +99,9 @@ pub async fn employees(
         return Err(laravel::abort(403));
     }
 
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
     let data = list_employees_data(
+        company_id,
         filters.branch_id,
         filters.department_id,
         filters.status.as_deref(),
@@ -130,14 +131,15 @@ pub async fn create_employee(Authenticated(user): Authenticated<User>) -> larave
         return Err(laravel::abort(403));
     }
 
-    let catalog = get_employee_catalog().await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let catalog = get_employee_catalog(company_id).await?;
     Ok(inertia::render(
         "hr/EmployeeCreate",
         props! {
             branches => catalog.branches,
             departments => catalog.departments,
             positions => catalog.positions,
-            roles => catalog.roles,
+            roles => if user_has_permission(user.id, "roles.manage").await? { catalog.roles } else { Vec::new() },
         },
     ))
 }
@@ -150,11 +152,25 @@ pub async fn store_employee(
         return Err(laravel::abort(403));
     }
 
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
     let branch = Branch::query()
-        .filter(Branch::id.eq(input.branch_id) & Branch::deleted_at.is_null())
+        .filter(Branch::id.eq(input.branch_id) & Branch::company_id.eq(company_id) & Branch::deleted_at.is_null())
         .first()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
+
+    if input.create_account
+        && let Some(role_id) = input.role_id
+    {
+        crate::actions::rbac::require_permission(user.id, "roles.manage").await?;
+        if !Role::query()
+            .filter(Role::id.eq(role_id) & Role::company_id.eq(company_id))
+            .exists()
+            .await?
+        {
+            return Err(laravel::abort(422));
+        }
+    }
 
     let emp_id = create_employee_full(CreateEmployeeInput {
         company_id: branch.company_id,
@@ -185,6 +201,15 @@ pub async fn show_employee(
         return Err(laravel::abort(403));
     }
 
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    if !Employee::query()
+        .filter(Employee::id.eq(employee) & Employee::company_id.eq(company_id) & Employee::deleted_at.is_null())
+        .exists()
+        .await?
+    {
+        return Err(laravel::abort(404));
+    }
+
     let item = get_employee_detail(employee).await?;
     Ok(inertia::render("hr/EmployeeDetail", props! { employee => item }))
 }
@@ -197,7 +222,16 @@ pub async fn edit_employee(
         return Err(laravel::abort(403));
     }
 
-    let (item_res, catalog_res) = tokio::join!(get_employee_detail(employee), get_employee_catalog());
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    if !Employee::query()
+        .filter(Employee::id.eq(employee) & Employee::company_id.eq(company_id) & Employee::deleted_at.is_null())
+        .exists()
+        .await?
+    {
+        return Err(laravel::abort(404));
+    }
+
+    let (item_res, catalog_res) = tokio::join!(get_employee_detail(employee), get_employee_catalog(company_id));
     let item = item_res?;
     let catalog = catalog_res?;
 
@@ -208,7 +242,6 @@ pub async fn edit_employee(
             branches => catalog.branches,
             departments => catalog.departments,
             positions => catalog.positions,
-            roles => catalog.roles,
         },
     ))
 }
@@ -222,6 +255,23 @@ pub async fn update_employee(
         return Err(laravel::abort(403));
     }
 
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    if !Employee::query()
+        .filter(Employee::id.eq(employee) & Employee::company_id.eq(company_id) & Employee::deleted_at.is_null())
+        .exists()
+        .await?
+    {
+        return Err(laravel::abort(404));
+    }
+
+    if !Branch::query()
+        .filter(Branch::id.eq(input.branch_id) & Branch::company_id.eq(company_id) & Branch::deleted_at.is_null())
+        .exists()
+        .await?
+    {
+        return Err(laravel::abort(422));
+    }
+
     update_employee_full(
         employee,
         UpdateEmployeeInput {
@@ -233,7 +283,6 @@ pub async fn update_employee(
             department_id: input.department_id,
             position_id: input.position_id,
             is_active: input.is_active,
-            role_id: input.role_id,
         },
     )
     .await?;
@@ -249,16 +298,26 @@ pub async fn toggle_employee(
         return Err(laravel::abort(403));
     }
 
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    if !Employee::query()
+        .filter(Employee::id.eq(employee) & Employee::company_id.eq(company_id) & Employee::deleted_at.is_null())
+        .exists()
+        .await?
+    {
+        return Err(laravel::abort(404));
+    }
+
     toggle_employee_status(employee).await?;
     Ok(Redirect::back())
 }
 
 pub async fn roles(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "users.manage").await? {
+    if !user_has_permission(user.id, "roles.manage").await? {
         return Err(laravel::abort(403));
     }
 
-    let data = list_roles_and_users_data().await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let data = list_roles_and_users_data(company_id).await?;
     Ok(inertia::render(
         "hr/Roles",
         props! {
@@ -274,11 +333,19 @@ pub async fn update_user_access_handler(
     Params(target_user): Params<Uuid>,
     Valid(input): Valid<UpdateUserAccessForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "users.manage").await? {
+    if !user_has_permission(user.id, "roles.manage").await? {
         return Err(laravel::abort(403));
     }
 
-    update_user_access(target_user, input.role_ids, input.branch_ids, input.default_branch_id).await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    update_user_access(
+        company_id,
+        target_user,
+        input.role_ids,
+        input.branch_ids,
+        input.default_branch_id,
+    )
+    .await?;
     Ok(Redirect::back())
 }
 
@@ -405,10 +472,11 @@ pub async fn toggle_branch(
 }
 
 pub async fn branch_permissions(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "users.manage").await? {
+    if !user_has_permission(user.id, "roles.manage").await? {
         return Err(laravel::abort(403));
     }
-    let data = list_role_permissions_matrix().await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let data = list_role_permissions_matrix(company_id).await?;
     Ok(inertia::render(
         "branches/Permissions",
         props! {
@@ -423,9 +491,10 @@ pub async fn toggle_branch_permission(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<ToggleRolePermissionForm>,
 ) -> laravel::Result<Redirect> {
-    if !user_has_permission(user.id, "users.manage").await? {
+    if !user_has_permission(user.id, "roles.manage").await? {
         return Err(laravel::abort(403));
     }
-    toggle_role_permission(input.role_id, input.permission_id).await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    toggle_role_permission(company_id, input.role_id, input.permission_id).await?;
     Ok(Redirect::back())
 }

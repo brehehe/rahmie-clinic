@@ -583,13 +583,13 @@ export default function InventoryStocks({
                 <form onSubmit={handlePurchaseSubmit} className="space-y-4">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         <SelectSearch
-                            label="Gudang Penerima *"
+                            label="Gudang Penerima"
                             value={poWarehouseId}
                             onChange={setPoWarehouseId}
                             options={warehouses.map((w) => ({ value: w.id, label: w.name }))}
                         />
                         <SelectSearch
-                            label="Supplier *"
+                            label="Supplier"
                             value={poSupplierId}
                             onChange={setPoSupplierId}
                             options={suppliers.map((s) => ({ value: s.id, label: `${s.code} — ${s.name}` }))}

@@ -1,7 +1,9 @@
 # 11 — Ecommerce & CMS
 
+Order admin memakai produk aktif dan harga master perusahaan. Pembayaran dicatat manual sebelum order dikemas dan dikirim. Pengiriman memerlukan nomor resi. Alokasi stok dan settlement gateway mengikuti keputusan F02-06 yang tercatat pada [audit fitur](../02-new/02-audit-fitur-dan-gap.md).
+
 ## 1. Tujuan Modul
-Mengelola alokasi stok gudang untuk etalase online, pencatatan serta pemrosesan order online (pembayaran & resi pengiriman), serta pengelolaan konten CMS (banner, artikel, dan halaman promo).
+Admin mencatat alokasi, order online, status dan resi secara manual, serta mengelola konten CMS. Order manual belum mengubah ledger stok atau membuat settlement POS. Lihat F02-06 pada [audit Fase 02](../02-new/02-audit-fitur-dan-gap.md).
 
 ## 2. Daftar Submenu & Rute
 | Submenu | Rute Utama | Halaman / Aksi Pendukung |

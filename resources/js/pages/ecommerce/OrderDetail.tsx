@@ -42,8 +42,16 @@ export default function OnlineOrderDetailView({
     const [trackingNumber, setTrackingNumber] = useState(order.trackingNumber ?? '');
     const [submitting, setSubmitting] = useState(false);
 
+    const fulfillmentSteps = ['pending', 'packing', 'shipped', 'delivered'];
+    const currentStep = fulfillmentSteps.indexOf(order.fulfillmentStatus);
+    const canSave =
+        (fulfillmentStatus === 'pending' || paymentStatus === 'paid') &&
+        (!['shipped', 'delivered'].includes(fulfillmentStatus) || Boolean(trackingNumber.trim())) &&
+        (paymentStatus !== 'cancelled' || !trackingNumber.trim());
+
     const handleUpdate = (e: React.FormEvent) => {
         e.preventDefault();
+        if (!canSave) return;
         setSubmitting(true);
         router.post(
             `/ecommerce/orders/${order.id}/status`,
@@ -127,10 +135,14 @@ export default function OnlineOrderDetailView({
                 className="mb-5 grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-12 sm:items-end"
             >
                 <div className="sm:col-span-3">
-                    <label className="mb-1 block text-xs font-medium text-slate-700">Status Pembayaran</label>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Pembayaran Tercatat Manual</label>
                     <select
                         value={paymentStatus}
-                        onChange={(e) => setPaymentStatus(e.target.value)}
+                        onChange={(e) => {
+                            setPaymentStatus(e.target.value);
+                            if (e.target.value !== 'paid') setFulfillmentStatus(order.fulfillmentStatus);
+                        }}
+                        disabled={order.paymentStatus !== 'pending'}
                         className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
                     >
                         <option value="pending">Pending</option>
@@ -143,12 +155,24 @@ export default function OnlineOrderDetailView({
                     <select
                         value={fulfillmentStatus}
                         onChange={(e) => setFulfillmentStatus(e.target.value)}
+                        disabled={paymentStatus !== 'paid'}
                         className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
                     >
-                        <option value="pending">Menunggu</option>
-                        <option value="packing">Dikemas (Packing)</option>
-                        <option value="shipped">Dikirim (Shipped)</option>
-                        <option value="delivered">Diterima (Delivered)</option>
+                        <option value="pending" disabled={currentStep !== 0}>
+                            Menunggu
+                        </option>
+                        <option value="packing" disabled={currentStep === -1 || 1 < currentStep || 1 > currentStep + 1}>
+                            Dikemas (Packing)
+                        </option>
+                        <option value="shipped" disabled={currentStep === -1 || 2 < currentStep || 2 > currentStep + 1}>
+                            Dikirim (Shipped)
+                        </option>
+                        <option
+                            value="delivered"
+                            disabled={currentStep === -1 || 3 < currentStep || 3 > currentStep + 1}
+                        >
+                            Diterima (Delivered)
+                        </option>
                     </select>
                 </div>
                 <div className="sm:col-span-4">
@@ -160,7 +184,7 @@ export default function OnlineOrderDetailView({
                     />
                 </div>
                 <div className="sm:col-span-2">
-                    <Button type="submit" className="w-full" disabled={submitting}>
+                    <Button type="submit" className="w-full" disabled={submitting || !canSave}>
                         {submitting ? 'Menyimpan...' : 'Update Status'}
                     </Button>
                 </div>

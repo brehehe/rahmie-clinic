@@ -1,13 +1,24 @@
 export interface PosInvoiceItemRow {
     id: string;
+    sourceId: string;
+    compoundQuantityLimit?: number | null;
+    prescribedQuantity?: number | null;
+    invoiceNumber?: string;
+    pharmacyOrderId?: string | null;
+    catalogProductId?: string | null;
+    requiresPrescription?: boolean;
     itemType: string;
     description: string;
     qty: number;
     unitPrice: number;
     discountAmount: number;
+    discountLabel?: string | null;
     lineTotal: number;
     isCompounded?: boolean;
     detailSubtitle?: string | null;
+    billingNote?: string | null;
+    prescriptionItem?: PosPrescriptionItemSummary | null;
+    ingredientPlan?: { ingredients: { productId: string; name: string; qty: number }[]; approved: boolean } | null;
 }
 
 export interface PosPaymentRow {
@@ -26,6 +37,9 @@ export interface PosDepositOption {
     label: string;
     serviceType: string;
     balance: number;
+    remainingQty: number;
+    plannedForVisit?: boolean;
+    plannedQty?: number | null;
 }
 
 export interface PosPrescriptionIngredient {
@@ -67,9 +81,11 @@ export interface PosTreatmentSummary {
     executorName: string | null;
     instructions: string | null;
     subtotal: number;
+    unitPrice?: number;
 }
 
 export interface PosInvoiceRow {
+    poliName: string | null;
     id: string;
     invoiceNumber: string;
     patientId: string | null;
@@ -83,11 +99,29 @@ export interface PosInvoiceRow {
     grandTotal: number;
     paidAmount: number;
     remainingAmount: number;
+    itemsEditable: boolean;
     status: string;
     issuedAt: string;
     items: PosInvoiceItemRow[];
+    relatedInvoiceItems?: PosInvoiceItemRow[];
+    pharmacyOrders?: {
+        id: string;
+        billNumber: string;
+        saleType: string;
+        editable: boolean;
+        prescriptionConfirmed: boolean;
+    }[];
+    visitBilling?: {
+        invoiceTotal: number;
+        billedTreatmentTotal: number;
+        billedPrescriptionTotal: number;
+        otherTotal: number;
+        unbilledTreatmentTotal: number;
+        unbilledTreatmentCount: number;
+    } | null;
     payments: PosPaymentRow[];
     deposits: PosDepositOption[];
+    reward: { balance: number; maxAmount: number } | null;
     prescription?: PosPrescriptionSummary | null;
     visitTreatments?: PosTreatmentSummary[];
 }
@@ -97,6 +131,7 @@ export interface PosSessionInfo {
     openedAt: string;
     openingCash: number;
     cashCollected: number;
+    cashRefunded: number;
     nonCashCollected: number;
     expectedCash: number;
 }
@@ -163,7 +198,15 @@ export interface PosPagination {
     page: number;
     perPage: number;
     hasMore: boolean;
-    estimatedTotal: number;
+}
+
+export interface PosBillingFilters {
+    search: string | null;
+    status: string | null;
+    start_date: string | null;
+    end_date: string | null;
+    poli: string | null;
+    source: string | null;
 }
 
 export interface PosPageProps {
@@ -179,11 +222,13 @@ export interface PosPageProps {
     summary: PosSummary;
     branchName: string;
     cashierName: string;
-    filters: { search: string | null; status: string | null };
+    filters: PosBillingFilters;
+    billingPolis: string[];
 }
 
 export type PosWindowKey =
     | 'cashier'
+    | 'daily-report'
     | 'shift-list'
     | 'printer-manager'
     | 'master-pos'

@@ -4,6 +4,13 @@ export interface PharmacyOrderItemDetail {
     productName: string;
     qty: number;
     unitPrice: number;
+    availableStock?: number | null;
+    prescriptionItemId?: string | null;
+    ingredientPlan?: {
+        ingredients: { productId: string; name: string; qty: number; strength?: string | null }[];
+        approved: boolean;
+    } | null;
+    preparationDetails?: { dosageForm: string; dosageInstruction: string; notes: string | null } | null;
     subtotal: number;
 }
 
@@ -26,6 +33,8 @@ export interface PharmacyPrescriptionIngredient {
     name: string;
     strength: string | null;
     qty: string | null;
+    availableStock?: number | null;
+    catalogPrice?: number | null;
 }
 
 export interface PharmacyPrescriptionDetail {
@@ -48,8 +57,19 @@ export interface PharmacyTreatmentDetail {
     id: string;
     treatmentName: string;
     qty: number;
+    unitPrice: number;
     subtotal: number;
     status: string;
+    billed: boolean;
+}
+
+export interface PharmacyVisitBilling {
+    invoiceTotal: number;
+    billedTreatmentTotal: number;
+    billedPrescriptionTotal: number;
+    otherTotal: number;
+    unbilledTreatmentTotal: number;
+    unbilledTreatmentCount: number;
 }
 
 export interface PharmacyOrderDetailData {
@@ -68,6 +88,7 @@ export interface PharmacyOrderDetailData {
     createdAt: string;
     canEdit: boolean;
     canHandover: boolean;
+    prescriptionConfirmed: boolean;
     items: PharmacyOrderItemDetail[];
     invoice: PharmacyInvoiceInfo | null;
     handover: PharmacyHandoverInfo | null;
@@ -76,6 +97,7 @@ export interface PharmacyOrderDetailData {
     prescriptionNotes?: string | null;
     prescriptionItems?: PharmacyPrescriptionDetail[];
     visitTreatments?: PharmacyTreatmentDetail[];
+    visitBilling?: PharmacyVisitBilling | null;
 }
 
 export interface ProductCatalogOption {
@@ -84,6 +106,7 @@ export interface ProductCatalogOption {
     name: string;
     unit: string;
     sellPrice: number;
+    availableStock: number;
 }
 
 export interface PatientOption {

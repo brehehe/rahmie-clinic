@@ -248,16 +248,16 @@ async fn expired_batches_are_never_sold() -> laravel::Result<()> {
 
     app.scope(async || -> laravel::Result<()> {
         let (_maker, checker, branch, warehouse, product) = setup().await?;
-        // A single expired batch holding all available stock.
+        // A single batch holds all available stock and expires after billing.
         let batch = laravel::model::create!(ProductBatch {
             product_id: product.id,
-            batch_number: "EXPIRED-1".to_string(),
-            expired_date: Some(laravel::time::civil::Date::constant(2020, 1, 1)),
+            batch_number: "EXPIRING-1".to_string(),
+            expired_date: Some(laravel::time::civil::Date::constant(2099, 1, 1)),
             cost_price: Decimal::from(1000),
         })
         .await?;
         let product_id = product.id;
-        // Drain every warehouse so the expired batch is the only stock left.
+        // Drain the other stock so only this batch can satisfy the invoice.
         laravel::db::query!("UPDATE product_stocks SET on_hand_qty = 0 WHERE product_id = {product_id}")
             .update()
             .await?;
@@ -270,24 +270,27 @@ async fn expired_batches_are_never_sold() -> laravel::Result<()> {
         })
         .await?;
 
-        // Selling it must fail because the only batch is expired.
-        let sale = app::actions::pos::create_pos_invoice(
-            branch.id,
-            checker.id,
-            None,
-            vec![app::actions::pos::PosInvoiceLineInput {
-                item_type: "pharmacy".to_string(),
-                source_id: product.id,
-                description: product.name.clone(),
-                qty: 1,
-                discount_amount: None,
-                discount_reason: None,
-            }],
-        )
-        .await;
-        assert!(sale.is_ok(), "invoice creation does not touch stock yet");
+        let line = || app::actions::pos::PosInvoiceLineInput {
+            item_type: "pharmacy".to_string(),
+            source_id: product.id,
+            description: product.name.clone(),
+            qty: 1,
+            discount_amount: None,
+            discount_reason: None,
+        };
+        let invoice = app::actions::pos::create_pos_invoice(branch.id, checker.id, None, vec![line()]).await?;
 
-        let invoice = sale.unwrap();
+        let batch_id = batch.id;
+        laravel::db::query!("UPDATE product_batches SET expired_date = DATE '2020-01-01' WHERE id = {batch_id}")
+            .update()
+            .await?;
+        assert!(
+            app::actions::pos::create_pos_invoice(branch.id, checker.id, None, vec![line()])
+                .await
+                .is_err(),
+            "a new invoice must not offer expired stock"
+        );
+
         open_shift(&branch.id, &checker.id).await?;
         let paid =
             app::actions::pharmacy_pos::process_invoice_payment(app::actions::pharmacy_pos::ProcessPaymentInput {
@@ -303,6 +306,38 @@ async fn expired_batches_are_never_sold() -> laravel::Result<()> {
             })
             .await;
         assert!(paid.is_err(), "expired batch must not be deducted/sold");
+        laravel::db::query!("UPDATE product_batches SET expired_date = DATE '2099-01-01' WHERE id = {batch_id}")
+            .update().await?;
+        app::actions::pharmacy_pos::process_invoice_payment(app::actions::pharmacy_pos::ProcessPaymentInput {
+            invoice_id: invoice.id,
+            branch_id: branch.id,
+            cashier_id: checker.id,
+            payment_method: "cash".into(),
+            amount: invoice.grand_total.clone(),
+            cash_received: Some(invoice.grand_total.clone()),
+            reference_no: None,
+            idempotency_key: "inv-handover".into(),
+            deposit_id: None,
+        }).await?;
+        let order_id: laravel::str::Uuid = laravel::db::query!(
+            "SELECT poi.pharmacy_order_id FROM pharmacy_order_items poi JOIN invoice_items ii ON ii.source_id = poi.id
+             WHERE ii.invoice_id = {invoice.id}"
+        ).scalar().await?.expect("a paid POS product must appear in the pharmacy queue");
+        let stock = || async {
+            laravel::db::query!(
+                "SELECT on_hand_qty FROM product_stocks WHERE product_batch_id = {batch_id} AND warehouse_id = {warehouse.id}"
+            ).scalar::<i32>().await
+        };
+        assert_eq!(stock().await?, Some(5), "payment must not deduct stock");
+        laravel::db::query!("UPDATE product_batches SET expired_date = DATE '2020-01-01' WHERE id = {batch_id}")
+            .update().await?;
+        assert!(app::actions::pharmacy_pos::handover_pharmacy_order(order_id, branch.id, checker.id, None).await.is_err());
+        assert_eq!(stock().await?, Some(5), "failed handover must not deduct stock");
+        laravel::db::query!("UPDATE product_batches SET expired_date = DATE '2099-01-01' WHERE id = {batch_id}")
+            .update().await?;
+        app::actions::pharmacy_pos::handover_pharmacy_order(order_id, branch.id, checker.id, None).await?;
+        assert_eq!(stock().await?, Some(4), "handover must deduct the sold item once");
+
 
         Ok(())
     })

@@ -535,19 +535,19 @@ pub async fn create_member_discount(
     discount_value: Decimal,
     min_spend: Decimal,
 ) -> laravel::Result<Uuid> {
-    let clean_tier = membership_tier.trim().to_string();
-    if clean_tier.is_empty() {
+    let clean_tier = membership_tier.trim().to_ascii_lowercase();
+    let ttype = target_type.as_str();
+    let dtype = discount_type.as_str();
+    if !matches!(clean_tier.as_str(), "anggota" | "keluarga" | "reseller")
+        || !matches!(ttype, "all" | "product" | "treatment")
+        || !matches!(dtype, "nominal" | "percent")
+        || min_spend < Decimal::from(0)
+        || discount_value <= Decimal::from(0)
+        || (dtype == "percent" && discount_value > Decimal::from(100))
+    {
         return Err(laravel::abort(422));
     }
-    let ttype = match target_type.as_str() {
-        "product" | "treatment" => target_type.as_str(),
-        _ => "all",
-    };
-    let dtype = if discount_type == "nominal" {
-        "nominal"
-    } else {
-        "percent"
-    };
+
     let id = laravel::str::uuid7();
     let now = laravel::now();
 

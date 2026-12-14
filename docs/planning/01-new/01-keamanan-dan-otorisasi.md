@@ -124,4 +124,4 @@ Catatan perilaku:
 
 - `super_admin` tidak lagi mendapat `treatments.execute`; pelaksanaan tindakan tetap milik role klinis.
 - Role tanpa baris `ROLE_MATRIX` dibersihkan grant lamanya oleh seeder (idempoten).
-- Foto lama `/uploads/clinical/...` dipindah ke disk privat saat pertama dibaca.
+- Fase 01 memakai salin saat dibaca. Fase 02 menggantinya dengan [perintah migrasi deployment](../../technical/SECURITY.md#foto-klinis) yang memverifikasi file privat lalu menghapus sumber publik.

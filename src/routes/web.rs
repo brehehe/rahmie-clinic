@@ -3,12 +3,13 @@ use laravel::http::middleware::{PreventRequestForgery, Throttle};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    auth, branch_switches, clinical, dashboard, deposits, ecommerce, finance, hr, inventory, marketing, patients,
-    pharmacy, pos, refunds, registrations, reports, treatments, welcome,
+    auth, branch_switches, clinical, dashboard, deposits, ecommerce, finance, hr, inventory, marketing, patient_visits,
+    patients, pharmacy, pos, refunds, registrations, reports, treatments, welcome,
 };
 
 pub fn routes(route: &mut Router) {
     route.get("/", welcome::show);
+    route.get("/uploads/clinical/{*path}", async || laravel::abort(404));
 
     route.get("/login", auth::show_login);
     route
@@ -23,10 +24,12 @@ pub fn routes(route: &mut Router) {
         auth_routes.get("/patients", patients::index);
         auth_routes.get("/patients/membership", patients::membership);
         auth_routes.get("/patients/rewards", patients::rewards);
+        auth_routes.get("/patients/history", patient_visits::index);
         auth_routes.post("/patients", patients::store);
         auth_routes.post("/patients/{patient}/membership", patients::update_membership);
 
         auth_routes.get("/registrations", registrations::index);
+        auth_routes.get("/registrations/history", registrations::history);
         auth_routes.post("/registrations", registrations::store);
         auth_routes.post("/registrations/{visit}/call", registrations::call);
         auth_routes.post("/registrations/duty-sessions", registrations::store_duty_session);
@@ -61,6 +64,7 @@ pub fn routes(route: &mut Router) {
         auth_routes.get("/pharmacy/orders", pharmacy::index);
         auth_routes.get("/pharmacy/orders/{pharmacy_order}", pharmacy::show_order);
         auth_routes.get("/pharmacy/orders/{pharmacy_order}/edit", pharmacy::edit_order);
+        auth_routes.post("/pharmacy/orders/{pharmacy_order}/compound", pharmacy::update_compound);
         auth_routes.post("/pharmacy/orders/{pharmacy_order}/update", pharmacy::update_order);
         auth_routes.get("/pharmacy/direct-sales", pharmacy::direct_sales);
         auth_routes.get("/pharmacy/direct-sales/create", pharmacy::create_direct_sale);
@@ -72,17 +76,29 @@ pub fn routes(route: &mut Router) {
         auth_routes.post("/pharmacy/direct-sales", pharmacy::store_direct_sale);
         auth_routes.get("/pharmacy/handovers", pharmacy::handovers);
         auth_routes.get("/pharmacy/handovers/{pharmacy_order}", pharmacy::show_handover);
+        auth_routes.post(
+            "/pharmacy/orders/{pharmacy_order}/ingredient-approval",
+            pharmacy::store_ingredient_approval,
+        );
         auth_routes.post("/pharmacy/orders/{pharmacy_order}/handover", pharmacy::store_handover);
 
         auth_routes.get("/pos", pos::index);
         auth_routes.get("/pos/reports/data", pos::report_data);
+        auth_routes.get("/pos/reports/daily", pos::daily_report);
         auth_routes.post("/pos/reports/pdf-export", pos::dispatch_report_pdf);
         auth_routes.get("/pos/reports/pdf-export/{export_id}/status", pos::report_pdf_status);
         auth_routes.get("/pos/reports/pdf-export/{export_id}/download", pos::download_report_pdf);
         auth_routes.post("/pos/invoices", pos::store_invoice);
         auth_routes.post("/pos/invoices/{invoice}/update", pos::update_invoice);
+        auth_routes.post("/pos/invoices/{invoice}/visit-treatments", pos::store_visit_treatments);
+        auth_routes.post("/pos/invoices/{invoice}/items", pos::revise_line);
+        auth_routes.post(
+            "/pos/invoices/{invoice}/pharmacy-orders/{pharmacy_order}",
+            pos::revise_order_items,
+        );
         auth_routes.post("/pos/invoices/{invoice}/void", pos::void_invoice);
         auth_routes.post("/pos/invoices/{invoice}/pay", pos::store_payment);
+        auth_routes.get("/pos/refunds", refunds::index);
         auth_routes.post("/pos/refunds", refunds::store);
         auth_routes.post("/pos/refunds/{refund}/approve", refunds::approve);
         auth_routes.post("/pos/sessions/open", pos::open_session);
@@ -90,6 +106,7 @@ pub fn routes(route: &mut Router) {
         auth_routes.post("/pos/deposits", deposits::store);
 
         auth_routes.get("/finance/deposits", deposits::index);
+        auth_routes.get("/finance/deposits/patients", deposits::patient_options);
         auth_routes.post("/finance/deposits", deposits::store);
         auth_routes.get("/finance/incomes", finance::incomes);
         auth_routes.post("/finance/incomes", finance::store_income);

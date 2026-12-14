@@ -96,7 +96,12 @@ export default function FinanceReport({
             key: 'entryType',
             header: 'Jenis',
             render: (r) => (
-                <StatusBadge label={r.entryType} tone={r.entryType === 'Pemasukan' ? 'success' : 'danger'} />
+                <StatusBadge
+                    label={r.entryType}
+                    tone={
+                        r.entryType === 'Pemasukan' ? 'success' : r.entryType === 'Pengeluaran' ? 'danger' : 'neutral'
+                    }
+                />
             ),
         },
         {
@@ -111,8 +116,17 @@ export default function FinanceReport({
             header: 'Nominal',
             align: 'right',
             render: (r) => (
-                <strong className={r.entryType === 'Pemasukan' ? 'text-emerald-700' : 'text-rose-600'}>
-                    {r.entryType === 'Pemasukan' ? '+' : '-'} <Money amount={r.amount} />
+                <strong
+                    className={
+                        r.entryType === 'Pemasukan'
+                            ? 'text-emerald-700'
+                            : r.entryType === 'Pengeluaran'
+                              ? 'text-rose-600'
+                              : ''
+                    }
+                >
+                    {r.entryType === 'Pemasukan' ? '+' : r.entryType === 'Pengeluaran' ? '-' : ''}{' '}
+                    <Money amount={r.amount} />
                 </strong>
             ),
         },

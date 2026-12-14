@@ -99,7 +99,9 @@ export default function CashierReport({
         {
             key: 'paymentMethod',
             header: 'Metode Pembayaran',
-            render: (r) => <span className="font-semibold uppercase">{r.paymentMethod}</span>,
+            render: (r) => (
+                <span className="font-semibold uppercase">{r.paymentMethod.replace(/reward/i, 'Saldo Anggota')}</span>
+            ),
         },
         { key: 'txCount', header: 'Jumlah Transaksi', align: 'right', render: (r) => formatNumber(r.txCount) },
         {

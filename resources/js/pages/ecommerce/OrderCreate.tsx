@@ -7,7 +7,6 @@ import { PageHeader } from '@/components/layout/page-header';
 import { Money } from '@/components/shared/money';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { formatThousandsId, parseDigitsId } from '@/lib/formatters';
 
 interface ProductOption {
     id: string;
@@ -38,7 +37,7 @@ export default function OnlineOrderCreate({ products }: { products: ProductOptio
             {
                 customer_name: customerName.trim(),
                 customer_phone: customerPhone.trim(),
-                items: lines,
+                items: lines.map(({ product_id, qty }) => ({ product_id, qty })),
             },
             {
                 onSuccess: () => toast.success('Order online berhasil dibuat.'),
@@ -143,22 +142,10 @@ export default function OnlineOrderCreate({ products }: { products: ProductOptio
                                 />
                             </div>
                             <div className="sm:col-span-3">
-                                <label className="mb-1 block text-xs font-medium text-slate-700">
-                                    Harga Satuan (Rp)
-                                </label>
-                                <input
-                                    type="text"
-                                    inputMode="numeric"
-                                    value={formatThousandsId(line.unit_price)}
-                                    onChange={(e) =>
-                                        setLines((prev) =>
-                                            prev.map((row, i) =>
-                                                i === idx ? { ...row, unit_price: parseDigitsId(e.target.value) } : row,
-                                            ),
-                                        )
-                                    }
-                                    className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-sm"
-                                />
+                                <span className="mb-1 block text-xs font-medium text-slate-700">Harga Master</span>
+                                <p className="flex h-10 items-center text-sm">
+                                    <Money amount={line.unit_price} />
+                                </p>
                             </div>
                             <div className="sm:col-span-1 flex justify-end">
                                 {lines.length > 1 && (

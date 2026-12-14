@@ -1,5 +1,3 @@
-use std::str::FromStr;
-
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
@@ -91,7 +89,6 @@ pub struct OnlineOrderDetailData {
 pub struct CreateOnlineOrderLine {
     pub product_id: Uuid,
     pub qty: i32,
-    pub unit_price: Decimal,
 }
 
 #[derive(Debug, Serialize)]
@@ -440,19 +437,28 @@ pub async fn create_online_order(
     }
 
     let order_id = laravel::str::uuid7();
-    let ts = laravel::now().to_string();
-    let suffix: String = ts.chars().filter(|c| c.is_ascii_digit()).rev().take(6).collect();
-    let order_number = format!("OL-{suffix}");
+    let order_number = format!("OL-{:X}", order_id.simple());
     let now = laravel::now();
 
-    let mut total_f = 0.0_f64;
-    for l in &items {
-        let pf: f64 = l.unit_price.to_string().parse().unwrap_or(0.0);
-        total_f += pf * f64::from(l.qty);
-    }
-    let grand_total = Decimal::from_str(&format!("{total_f:.2}")).unwrap_or_else(|_| Decimal::from(0));
-
     db::transaction(async |tx| {
+        let product_ids: Vec<_> = items.iter().map(|line| line.product_id).collect();
+        let products = crate::models::Product::query()
+            .filter(crate::models::Product::id.is_in(product_ids) & crate::models::Product::company_id.eq(company_id)
+                & crate::models::Product::is_active.eq(true) & crate::models::Product::deleted_at.is_null())
+            .get()
+            .await?
+            .into_iter()
+            .map(|product| (product.id, product))
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut priced = Vec::with_capacity(items.len());
+        let mut grand_total = Decimal::from(0);
+        for line in items {
+            let product = products.get(&line.product_id).ok_or_else(|| laravel::abort(404))?;
+            let subtotal = product.sell_price.clone() * Decimal::from(line.qty);
+            grand_total += subtotal.clone();
+            priced.push((product, line.qty, subtotal));
+        }
+
         db::query!(
             tx,
             "INSERT INTO online_orders (
@@ -467,23 +473,12 @@ pub async fn create_online_order(
         .update()
         .await?;
 
-        for line in items {
+        for (product, qty, subtotal) in priced {
             let item_id = laravel::str::uuid7();
-            let pid = line.product_id;
-            let prod_name: String = db::query!(tx, "SELECT name FROM products WHERE id = {pid}")
-                .scalar()
-                .await?
-                .unwrap_or_else(|| "Produk".to_string());
-            let pf: f64 = line.unit_price.to_string().parse().unwrap_or(0.0);
-            let sub = Decimal::from_str(&format!("{:.2}", pf * f64::from(line.qty)))
-                .unwrap_or_else(|_| Decimal::from(0));
-            let qty = line.qty;
-            let unit_price = line.unit_price;
-
             db::query!(
                 tx,
                 "INSERT INTO online_order_items (id, online_order_id, product_id, product_name, qty, unit_price, subtotal)
-                 VALUES ({item_id}, {order_id}, {pid}, {prod_name}, {qty}, {unit_price}, {sub})"
+                 VALUES ({item_id}, {order_id}, {product.id}, {product.name}, {qty}, {product.sell_price}, {subtotal})"
             )
             .update()
             .await?;
@@ -559,28 +554,68 @@ pub async fn update_online_order_status(
     fulfillment_status: Option<String>,
     tracking_number: Option<String>,
 ) -> laravel::Result<()> {
-    let now = laravel::now();
-    let clean_resi = tracking_number
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let clean_resi = tracking_number.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
-    let updated = db::query!(
-        "UPDATE online_orders
-         SET payment_status = COALESCE({payment_status}, payment_status),
-             fulfillment_status = COALESCE({fulfillment_status}, fulfillment_status),
-             tracking_number = COALESCE({clean_resi}, tracking_number),
-             updated_at = {now}
-         WHERE id = {order_id} AND company_id = {company_id}"
-    )
-    .update()
-    .await?;
+    db::transaction(async |tx| {
+        let order = db::query!(
+            tx,
+            "SELECT payment_status, fulfillment_status, tracking_number
+             FROM online_orders WHERE id = {order_id} AND company_id = {company_id} FOR UPDATE"
+        )
+        .select()
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| laravel::abort(404))?;
+        let current_payment: String = order.try_get("payment_status")?;
+        let current_fulfillment: String = order.try_get("fulfillment_status")?;
+        let current_tracking: Option<String> = order.try_get("tracking_number")?;
+        let payment = payment_status.as_deref().unwrap_or(&current_payment);
+        let fulfillment = fulfillment_status.as_deref().unwrap_or(&current_fulfillment);
 
-    if updated == 0 {
-        return Err(laravel::abort(404));
-    }
-    Ok(())
+        if !matches!(payment, "pending" | "paid" | "cancelled")
+            || !matches!(fulfillment, "pending" | "packing" | "shipped" | "delivered")
+        {
+            return Err(laravel::abort(422));
+        }
+        if current_payment != payment && current_payment != "pending" {
+            return Err(laravel::abort(409));
+        }
+        if current_fulfillment != fulfillment
+            && !matches!(
+                (current_fulfillment.as_str(), fulfillment),
+                ("pending", "packing") | ("packing", "shipped") | ("shipped", "delivered")
+            )
+        {
+            return Err(laravel::abort(409));
+        }
+        if fulfillment != "pending" && payment != "paid" {
+            return Err(laravel::abort(409));
+        }
+
+        let tracking = clean_resi
+            .or(current_tracking.as_deref())
+            .filter(|tracking| !tracking.trim().is_empty());
+        if matches!(fulfillment, "shipped" | "delivered") && tracking.is_none() {
+            return Err(laravel::abort(422));
+        }
+        if payment == "cancelled" && clean_resi.is_some() {
+            return Err(laravel::abort(409));
+        }
+
+        let now = laravel::now();
+        db::query!(
+            tx,
+            "UPDATE online_orders
+             SET payment_status = {payment}, fulfillment_status = {fulfillment}, tracking_number = {tracking},
+                 updated_at = {now}
+             WHERE id = {order_id} AND company_id = {company_id}"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await
 }
 
 pub async fn list_cms_contents_data(

@@ -4,8 +4,8 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 
 use crate::actions::pharmacy::{
-    UpdatePharmacyOrderInput, UpdatePharmacyOrderLine, get_pharmacy_order_detail, list_direct_sale_catalog,
-    list_pharmacy_orders_data, update_pharmacy_order,
+    UpdatePharmacyOrderInput, UpdatePharmacyOrderLine, get_pharmacy_order_detail, list_pharmacy_orders_data,
+    list_sale_catalog, update_pharmacy_order,
 };
 use crate::actions::pharmacy_pos::{
     DirectSaleInput, DirectSaleLine, create_direct_pharmacy_sale, handover_pharmacy_order,
@@ -63,15 +63,13 @@ pub async fn index(
         return Err(laravel::abort(403));
     }
 
-    let branch_id = active_branch_for_user(&session, &user);
-    if let Some(bid) = branch_id
-        && !user_has_branch_access(user.id, bid).await?
-    {
+    let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(403))?;
+    if !user_has_branch_access(user.id, branch_id).await? {
         return Err(laravel::abort(403));
     }
 
     let data = list_pharmacy_orders_data(
-        branch_id,
+        Some(branch_id),
         filters.search.as_deref(),
         filters.status.as_deref(),
         filters.sale_type.as_deref(),
@@ -102,21 +100,20 @@ pub async fn direct_sales(
         return Err(laravel::abort(403));
     }
 
-    let branch_id = active_branch_for_user(&session, &user);
-    if let Some(bid) = branch_id
-        && !user_has_branch_access(user.id, bid).await?
-    {
+    let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(403))?;
+    if !user_has_branch_access(user.id, branch_id).await? {
         return Err(laravel::abort(403));
     }
 
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
     let (data_res, catalog_res) = tokio::join!(
         list_pharmacy_orders_data(
-            branch_id,
+            Some(branch_id),
             filters.search.as_deref(),
             filters.status.as_deref(),
             Some("direct"),
         ),
-        list_direct_sale_catalog(),
+        list_sale_catalog(company_id, branch_id, false),
     );
     let data = data_res?;
     let catalog = catalog_res?;
@@ -149,14 +146,18 @@ pub async fn handovers(
         return Err(laravel::abort(403));
     }
 
-    let branch_id = active_branch_for_user(&session, &user);
-    if let Some(bid) = branch_id
-        && !user_has_branch_access(user.id, bid).await?
-    {
+    let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(403))?;
+    if !user_has_branch_access(user.id, branch_id).await? {
         return Err(laravel::abort(403));
     }
 
-    let data = list_pharmacy_orders_data(branch_id, filters.search.as_deref(), filters.status.as_deref(), None).await?;
+    let data = list_pharmacy_orders_data(
+        Some(branch_id),
+        filters.search.as_deref(),
+        filters.status.as_deref(),
+        None,
+    )
+    .await?;
 
     Ok(inertia::render(
         "pharmacy/Handovers",
@@ -243,7 +244,8 @@ pub async fn create_direct_sale(Authenticated(user): Authenticated<User>, sessio
         return Err(laravel::abort(403));
     }
 
-    let catalog = list_direct_sale_catalog().await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let catalog = list_sale_catalog(company_id, branch_id, false).await?;
     let branch_name = Branch::query()
         .filter(Branch::id.eq(branch_id) & Branch::deleted_at.is_null())
         .first()
@@ -286,7 +288,8 @@ pub async fn edit_order(Authenticated(user): Authenticated<User>, order: Pharmac
     }
 
     let detail = get_pharmacy_order_detail(order.id, order.branch_id).await?;
-    let catalog = list_direct_sale_catalog().await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let catalog = list_sale_catalog(company_id, order.branch_id, order.prescription_id.is_some()).await?;
     Ok(inertia::render(
         "pharmacy/OrderEdit",
         props! {
@@ -322,7 +325,8 @@ pub async fn edit_direct_sale(Authenticated(user): Authenticated<User>, order: P
     }
 
     let detail = get_pharmacy_order_detail(order.id, order.branch_id).await?;
-    let catalog = list_direct_sale_catalog().await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let catalog = list_sale_catalog(company_id, order.branch_id, false).await?;
     Ok(inertia::render(
         "pharmacy/DirectSaleEdit",
         props! {
@@ -358,6 +362,8 @@ pub async fn update_order(
                 product_id: i.product_id,
                 qty: i.qty,
                 unit_price: i.unit_price,
+                description: None,
+                billing_note: None,
             })
             .collect(),
     })
@@ -386,6 +392,100 @@ pub async fn show_handover(Authenticated(user): Authenticated<User>, order: Phar
             order => detail,
         },
     ))
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct UpdateCompoundInput {
+    pub item_id: Uuid,
+    #[validate(min_value(1))]
+    pub qty: i32,
+    #[validate(max_items(30))]
+    pub ingredients: Option<Vec<CompoundIngredientInput>>,
+    pub details: Option<CompoundDetailsInput>,
+}
+
+#[laravel::input]
+pub struct CompoundIngredientInput {
+    pub product_id: Uuid,
+    #[validate(min_value(1))]
+    pub qty: i32,
+    #[validate(max_length(100))]
+    pub strength: Option<String>,
+}
+
+#[laravel::input]
+pub struct CompoundDetailsInput {
+    #[validate(required, max_length(100))]
+    pub dosage_form: String,
+    #[validate(required, max_length(500))]
+    pub dosage_instruction: String,
+    #[validate(max_length(1000))]
+    pub notes: Option<String>,
+}
+
+pub async fn update_compound(
+    Authenticated(user): Authenticated<User>,
+    order: PharmacyOrder,
+    Valid(input): Valid<UpdateCompoundInput>,
+) -> laravel::Result<Redirect> {
+    crate::actions::rbac::require_permission(user.id, "prescriptions.verify").await?;
+    crate::actions::rbac::require_branch_access(user.id, order.branch_id).await?;
+    let line = laravel::db::query!(
+        "SELECT ii.id, ii.invoice_id, ii.unit_price FROM invoice_items ii
+         JOIN pharmacy_order_items poi ON poi.id = ii.source_id JOIN invoices i ON i.id = ii.invoice_id
+         WHERE poi.id = {input.item_id} AND poi.pharmacy_order_id = {order.id}
+           AND poi.product_id IS NULL AND poi.prescription_item_id IS NOT NULL AND ii.item_type = 'pharmacy'
+           AND i.branch_id = {order.branch_id} AND i.status = 'issued' AND i.paid_amount = 0"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| laravel::abort(404))?;
+    let invoice = crate::models::Invoice::find_or_fail(line.try_get::<Uuid>("invoice_id")?).await?;
+    use crate::actions::pharmacy::{
+        CompoundPreparationChange, CompoundPreparationDetails, CompoundPreparationIngredient,
+    };
+    Box::pin(crate::actions::pos::revise_invoice_line(
+        &invoice,
+        Some(line.try_get("id")?),
+        None,
+        input.qty,
+        line.try_get("unit_price")?,
+        None,
+        None,
+        Some(CompoundPreparationChange {
+            ingredients: input.ingredients.map(|items| {
+                items
+                    .into_iter()
+                    .map(|item| CompoundPreparationIngredient {
+                        product_id: item.product_id,
+                        qty: item.qty,
+                        strength: item.strength,
+                    })
+                    .collect()
+            }),
+            details: input.details.map(|details| CompoundPreparationDetails {
+                dosage_form: details.dosage_form,
+                dosage_instruction: details.dosage_instruction,
+                notes: details.notes,
+            }),
+        }),
+        user.id,
+    ))
+    .await?;
+    Ok(Redirect::back())
+}
+
+pub async fn store_ingredient_approval(
+    Authenticated(user): Authenticated<User>,
+    order: PharmacyOrder,
+) -> laravel::Result<Redirect> {
+    crate::actions::rbac::require_permission(user.id, "prescriptions.verify").await?;
+    crate::actions::rbac::require_branch_access(user.id, order.branch_id).await?;
+    crate::actions::pharmacy::confirm_prescription_billing(&order, user.id).await?;
+    Ok(Redirect::back())
 }
 
 pub async fn store_handover(

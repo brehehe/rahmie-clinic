@@ -150,13 +150,13 @@ export default function PurchaseEdit({
             <form onSubmit={handleSubmit} className="space-y-5 rounded-xl border border-slate-200 bg-white p-5">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <SelectSearch
-                        label="Gudang Penerima *"
+                        label="Gudang Penerima"
                         value={warehouseId}
                         onChange={setWarehouseId}
                         options={warehouses.map((w) => ({ value: w.id, label: w.name }))}
                     />
                     <SelectSearch
-                        label="Supplier *"
+                        label="Supplier"
                         value={supplierId}
                         onChange={setSupplierId}
                         options={suppliers.map((s) => ({ value: s.id, label: `${s.code} — ${s.name}` }))}

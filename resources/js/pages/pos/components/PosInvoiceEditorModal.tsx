@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Modal } from '@/components/ui/modal';
 import { formatRupiah, formatThousandsId, parseDigitsId } from '@/lib/formatters';
-import type { PosCatalogItem, PosInvoiceRow, PosPatientOption } from '../types';
+import type { PosCatalogItem, PosPatientOption } from '../types';
 
 interface DraftLine {
     source_id: string;
@@ -25,15 +25,11 @@ function catalogItemType(item: PosCatalogItem): string {
 
 export function PosInvoiceEditorModal({
     open,
-    mode,
-    invoice,
     catalogItems,
     patients,
     onClose,
 }: {
     open: boolean;
-    mode: 'create' | 'edit';
-    invoice: PosInvoiceRow | null;
     catalogItems: PosCatalogItem[];
     patients: PosPatientOption[];
     onClose: () => void;
@@ -46,38 +42,22 @@ export function PosInvoiceEditorModal({
 
     useEffect(() => {
         if (!open) return;
-        if (mode === 'edit' && invoice) {
-            setPatientId(invoice.patientId ?? '');
-            setLines(
-                invoice.items.map((it) => {
-                    const matched = catalogItems.find((c) => c.name === it.description);
-                    return {
-                        source_id: matched?.id ?? it.id,
-                        item_type: it.itemType,
-                        description: it.description,
-                        unit_price: it.unitPrice,
-                        qty: it.qty,
-                    };
-                }),
-            );
-        } else {
-            setPatientId('');
-            const first = catalogItems[0];
-            setLines(
-                first
-                    ? [
-                          {
-                              source_id: first.id,
-                              item_type: catalogItemType(first),
-                              description: first.name,
-                              unit_price: first.price,
-                              qty: 1,
-                          },
-                      ]
-                    : [],
-            );
-        }
-    }, [open, mode, invoice?.id]);
+        setPatientId('');
+        const first = catalogItems[0];
+        setLines(
+            first
+                ? [
+                      {
+                          source_id: first.id,
+                          item_type: catalogItemType(first),
+                          description: first.name,
+                          unit_price: first.price,
+                          qty: 1,
+                      },
+                  ]
+                : [],
+        );
+    }, [open]);
 
     const patientOptions: SelectSearchOption[] = useMemo(
         () => [
@@ -164,63 +144,38 @@ export function PosInvoiceEditorModal({
         }));
 
         setSubmitting(true);
-        if (mode === 'create') {
-            router.post(
-                '/pos/invoices',
-                {
-                    patient_id: patientId || null,
-                    items: payloadItems,
+        router.post(
+            '/pos/invoices',
+            {
+                patient_id: patientId || null,
+                items: payloadItems,
+            },
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    toast.success('Billing dibuat', 'Tagihan baru siap dibayar di kasir.');
+                    onClose();
                 },
-                {
-                    preserveScroll: true,
-                    onSuccess: () => {
-                        toast.success('Billing dibuat', 'Tagihan baru siap dibayar di kasir.');
-                        onClose();
-                    },
-                    onError: () => {
-                        toast.error('Gagal membuat billing', 'Periksa item dan harga yang dimasukkan.');
-                    },
-                    onFinish: () => setSubmitting(false),
+                onError: () => {
+                    toast.error('Gagal membuat billing', 'Periksa item dan harga yang dimasukkan.');
                 },
-            );
-        } else if (invoice) {
-            router.post(
-                `/pos/invoices/${invoice.id}/update`,
-                { items: payloadItems },
-                {
-                    preserveScroll: true,
-                    onSuccess: () => {
-                        toast.success('Billing diperbarui', `Item pada ${invoice.invoiceNumber} telah disimpan.`);
-                        onClose();
-                    },
-                    onError: () => {
-                        toast.error('Gagal mengubah billing', 'Pastikan tagihan belum dibayar atau dibatalkan.');
-                    },
-                    onFinish: () => setSubmitting(false),
-                },
-            );
-        }
+                onFinish: () => setSubmitting(false),
+            },
+        );
     };
 
     return (
-        <Modal
-            open={open}
-            onClose={onClose}
-            size="lg"
-            title={mode === 'create' ? 'Buat Billing Baru (Kasir)' : `Edit Item Billing — ${invoice?.invoiceNumber}`}
-        >
+        <Modal open={open} onClose={onClose} size="lg" title="Buat Billing Baru (Kasir)">
             <form onSubmit={handleSubmit} className="space-y-4">
-                {mode === 'create' && (
-                    <SelectSearch
-                        label="Pilih Pasien (Opsional)"
-                        options={patientOptions}
-                        value={patientId}
-                        onChange={setPatientId}
-                        placeholder="Cari pasien atau pilih Walk-in..."
-                        createHref="/patients"
-                        createLabel="Tambah Pasien Baru"
-                    />
-                )}
+                <SelectSearch
+                    label="Pilih Pasien (Opsional)"
+                    options={patientOptions}
+                    value={patientId}
+                    onChange={setPatientId}
+                    placeholder="Cari pasien atau pilih Walk-in..."
+                    createHref="/patients"
+                    createLabel="Tambah Pasien Baru"
+                />
 
                 <div className="space-y-2.5">
                     <div className="flex items-center justify-between">
@@ -342,11 +297,7 @@ export function PosInvoiceEditorModal({
                     </span>
                 </div>
 
-                <FormActions
-                    onCancel={onClose}
-                    submitLabel={mode === 'create' ? 'Simpan Billing Baru' : 'Simpan Perubahan'}
-                    submitting={submitting}
-                />
+                <FormActions onCancel={onClose} submitLabel="Simpan Billing Baru" submitting={submitting} />
             </form>
         </Modal>
     );

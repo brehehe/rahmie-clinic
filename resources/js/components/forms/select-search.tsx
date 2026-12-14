@@ -27,6 +27,8 @@ interface SelectSearchProps {
     disabled?: boolean;
     error?: string;
     searchPlaceholder?: string;
+    onSearchChange?: (query: string) => void;
+    emptyResultsLabel?: string;
     onCreateNew?: (initialQuery: string) => void;
     createHref?: string;
     createLabel?: string;
@@ -55,6 +57,8 @@ export function SelectSearch({
     disabled,
     error,
     searchPlaceholder = 'Ketik untuk mencari...',
+    onSearchChange,
+    emptyResultsLabel,
     onCreateNew,
     createHref,
     createLabel = 'Tambah Data Baru',
@@ -109,19 +113,20 @@ export function SelectSearch({
             setTimeout(() => inputRef.current?.focus(), 10);
         } else {
             setQuery('');
+            onSearchChange?.('');
         }
-    }, [open]);
+    }, [open, onSearchChange]);
 
     const selected = useMemo(() => options.find((o) => o.value === value) ?? null, [options, value]);
 
     const filtered = useMemo(() => {
         const q = query.trim().toLowerCase();
-        if (!q) return options;
+        if (!q || onSearchChange) return options;
         return options.filter(
             (o) =>
                 o.label.toLowerCase().includes(q) || (o.description ? o.description.toLowerCase().includes(q) : false),
         );
-    }, [options, query]);
+    }, [options, query, onSearchChange]);
 
     const dropdownNode =
         open && rect && typeof document !== 'undefined'
@@ -148,7 +153,10 @@ export function SelectSearch({
                                   ref={inputRef}
                                   type="search"
                                   value={query}
-                                  onChange={(e) => setQuery(e.target.value)}
+                                  onChange={(e) => {
+                                      setQuery(e.target.value);
+                                      onSearchChange?.(e.target.value);
+                                  }}
                                   placeholder={searchPlaceholder}
                                   className="h-9 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface-muted)]/60 pr-2.5 pl-8 text-sm text-[var(--color-text)] focus:border-[var(--color-primary)] focus:bg-[var(--color-surface)] focus:outline-none"
                               />
@@ -176,7 +184,7 @@ export function SelectSearch({
 
                           {filtered.length === 0 ? (
                               <li className="px-3 py-4 text-center text-xs text-[var(--color-text-muted)]">
-                                  Tidak ditemukan hasil untuk &ldquo;{query}&rdquo;
+                                  {emptyResultsLabel ?? `Tidak ditemukan hasil untuk “${query}”`}
                               </li>
                           ) : (
                               filtered.map((opt) => {

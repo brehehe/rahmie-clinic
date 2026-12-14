@@ -134,12 +134,14 @@ export default function PharmacyHandovers({ orders, summary, branchName, filters
             align: 'right',
             render: (r) => (
                 <div className="flex items-center justify-end gap-2">
-                    <Link
-                        href={`/pharmacy/handovers/${r.id}`}
-                        className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-[var(--color-border)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-muted)]"
-                    >
-                        Detail
-                    </Link>
+                    <PermissionGate permission="prescriptions.dispense">
+                        <Link
+                            href={`/pharmacy/handovers/${r.id}`}
+                            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-[var(--color-border)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-muted)]"
+                        >
+                            Detail
+                        </Link>
+                    </PermissionGate>
                     {r.handoverStatus === 'ready_for_pickup' ? (
                         <PermissionGate permission="prescriptions.dispense">
                             <Button

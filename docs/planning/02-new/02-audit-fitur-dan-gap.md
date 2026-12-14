@@ -1,0 +1,69 @@
+# Audit fitur dan sambungan
+
+Status kode diperiksa terhadap `src/routes/web.rs`, halaman Inertia, handler, action, migrasi, dan tes yang dirujuk. Bukti uji otomatis dan penerimaan operasional dicatat terpisah pada [rencana eksekusi](03-rencana-eksekusi-dan-uat.md).
+
+## Cakupan seluruh menu
+
+1. **Autentikasi, dashboard, cabang, dan akses** · **Ada.** `/login`, `/dashboard`, `/branch-switch`, `/branches` dan `/branches/permissions` menyambungkan sesi, izin, cabang aktif, ringkasan dan pekerjaan per role. `/hr/roles` mengelola penugasan. Audit log ditulis. Halaman pengaturan umum dan penelusuran audit log terpusat masih belum ada. F02-11.
+2. **Pendaftaran, booking, dan monitor** · **Ada.** `/registrations`, `/registrations/bookings`, dan `/queue-display`. Jadwal rutin dan jaga ad-hoc menyediakan opsi petugas. Booking check-in/batal sudah dijaga dari perubahan bersamaan dan waktu tidak valid ditolak. Alur reschedule, no-show, validasi kapasitas, dan pembatalan kunjungan aktif masih parsial. F02-02.
+3. **Pasien, anggota, dan saldo** · **Ada.** `/patients`, `/patients/membership`, dan `/patients/rewards` menampilkan master, posisi, perekomendasi, dan ledger yang ada. Pembuatan pasien dan visit pertama diproses bersama jika diminta. Foto profil belum tersedia. Reward rujukan punya tarif, batas kredit per tagihan, dan koreksi refund yang dikonfigurasi dengan flag mati secara default. Pemakaian saldo anggota dan pengembalian ke saldo asal sudah tersedia. Aktivasi pemakaian menunggu persentase D12. F02-07, F02-09.
+4. **Pemeriksaan, riwayat, dan rekam medis** · **Ada.** `/clinical/queue`, `/clinical/history`, dan `/clinical/visits/{visit}` menampilkan SOAP, resep, order, galeri, serta addendum. Riwayat workspace disaring berdasarkan cabang yang ditugaskan. Surat persetujuan, lampiran addendum, dan foto tindak lanjut setelah finalisasi belum tersedia. F02-01, F02-03, F02-04, F02-07.
+5. **Tindakan, tarif, dan komisi** · **Parsial.** `/treatments/orders`, `/treatments/master`, dan `/treatments/commissions` menyediakan antrean dan penyelesaian, master tindakan, dan laporan. Billing tindakan berjalan pada penyelesaian. Tindakan Wajib Dokter kini memeriksa role dokter aktif di cabang kunjungan. Aturan persetujuan, bayar sebelum tindakan, pemakaian bahan, dan tarif komisi masih terbuka. F02-03, F02-04, F02-08.
+6. **Apotek dan penjualan langsung** · **Ada.** `/pharmacy/orders`, `/pharmacy/direct-sales`, dan `/pharmacy/handovers` menghubungkan order, invoice, pembayaran, dan movement stok. Produk wajib resep ditolak di BP-02. Reservasi, penyelesaian stok kurang setelah lunas, retur fisik, serta produksi racikan belum lengkap. F02-03, F02-05.
+7. **Kasir/POS, shift, pembayaran, refund, dan ekspor** · **Ada.** `/pos` memuat billing, pembayaran sebagian/penuh, metode pembayaran, penggunaan saldo deposit, struk, dan shift. Aksi shift ada pada `/pos/sessions/*`. Menu `/pos/refunds` memilih sumber pembayaran dan menyediakan persetujuan oleh petugas lain. Refund tunai mencatat uang keluar. Refund deposit dan saldo anggota kembali ke mutasi saldo asal. Pratinjau dan hasil tutup shift kini memakai perhitungan Decimal yang sama, termasuk refund tunai pada shift. Laporan dan PDF POS memakai `/pos/reports/*`. Pembayaran gateway, pajak yang terkonfigurasi, serta kebijakan void/refund lengkap masih terbuka. F02-03, F02-05, F02-09.
+8. **Keuangan, deposit, dan paket** · **Parsial.** `/finance/deposits`, `/finance/incomes`, `/finance/expenses`, dan `/reports/finance` mencakup ledger saldo, pemasukan non-POS, persetujuan biaya, dan ringkasan. Paket jual/aktif/pakai sesi, penyimpanan bukti deposit, rekonsiliasi bank, COA/jurnal, dan closing belum tersedia. F02-07, F02-09.
+9. **Persediaan dan pengadaan** · **Ada.** Stok, produk, harga, pemasok, PO, LPB, transfer, opname, serta stok masuk/keluar aktif di `/inventory/*`. Draft PO, approval LPB, penerimaan parsial, batch/expiry, dan mutasi in-transit punya operasi tersendiri. Layar master kategori/gudang, release/write-off karantina, retur pembelian, dan valuasi final belum lengkap. F02-05, F02-12.
+10. **Marketing dan promo** · **Parsial.** `/marketing/events`, `/marketing/event-discounts`, dan `/marketing/member-discounts` menyediakan konfigurasi. Promo event aktif dipakai pada jalur billing. Aturan anggota dapat dipakai pada POS mandiri, penjualan langsung apotek, dan tagihan BP-01 saat flag diaktifkan. Tagihan BP-01 dinilai ulang saat resep atau tindakan berubah sebelum pembayaran. Voucher, stacking, kebijakan transaksi reward lainnya, dan approval diskon manual masih perlu keputusan. F02-09.
+11. **Ecommerce** · **Parsial.** `/ecommerce/allocations`, `/ecommerce/orders`, dan `/ecommerce/cms` menyediakan admin alokasi, order manual berharga master, dan CMS. Alokasi tidak otomatis dikonsumsi order. Status pembayaran manual tidak menjadi settlement kasir. Storefront, checkout publik, gateway, dan fulfilment otomatis belum tersedia. F02-06.
+12. **SDM operasional dan HR terpisah** · **Parsial.** `/hr/employees`, `/hr/roles`, `/hr/schedules`, dan `/branches` mencakup karyawan, akun, jadwal, penempatan. Dashboard antrean memakai konteks cabang dan jadwal/jaga. `/reports/payroll` dan `/reports/attendance` adalah laporan operasional. Roster lengkap, absensi resmi, cuti, payroll, serta pembayaran komisi yang disetujui belum ada. F02-08, F02-10.
+13. **Laporan, unduh, operasi, dan integrasi** · **Ada dengan gap.** `/reports/*` menyediakan laporan sesuai domain. Log ekspor tercatat, PDF POS asinkron tersedia, dan tidak ada pusat unduh lintas modul. `db:verify`, `reports:reconcile`, `exports:prune` dan prosedur restore mendukung operasi. Uji restore gabungan dengan media dan pemeriksaan keselarasan menu/rute perlu dibuktikan. Integrasi WhatsApp, portal pelanggan/booking publik, dan gateway masih konsep. F02-11, F02-12.
+
+## Register pekerjaan
+
+### F02-01 · Foto klinis dan akses riwayat
+
+**Diperbaiki di fase ini.** Foto baru masuk `storage/app/private/clinical`. Foto lama di workspace dipindahkan. Pembacaan memeriksa izin dan cabang sebelum membuka file. Riwayat klinis memfilter penempatan, galeri menampilkan Progress, dan foto rekam medis final tidak bisa ditambah/dihapus melalui endpoint foto. Lingkungan lama harus menjalankan prosedur migrasi saat rilis. Sumber `src/actions/clinical.rs`, `src/http/handlers/clinical.rs`, `src/console/clinical_photos_migrate.rs`.
+
+### F02-02 · Pasien pertama, booking, dan lifecycle antrean
+
+**Sebagian diperbaiki di fase ini.** Pasien dan visit pertama dalam satu transaksi. Check-in mengklaim appointment `scheduled` dalam transaksi yang sama dengan pembuatan visit. Perubahan batal/check-in bersaing atas status yang sama. Sisa pekerjaan meliputi reschedule, no-show, slot, dan batal visit yang sudah punya order atau tagihan. Sumber `src/actions/patients.rs`, `src/actions/registrations.rs`, `src/actions/visits_queue.rs`.
+
+### F02-03 · Handoff SOAP, tindakan, resep, dan invoice
+
+**Perbaikan inti tersedia.** SOAP draft menyimpan rencana yang belum terbit. Finalisasi dan billing resep kini atomik, begitu pula penyelesaian tindakan dan billing. Lock visit dan invoice mengurutkan penerbitan serta pembayaran. Edit order apotek menjaga baris lain pada invoice gabungan. Jika transaksi gagal, petugas dapat mengulangi aksi dari status semula. `db:verify` mendeteksi resep final dan baris tindakan selesai yang putus dari invoice. Perintah `clinical:reconcile-billing` menampilkan tautan per kunjungan dan memulihkan satu tindakan yang memenuhi syarat dari snapshot. Baris parsial, resep lama, dan kasus yang mungkin sudah dibayar di POS masuk pemeriksaan manual. D02 masih diperlukan untuk waktu pembayaran tindakan. Lihat [prosedur rekonsiliasi](03-rencana-eksekusi-dan-uat.md#rekonsiliasi-tagihan-lama-per-kunjungan). Sumber `src/actions/clinical.rs`, `src/actions/treatments.rs`, `src/actions/pharmacy_pos.rs`, `src/actions/pharmacy.rs`.
+
+### F02-04 · Penutupan visit dan koreksi
+
+**Sebagian diperbaiki.** Pembayaran dan serah terima menggunakan pemeriksaan yang sama terhadap seluruh visit. Order tindakan harus selesai, baris tindakan selesai harus memiliki invoice lunas, tagihan aktif harus lunas, dan resep serta order apotek harus selesai atau dibatalkan. Konsultasi tanpa dokumen penagihan tetap `examined`. Sisa keputusan mencakup konsultasi saja, nilai nol, batal, dan pembukaan kembali dengan audit. Sumber `src/models/visit.rs`, `src/actions/pharmacy_pos.rs`, `src/actions/treatments.rs`.
+
+### F02-05 · Stok, bayar, handover, dan retur
+
+**Prioritas 1 · Parsial.** POS menampilkan dan mengecek stok layak jual cabang, dengan aturan yang sama seperti apotek. Stok produk biasa dipotong ketika invoice lunas, sementara bahan racikan dipotong saat penyerahan. Order belum membuat reservasi. Refund finansial dan pergerakan fisik barang belum tersambung. Kunci keputusan D22/D24–D27 untuk persediaan order lunas, partial handover, retur per batch, dan tindak lanjut karantina. Sumber `src/actions/pharmacy_pos.rs`, `src/actions/refunds.rs`, `src/actions/inventory.rs`.
+
+### F02-06 · Sambungan ecommerce ke stok dan settlement
+
+**Prioritas 2 · Parsial.** Order admin memakai produk aktif dan harga master perusahaan. Total dihitung dengan Decimal dan nomor memakai ID unik. Status pencatatan manual diperiksa sebelum maju dari menunggu ke dikemas, dikirim dengan resi, dan diterima. Pencatatan manual tetap terpisah dari ledger kasir. Tentukan gudang sumber, aturan alokasi, pembayaran sah, pelepasan alokasi saat batal, dan rekonsiliasi sebelum kanal diaktifkan. Keputusan D23/D25/D31. Sumber `src/actions/ecommerce.rs`, `src/http/handlers/ecommerce.rs`.
+
+### F02-07 · Dokumen dan foto lanjutan
+
+**Prioritas 2 · Belum ada.** Pemilih foto profil pasien dan lampiran BKM yang hanya membaca nama file telah dilepas. Tinjau kebutuhan keduanya bersama informed consent, foto setelah finalisasi, dokumen SDM, dan bukti keuangan. Setiap jenis memerlukan pemilik, cakupan baca/tulis, retensi, dan hubungan ke transaksi/dokumen sebelum input file ditampilkan. Sumber `resources/js/pages/patients/Index.tsx`, `resources/js/pages/finance/Deposits.tsx`, `src/actions/clinical.rs`.
+
+### F02-08 · Komisi dan bahan tindakan
+
+**Prioritas 2 · Parsial.** Komisi tindakan masih memakai 5% tetap, dengan perhitungan Decimal. Baris rekomendasi produk bernilai nol. Hak sesi dan pemakaian bahan belum menjadi output wajib pelaksanaan. Tetapkan skema rate, basis, pihak penerima, waktu earned/reversal, dan pemakaian bahan. D02/D18–D19. Sumber `src/actions/treatments.rs`, `src/actions/pos.rs`.
+
+### F02-09 · Keuangan, loyalti, dan aturan harga
+
+**Prioritas 2 · Parsial.** Top-up dan penyesuaian membaca saldo dengan lock dan menghitung Decimal. Form modal `Tambah Transaksi Keuangan` kini seragam antara `/pos` dan `/finance/deposits`, sedangkan resepsionis dapat memilih rencana deposit kunjungan di Pendaftaran (`/registrations`, tersimpan di `visit_planned_deposits`), dokter mendapat penanda `Dipilih di Resepsionis` dan tombol cepat masukkan ke tindakan/resep di Konsultasi (`/clinical`), dan kasir mendapat panel potong cepat deposit rencana serta pencocokan item/qty otomatis di POS (`/pos`). Pemakaian deposit di invoice menunjuk ke pembayaran sumber, menyarankan nominal serta `qty_used` sesuai item tagihan yang cocok (sehingga resep obat atau tindakan lain tetap terpisah untuk split payment), dan memotong `remaining_qty` secara atomik. Refund yang disetujui kembali ke akun deposit asal beserta pemulihan `remaining_qty`, termasuk transaksi historis yang bisa ditautkan secara tunggal saat migrasi. Diskon anggota per transaksi serta pemberian dan koreksi reward sudah dapat diuji dengan flag. Pemakaian saldo dan restitusi reward sudah berjalan di POS dengan batas konfigurasi dan pencatatan terpisah dari kas. Diskon anggota BP-01 memakai subtotal bruto per invoice. Perubahan sebelum pembayaran memperbarui invoice dan order apotek, sedangkan pembayaran pertama mengunci harga. Pencairan top-up, penanganan transaksi deposit historis yang ambigu, approval diskon manual, expiry paket dan reward, pajak, serta bank/closing masih terbuka. Uji laporan terhadap payment/allocation dan ledger, termasuk refund dan deposit. D06–D17, D20–D24, D32/D34/D38. Sumber `src/actions/finance.rs`, `src/actions/pos.rs`, `src/actions/pharmacy_pos.rs`, `src/actions/refunds.rs`, `src/support/promotions.rs`.
+
+### F02-10 · HR terpisah dan pembayaran komisi
+
+**Prioritas 3 · Belum ada.** Sepakati kontrak ekspor komisi dan penempatan karyawan, serta sumber resmi absensi, cuti, pajak/BPJS dan payroll sebelum membangun layanan HR lanjutan. [Konsep HR](../../flow/detailbisnis_hr.md).
+
+### F02-11 · Navigasi, audit, dan kontrol operasional
+
+**Prioritas 2 · Parsial.** Sidebar desktop/mobile dan pencarian menu memakai daftar izin yang sama. Menu Marketing dan Ecommerce mengikuti izin handler. Bagian role memerlukan izin khusus dan menolak penugasan lintas perusahaan. Master pasien dan opsi pasien pada beberapa transaksi mengikuti perusahaan. PO dan LPB menyamakan izin baca daftar dengan detail serta tetap memeriksa gudang. Lihat [peta master dan role](04-master-data-handoff-dan-role.md). Petakan landing dashboard serta empty/error state per role. Rancang penelusuran audit, pusat unduh, dan pengaturan umum hanya jika dibutuhkan operator. Sumber `resources/js/components/layout/`, `src/http/middleware/handle_inertia_requests.rs`, `src/http/handlers/`.
+
+### F02-12 · Pengadaan lanjutan dan kesiapan operasi
+
+**Prioritas 2 · Parsial.** Master kategori/gudang, siklus penyesuaian karantina/retur dan valuasi membutuhkan keputusan D26/D27/D30. Kaitkan bukti rekonsiliasi stok dan keuangan dengan drill pemulihan yang mencakup database, storage privat, dan izin baca setelah restore. Sumber `src/actions/inventory.rs`, `src/console/db_verify.rs`, [runbook backup](../../technical/BACKUP_RESTORE.md).

@@ -6,6 +6,9 @@ Pembaca: Owner, business analyst, UI/UX designer, developer, QA, dan tim operasi
 Membangun sistem administrasi klinik kecantikan multi-cabang yang menghubungkan registrasi pasien, pemeriksaan dokter, tindakan, resep, penjualan apotek, pembayaran, penyerahan barang, pengadaan dan distribusi stok, keuangan, SDM, promosi, ecommerce, serta pelaporan.
 
 Dokumen ini menggunakan 20 screenshot sistem existing dan PDF Business Process Klinik (3 halaman). Flowchart PDF merupakan acuan proses internal dan tidak perlu ditampilkan pada dashboard admin. Dashboard menampilkan KPI, antrean, pekerjaan yang harus ditindaklanjuti, dan ringkasan aktivitas sesuai role.
+
+> Lihat [audit implementasi Fase 02](planning/02-new/01-alur-dan-diagram.md) untuk status alur yang berjalan saat ini.
+
 Status spesifikasi
 - [OBS]: fitur atau data terlihat pada screenshot.
 - [PDF]: proses dinyatakan pada diagram bisnis client.

@@ -1,4 +1,4 @@
-import { Head, Link, router } from '@inertiajs/react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 import { toast } from '@/components/feedback/toast';
 import { AppShell } from '@/components/layout/app-shell';
@@ -8,6 +8,8 @@ import { DataTable, type ColumnDef } from '@/components/tables/data-table';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { formatDateId, formatNumber } from '@/lib/formatters';
+
+import type { SharedProps } from '@/types';
 
 interface ReceiptDetail {
     id: string;
@@ -59,6 +61,7 @@ export default function ReceiptDetailView({
     items?: ReceiptItemRow[];
     movements: MovementRow[];
 }) {
+    const permissions = usePage<SharedProps>().props.auth?.permissions ?? [];
     const [processing, setProcessing] = useState(false);
     const isPending = receipt.status === 'pending';
     const st = RECEIPT_STATUS[receipt.status] ?? { label: receipt.status, tone: 'warning' as const };
@@ -159,7 +162,7 @@ export default function ReceiptDetailView({
                                 </Button>
                             </Link>
                         )}
-                        {isPending && (
+                        {isPending && permissions.includes('inventory.receive') && (
                             <>
                                 <Button type="button" variant="danger" disabled={processing} onClick={handleReject}>
                                     Tolak
@@ -176,8 +179,8 @@ export default function ReceiptDetailView({
 
             {isPending && (
                 <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                    <strong>Menunggu Approval:</strong> Stok gudang dan riwayat Stok Masuk belum berubah sebelum Anda
-                    menekan tombol <strong>Approve &amp; Masukkan ke Stok</strong>.
+                    <strong>Menunggu Approval:</strong> Stok gudang dan riwayat Stok Masuk diperbarui setelah petugas
+                    penerimaan menyetujui dokumen.
                 </div>
             )}
 

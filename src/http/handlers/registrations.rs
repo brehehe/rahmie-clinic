@@ -7,7 +7,7 @@ use crate::actions::rbac::{user_has_branch_access, user_has_permission};
 use crate::actions::registrations::{
     CreateBookingInput, add_adhoc_duty_session, call_patient_visit, cancel_booking_appointment,
     checkin_booking_appointment, create_booking_appointment, get_queue_display_data, list_bookings_data,
-    list_registrations_data,
+    list_registration_history_data, list_registrations_data,
 };
 use crate::models::{Appointment, Branch, User, Visit};
 
@@ -15,6 +15,20 @@ use crate::models::{Appointment, Branch, User, Visit};
 pub struct RegistrationFilters {
     pub search: Option<String>,
     pub status: Option<String>,
+}
+
+#[laravel::query]
+pub struct RegistrationHistoryFilters {
+    pub search: Option<String>,
+    pub status: Option<String>,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+}
+
+#[laravel::input]
+pub struct PlannedDepositInput {
+    pub deposit_id: Uuid,
+    pub qty: i32,
 }
 
 #[laravel::input]
@@ -30,6 +44,8 @@ pub struct CreateRegistrationInput {
     #[validate(required)]
     pub source: String,
     pub consultant_id: Option<Uuid>,
+    pub planned_deposit_ids: Option<Vec<Uuid>>,
+    pub planned_deposits: Option<Vec<PlannedDepositInput>>,
 }
 
 #[laravel::input]
@@ -73,20 +89,26 @@ pub async fn index(
         return Err(laravel::abort(403));
     }
 
-    let branch_id = active_branch_for_user(&session, &user);
-    if let Some(bid) = branch_id
-        && !user_has_branch_access(user.id, bid).await?
-    {
+    let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(403))?;
+    if !user_has_branch_access(user.id, branch_id).await? {
         return Err(laravel::abort(403));
     }
 
-    let data = list_registrations_data(branch_id, filters.search.as_deref(), filters.status.as_deref()).await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let data = list_registrations_data(
+        company_id,
+        Some(branch_id),
+        filters.search.as_deref(),
+        filters.status.as_deref(),
+    )
+    .await?;
 
     Ok(inertia::render(
         "registrations/Index",
         props! {
             visits => data.visits,
             patients => data.patients,
+            patientDeposits => data.patient_deposits,
             activeDoctors => data.active_doctors,
             allDoctors => data.all_doctors,
             queueSummary => data.queue_summary,
@@ -108,14 +130,19 @@ pub async fn bookings(
         return Err(laravel::abort(403));
     }
 
-    let branch_id = active_branch_for_user(&session, &user);
-    if let Some(bid) = branch_id
-        && !user_has_branch_access(user.id, bid).await?
-    {
+    let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(403))?;
+    if !user_has_branch_access(user.id, branch_id).await? {
         return Err(laravel::abort(403));
     }
 
-    let data = list_bookings_data(branch_id, filters.search.as_deref(), filters.status.as_deref()).await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let data = list_bookings_data(
+        company_id,
+        Some(branch_id),
+        filters.search.as_deref(),
+        filters.status.as_deref(),
+    )
+    .await?;
 
     Ok(inertia::render(
         "registrations/Bookings",
@@ -128,6 +155,45 @@ pub async fn bookings(
             filters => props! {
                 search => filters.search,
                 status => filters.status,
+            },
+        },
+    ))
+}
+
+pub async fn history(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Query(filters): Query<RegistrationHistoryFilters>,
+) -> laravel::Result<Page> {
+    if !user_has_permission(user.id, "visits.view").await? {
+        return Err(laravel::abort(403));
+    }
+
+    let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(403))?;
+    if !user_has_branch_access(user.id, branch_id).await? {
+        return Err(laravel::abort(403));
+    }
+
+    let data = list_registration_history_data(
+        Some(branch_id),
+        filters.search.as_deref(),
+        filters.status.as_deref(),
+        filters.start_date.as_deref(),
+        filters.end_date.as_deref(),
+    )
+    .await?;
+
+    Ok(inertia::render(
+        "registrations/History",
+        props! {
+            visits => data.visits,
+            summary => data.summary,
+            branchName => data.branch_name,
+            filters => props! {
+                search => filters.search,
+                status => filters.status,
+                startDate => filters.start_date,
+                endDate => filters.end_date,
             },
         },
     ))
@@ -153,7 +219,7 @@ pub async fn store(
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
-    register_visit(RegisterVisitInput {
+    let visit = register_visit(RegisterVisitInput {
         company_id: branch.company_id,
         branch,
         actor_id: user.id,
@@ -168,6 +234,37 @@ pub async fn store(
         appointment_id: None,
     })
     .await?;
+
+    let planned_items: Vec<(Uuid, i32)> = if let Some(items) = input.planned_deposits.filter(|v| !v.is_empty()) {
+        items.into_iter().map(|i| (i.deposit_id, i.qty.max(1))).collect()
+    } else if let Some(ids) = input.planned_deposit_ids.filter(|v| !v.is_empty()) {
+        ids.into_iter().map(|id| (id, 1)).collect()
+    } else {
+        Vec::new()
+    };
+
+    if !planned_items.is_empty() {
+        let visit_id = visit.id;
+        let visit_branch_id = visit.branch_id;
+        let visit_company_id = visit.company_id;
+        let visit_patient_id = visit.patient_id;
+        for (dep_id, req_qty) in planned_items {
+            laravel::db::query!(
+                "INSERT INTO visit_planned_deposits (visit_id, deposit_id, planned_qty)
+                 SELECT {visit_id}, d.id,
+                        CASE WHEN d.remaining_qty > 0 THEN LEAST({req_qty}, d.remaining_qty) ELSE {req_qty} END
+                 FROM deposits d
+                 WHERE d.id = {dep_id}
+                   AND d.company_id = {visit_company_id}
+                   AND d.branch_id = {visit_branch_id}
+                   AND d.patient_id = {visit_patient_id}
+                   AND d.balance > 0
+                 ON CONFLICT (visit_id, deposit_id) DO UPDATE SET planned_qty = EXCLUDED.planned_qty"
+            )
+            .update()
+            .await?;
+        }
+    }
 
     Ok(Redirect::back())
 }
@@ -286,18 +383,17 @@ pub async fn queue_display(Authenticated(user): Authenticated<User>, session: Se
         return Err(laravel::abort(403));
     }
 
-    let branch_id = active_branch_for_user(&session, &user);
-    if let Some(bid) = branch_id
-        && !user_has_branch_access(user.id, bid).await?
-    {
+    let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(403))?;
+    if !user_has_branch_access(user.id, branch_id).await? {
         return Err(laravel::abort(403));
     }
 
-    let data = get_queue_display_data(branch_id).await?;
+    let data = get_queue_display_data(Some(branch_id)).await?;
 
     Ok(inertia::render(
         "registrations/QueueDisplay",
         props! {
+            branchId => branch_id,
             branchName => data.branch_name,
             nowCalling => data.now_calling,
             nextWaiting => data.next_waiting,

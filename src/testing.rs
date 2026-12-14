@@ -19,6 +19,9 @@ pub fn configure() -> ApplicationBuilder {
             // Business rules still under a `[TBD]` decision ship switched off. The suite opts in
             // per rule so the mechanism stays covered while production defaults to off.
             ("FEATURE_REFERRAL_REWARD", "true"),
+            ("REFERRAL_REWARD_PERCENT", "1"),
+            ("REFERRAL_REWARD_MAX_PER_INVOICE", "100000"),
+            ("FEATURE_REFERRAL_REWARD_CLAWBACK", "true"),
             ("INERTIA_SSR", "false"),
             ("MAIL_MAILER", "log"),
             ("OTEL_SDK_DISABLED", "true"),

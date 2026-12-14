@@ -5,7 +5,7 @@ use laravel::str::Uuid;
 use crate::actions::patients::{
     CreatePatientParams, create_patient, list_patients_data, list_rewards_data, update_patient_membership,
 };
-use crate::actions::rbac::user_has_permission;
+use crate::actions::rbac::{require_branch_access, require_permission, user_has_permission};
 use crate::models::{Branch, Patient, User};
 
 #[laravel::query]
@@ -56,7 +56,8 @@ pub async fn index(
         return Err(laravel::abort(403));
     }
 
-    let data = list_patients_data(filters.search.as_deref(), filters.position.as_deref()).await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let data = list_patients_data(company_id, filters.search.as_deref(), filters.position.as_deref()).await?;
 
     Ok(inertia::render(
         "patients/Index",
@@ -80,7 +81,8 @@ pub async fn membership(
         return Err(laravel::abort(403));
     }
 
-    let data = list_patients_data(filters.search.as_deref(), filters.position.as_deref()).await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let data = list_patients_data(company_id, filters.search.as_deref(), filters.position.as_deref()).await?;
 
     Ok(inertia::render(
         "patients/Membership",
@@ -103,13 +105,18 @@ pub async fn rewards(
         return Err(laravel::abort(403));
     }
 
-    let data = list_rewards_data(filters.search.as_deref(), filters.entry_type.as_deref()).await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let data = list_rewards_data(company_id, filters.search.as_deref(), filters.entry_type.as_deref()).await?;
+    let reward_policy = crate::actions::patients::referral_reward_policy()
+        .map(|(rate, cap)| serde_json::json!({ "percent": rate.to_string(), "maxPerInvoice": cap.to_string() }));
 
     Ok(inertia::render(
         "patients/Rewards",
         props! {
             members => data.members,
             rewardLedger => data.reward_ledger,
+            rewardPolicy => reward_policy,
+            redemptionPercent => crate::actions::patients::member_reward_redemption_percent().map(|percent| percent.to_string()),
             summary => data.summary,
             filters => props! {
                 search => filters.search,
@@ -133,6 +140,15 @@ pub async fn store(
         .and_then(|s| s.parse::<Uuid>().ok())
         .or(user.default_branch_id)
         .ok_or_else(|| laravel::abort(422))?;
+
+    require_branch_access(user.id, branch_id).await?;
+    if input
+        .visit_purpose
+        .as_deref()
+        .is_some_and(|purpose| !purpose.trim().is_empty())
+    {
+        require_permission(user.id, "visits.create").await?;
+    }
 
     let branch = Branch::query()
         .filter(Branch::id.eq(branch_id) & Branch::deleted_at.is_null())
@@ -171,6 +187,10 @@ pub async fn update_membership(
         && !user_has_permission(user.id, "patients.update").await?
     {
         return Err(laravel::abort(403));
+    }
+
+    if user.company_id != Some(patient.company_id) || patient.deleted_at.is_some() {
+        return Err(laravel::abort(404));
     }
 
     update_patient_membership(patient, input.member_position, input.referred_by_patient_id, user.id).await?;

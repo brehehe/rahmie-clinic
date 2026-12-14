@@ -5,12 +5,26 @@ use laravel::str::Uuid;
 
 use crate::actions::finance::{TopupDepositInput, list_deposits_data, topup_patient_deposit};
 use crate::actions::rbac::{user_has_branch_access, user_has_permission};
-use crate::models::{Branch, User};
+use crate::models::{Branch, Patient, User};
 
 #[laravel::query]
 pub struct DepositFilters {
     pub search: Option<String>,
     pub service_type: Option<String>,
+}
+
+#[laravel::query]
+pub struct DepositPatientFilters {
+    #[validate(max_length(255))]
+    pub search: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepositPatientOption {
+    id: Uuid,
+    name: String,
+    patient_code: String,
 }
 
 #[laravel::input]
@@ -46,14 +60,19 @@ pub async fn index(
         return Err(laravel::abort(403));
     }
 
-    let branch_id = active_branch_for_user(&session, &user);
-    if let Some(bid) = branch_id
-        && !user_has_branch_access(user.id, bid).await?
-    {
+    let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(403))?;
+    if !user_has_branch_access(user.id, branch_id).await? {
         return Err(laravel::abort(403));
     }
 
-    let data = list_deposits_data(branch_id, filters.search.as_deref(), filters.service_type.as_deref()).await?;
+    let company_id = user.company_id.ok_or_else(|| laravel::abort(403))?;
+    let data = list_deposits_data(
+        company_id,
+        Some(branch_id),
+        filters.search.as_deref(),
+        filters.service_type.as_deref(),
+    )
+    .await?;
 
     Ok(inertia::render(
         "finance/Deposits",
@@ -73,13 +92,63 @@ pub async fn index(
     ))
 }
 
+pub async fn patient_options(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Query(filters): Query<DepositPatientFilters>,
+) -> laravel::Result<Json<Vec<DepositPatientOption>>> {
+    if !user_has_permission(user.id, "deposits.manage").await?
+        && !user_has_permission(user.id, "payments.collect").await?
+    {
+        return Err(laravel::abort(403));
+    }
+    let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(403))?;
+    if !user_has_branch_access(user.id, branch_id).await? {
+        return Err(laravel::abort(403));
+    }
+    let branch = Branch::query()
+        .filter(Branch::id.eq(branch_id) & Branch::deleted_at.is_null())
+        .first()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    let Some(search) = filters
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| text.chars().count() >= 2)
+    else {
+        return Ok(Json(Vec::new()));
+    };
+
+    let patients = Patient::query()
+        .filter(
+            Patient::company_id.eq(branch.company_id)
+                & Patient::deleted_at.is_null()
+                & (laravel::db::col("name").contains(search) | laravel::db::col("patient_code").contains(search)),
+        )
+        .order_by(Patient::name.asc())
+        .order_by(Patient::id.asc())
+        .limit(25)
+        .get()
+        .await?
+        .into_iter()
+        .map(|patient| DepositPatientOption {
+            id: patient.id,
+            name: patient.name,
+            patient_code: patient.patient_code,
+        })
+        .collect();
+    Ok(Json(patients))
+}
+
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     session: Session,
     Valid(input): Valid<TopupDepositForm>,
 ) -> laravel::Result<Redirect> {
+    let tx_type = input.tx_type.as_deref().unwrap_or("topup").trim().to_ascii_lowercase();
     if !user_has_permission(user.id, "deposits.manage").await?
-        && !user_has_permission(user.id, "payments.collect").await?
+        && (tx_type != "topup" || !user_has_permission(user.id, "payments.collect").await?)
     {
         return Err(laravel::abort(403));
     }
@@ -100,7 +169,7 @@ pub async fn store(
         actor_id: user.id,
         patient_id: input.patient_id,
         service_type: input.service_type,
-        tx_type: input.tx_type.unwrap_or_else(|| "topup".to_string()),
+        tx_type,
         label: input.label,
         amount: input.amount,
         qty_delta: input.qty_delta,

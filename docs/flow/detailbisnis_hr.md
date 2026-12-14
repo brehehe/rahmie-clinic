@@ -5,6 +5,9 @@
 
 ---
 
+
+> Lihat [audit implementasi Fase 02](../planning/02-new/02-audit-fitur-dan-gap.md) untuk status alur yang berjalan saat ini.
+
 ## 1. Tujuan Pemisahan
 1. Menjaga fokus fase implementasi klinik inti (`Pendaftaran -> Dokter -> Kasir -> Apotek -> Gudang -> Keuangan`).
 2. Memastikan data kepegawaian sensitif (gaji pokok, tunjangan, potongan, kontrak, dokumen pribadi) terisolasi dari pengguna operasional klinik biasa.

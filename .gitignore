@@ -12,6 +12,9 @@
 # Vite SSR bundle
 /bootstrap/ssr
 
+# Legacy runtime uploads must stay out of the web root and Git
+/public/uploads/
+
 # Local environment
 .env
 /.cargo/config.local.toml

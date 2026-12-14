@@ -55,7 +55,7 @@ pub async fn consistency_problems() -> laravel::Result<Vec<String>> {
              FROM deposits d
              LEFT JOIN deposit_transactions dt ON dt.deposit_id = d.id
              GROUP BY d.id, d.balance
-             HAVING d.balance <> COALESCE(SUM(dt.amount), 0)
+             HAVING d.balance <> COALESCE(SUM(CASE WHEN dt.tx_type = 'usage' THEN -ABS(dt.amount) ELSE dt.amount END), 0)
          ) drifted"
     )
     .scalar()
@@ -70,11 +70,56 @@ pub async fn consistency_problems() -> laravel::Result<Vec<String>> {
     .await?
     .unwrap_or(-1);
 
+    let unbilled_treatments = db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM treatment_order_items item
+         JOIN treatment_orders ord ON ord.id = item.treatment_order_id
+         WHERE ord.status = 'completed'
+           AND NOT EXISTS (
+               SELECT 1 FROM invoice_items line JOIN invoices bill ON bill.id = line.invoice_id
+               WHERE line.item_type = 'treatment' AND line.source_id = item.id
+                 AND bill.visit_id = ord.visit_id
+           )"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(-1);
+
+    let unbilled_prescriptions = db::query!(
+        "SELECT COUNT(*)::bigint
+         FROM prescriptions rx
+         JOIN medical_records mr ON mr.visit_id = rx.visit_id
+         WHERE mr.status = 'finalized' AND rx.status IN ('submitted', 'dispensed')
+           AND EXISTS (SELECT 1 FROM prescription_items item WHERE item.prescription_id = rx.id)
+           AND NOT EXISTS (
+               SELECT 1 FROM pharmacy_orders ord
+               WHERE ord.prescription_id = rx.id AND ord.visit_id = rx.visit_id
+                 AND EXISTS (SELECT 1 FROM pharmacy_order_items item WHERE item.pharmacy_order_id = ord.id)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM pharmacy_order_items item
+                     WHERE item.pharmacy_order_id = ord.id
+                       AND NOT EXISTS (
+                           SELECT 1 FROM invoice_items line JOIN invoices bill ON bill.id = line.invoice_id
+                           WHERE line.item_type = 'pharmacy' AND line.source_id = item.id
+                             AND bill.visit_id = rx.visit_id
+                       )
+                 )
+           )"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(-1);
+
     for (label, value) in [
         ("invoice total != sum(item line_total)", invoice_totals_drift),
         ("payment tanpa alokasi", unallocated_payments),
         ("saldo deposit != sum(ledger)", deposit_balance_drift),
         ("visit tanpa pasien", orphan_visits),
+        (
+            "resep final tanpa order apotek atau tagihan lengkap",
+            unbilled_prescriptions,
+        ),
+        ("baris tindakan selesai tanpa tagihan", unbilled_treatments),
     ] {
         match value {
             -1 => problems.push(format!("pemeriksaan `{label}` gagal dijalankan")),

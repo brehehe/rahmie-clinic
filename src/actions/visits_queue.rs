@@ -12,6 +12,30 @@ pub fn poli_key(poli_name: Option<&str>) -> String {
         .unwrap_or_else(|| "umum".to_string())
 }
 
+pub fn default_poli_for_purpose(purpose: &str) -> &'static str {
+    match purpose {
+        "doctor" => "Poli Dokter Kecantikan",
+        "treatment" => "Ruang Perawatan / Facial",
+        "pharmacy" => "Apotek",
+        _ => "Poli Umum",
+    }
+}
+
+pub fn queue_code(poli_name: Option<&str>, number: i32) -> String {
+    let Some(poli_name) = poli_name.map(str::trim).filter(|name| !name.is_empty()) else {
+        return format!("ANT{number:03}");
+    };
+    let prefix = match poli_key(Some(poli_name)).as_str() {
+        "poli umum" => "PUM",
+        "poli dokter kecantikan" => "PDK",
+        "ruang perawatan / facial" => "RPF",
+        "poli gigi" => "PGG",
+        "apotek" => "APT",
+        other => return format!("{}-{number:03}", other.to_uppercase()),
+    };
+    format!("{prefix}{number:03}")
+}
+
 /// Allocates the next queue number for a branch/poli/business date inside the caller's
 /// transaction. The upsert serialises concurrent registrations, replacing `MAX(queue_number)+1`.
 pub async fn next_queue_number(

@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod inventory;
 pub mod local_dev;
+pub mod marketing;
 pub mod organization;
 pub mod rbac;
 
@@ -12,6 +13,7 @@ pub async fn database() -> laravel::Result<()> {
     rbac::seed_rbac(company.id).await?;
     inventory::seed_product_categories(company.id).await?;
     catalog::seed_catalog(company.id).await?;
+    marketing::seed_member_discounts(company.id).await?;
     local_dev::seed_local_dev_users(company.id).await?;
 
     Ok(())

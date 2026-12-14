@@ -21,6 +21,7 @@ interface PharmacyOrderRow {
     customerPhone: string | null;
     grandTotal: number;
     handoverStatus: string;
+    canEdit: boolean;
     recommendedByName: string | null;
     createdAt: string;
 }
@@ -31,6 +32,7 @@ interface ProductCatalogOption {
     name: string;
     unit: string;
     sellPrice: number;
+    availableStock: number;
 }
 
 interface PatientOption {
@@ -100,7 +102,7 @@ export default function PharmacyDirectSales({
             products.map((p) => ({
                 value: p.id,
                 label: `${p.sku} — ${p.name}`,
-                description: `${formatRupiah(p.sellPrice)} / ${p.unit}`,
+                description: `${formatRupiah(p.sellPrice)} · Stok ${p.availableStock} ${p.unit}`,
             })),
         [products],
     );
@@ -237,7 +239,7 @@ export default function PharmacyDirectSales({
                     >
                         Detail
                     </Link>
-                    {r.handoverStatus === 'waiting_payment' && (
+                    {r.canEdit && (
                         <Link
                             href={`/pharmacy/direct-sales/${r.id}/edit`}
                             className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-[var(--color-border)] px-2.5 py-1 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"

@@ -14,13 +14,13 @@ import { type ColumnDef, DataTable } from '@/components/tables/data-table';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Modal } from '@/components/ui/modal';
-import { formatNumber } from '@/lib/formatters';
+import { formatNumber, formatRupiah } from '@/lib/formatters';
 import type { SharedProps } from '@/types';
 
 interface VisitRow {
     id: string;
     visitNumber: string;
-    queueNumber: number;
+    queueCode: string;
     purpose: string;
     poliName: string;
     source: string;
@@ -50,9 +50,19 @@ interface DoctorOption {
     name: string;
 }
 
+interface PatientDepositOption {
+    id: string;
+    patientId: string;
+    label: string;
+    serviceType: string;
+    balance: number;
+    remainingQty: number;
+}
+
 interface RegistrationsProps {
     visits: VisitRow[];
     patients: PatientOption[];
+    patientDeposits?: PatientDepositOption[];
     activeDoctors: ActiveDoctorItem[];
     allDoctors: DoctorOption[];
     queueSummary: {
@@ -86,12 +96,25 @@ const VISIT_SOURCE_OPTIONS: SelectSearchOption[] = [
     { value: 'booking', label: 'Booking Terjadwal' },
 ];
 
+const VISIT_STATUS_LABELS: Record<string, string> = {
+    registered: 'Terdaftar',
+    waiting: 'Menunggu',
+    in_examination: 'Sedang diperiksa',
+    examined: 'Selesai diperiksa',
+    in_treatment: 'Dalam perawatan',
+    completed: 'Selesai',
+    cancelled: 'Dibatalkan',
+};
+
+const VISIT_SOURCE_LABELS: Record<string, string> = {
+    offline: 'Datang langsung',
+    online: 'Booking online',
+    booking: 'Booking terjadwal',
+};
+
 const QUEUE_STATUS_FILTER: SelectSearchOption[] = [
-    { value: 'all', label: 'Semua Status' },
-    { value: 'waiting', label: 'Menunggu (Waiting)' },
-    { value: 'in_examination', label: 'Sedang Diperiksa' },
-    { value: 'examined', label: 'Selesai Periksa' },
-    { value: 'completed', label: 'Selesai (Completed)' },
+    { value: 'all', label: 'Semua status' },
+    ...Object.entries(VISIT_STATUS_LABELS).map(([value, label]) => ({ value, label })),
 ];
 
 function statusTone(status: string): 'info' | 'warning' | 'success' | 'danger' | 'neutral' {
@@ -104,6 +127,7 @@ function statusTone(status: string): 'info' | 'warning' | 'success' | 'danger' |
 export default function RegistrationsIndex({
     visits,
     patients,
+    patientDeposits = [],
     activeDoctors,
     allDoctors,
     queueSummary,
@@ -127,6 +151,7 @@ export default function RegistrationsIndex({
         poli_name: 'Poli Dokter Kecantikan',
         consultant_id: activeDoctors[0]?.id ?? '',
         source: 'offline',
+        planned_deposits: [] as { deposit_id: string; qty: number }[],
     });
 
     const dutyForm = useForm({
@@ -208,76 +233,119 @@ export default function RegistrationsIndex({
                 preserveScroll: true,
                 onSuccess: () => {
                     toast.info(
-                        `Memanggil Antrean #${visit.queueNumber}`,
+                        `Memanggil antrean ${visit.queueCode}`,
                         `${visit.patient?.name ?? 'Pasien'} diarahkan ke ${visit.poliName}.`,
                     );
                 },
                 onError: () => {
                     toast.error('Gagal memanggil pasien');
                 },
+                onHttpException: () => {
+                    toast.error('Panggilan gagal', 'Muat ulang daftar dan periksa status antrean.');
+                    return false;
+                },
                 onFinish: () => setCallingId(null),
             },
         );
     };
 
+    const depositsByPatient = useMemo(() => {
+        const map = new Map<string, PatientDepositOption[]>();
+        for (const dep of patientDeposits) {
+            const list = map.get(dep.patientId) ?? [];
+            list.push(dep);
+            map.set(dep.patientId, list);
+        }
+        return map;
+    }, [patientDeposits]);
+
+    const selectedPatientDeposits = useMemo(
+        () => (visitForm.data.patient_id ? (depositsByPatient.get(visitForm.data.patient_id) ?? []) : []),
+        [depositsByPatient, visitForm.data.patient_id],
+    );
+
+    const queueCode = (row: VisitRow) => (
+        <span className="font-mono font-bold wrap-anywhere text-[var(--color-primary)]">{row.queueCode}</span>
+    );
+
+    const patientDetails = ({ patient }: VisitRow) => {
+        const deps = patient ? (depositsByPatient.get(patient.id) ?? []) : [];
+        return patient ? (
+            <div className="grid gap-1">
+                <span className="font-semibold wrap-anywhere">{patient.name}</span>
+                <span className="font-mono text-xs font-semibold whitespace-nowrap text-[var(--color-primary)]">
+                    <span className="sr-only">ID pasien </span>
+                    {patient.patientCode}
+                </span>
+                {deps.length > 0 && (
+                    <span className="inline-flex w-fit items-center rounded bg-teal-50 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">
+                        Deposit:{' '}
+                        {deps
+                            .map((d) => (d.remainingQty > 0 ? `${d.label} (${d.remainingQty} sesi)` : d.label))
+                            .join(', ')}
+                    </span>
+                )}
+            </div>
+        ) : (
+            '—'
+        );
+    };
+
+    const visitDetails = (row: VisitRow) => (
+        <div className="grid gap-1">
+            <span className="max-w-[34ch] font-mono text-xs wrap-anywhere">{row.visitNumber}</span>
+            <span className="text-xs text-[var(--color-text-muted)]">
+                {VISIT_SOURCE_LABELS[row.source] ?? (row.source || '—')}
+            </span>
+        </div>
+    );
+
+    const serviceDetails = (row: VisitRow) => (
+        <div className="grid gap-1 wrap-anywhere">
+            <span className="font-medium">{row.poliName}</span>
+            <span className="text-xs text-[var(--color-text-muted)]">{row.doctorName ?? 'Dokter belum dipilih'}</span>
+        </div>
+    );
+
+    const visitStatus = (row: VisitRow) => (
+        <StatusBadge
+            label={VISIT_STATUS_LABELS[row.status] ?? row.status.replaceAll('_', ' ')}
+            tone={statusTone(row.status)}
+        />
+    );
+
+    const visitActions = (row: VisitRow) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+            {['waiting', 'registered', 'in_examination'].includes(row.status) && (
+                <Button
+                    type="button"
+                    size="sm"
+                    className="whitespace-nowrap"
+                    loading={callingId === row.id}
+                    disabled={callingId !== null}
+                    onClick={() => handleCallPatient(row)}
+                >
+                    {row.status === 'in_examination' ? 'Panggil ulang' : 'Panggil pasien'}
+                </Button>
+            )}
+            {row.status === 'in_examination' && permissions.includes('medical_records.view') && (
+                <Link
+                    href={`/clinical/visits/${row.id}`}
+                    className="inline-flex min-h-9 items-center rounded-[var(--radius-control)] border border-[var(--color-primary)] px-2.5 text-xs font-semibold whitespace-nowrap text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)]"
+                >
+                    Periksa →
+                </Link>
+            )}
+        </div>
+    );
+
     const columns: ColumnDef<VisitRow>[] = [
-        {
-            key: 'queueNumber',
-            header: 'Antrean',
-            render: (r) => <span className="font-bold text-[var(--color-primary)] tabular-nums">#{r.queueNumber}</span>,
-        },
-        {
-            key: 'visitNumber',
-            header: 'No. Kunjungan',
-            render: (r) => <span className="font-mono text-xs">{r.visitNumber}</span>,
-        },
-        {
-            key: 'patient',
-            header: 'Pasien',
-            render: (r) => (r.patient ? `${r.patient.name} (${r.patient.patientCode})` : '—'),
-        },
-        {
-            key: 'poliName',
-            header: 'Poli & Dokter',
-            render: (r) => (
-                <div className="text-xs">
-                    <p className="font-medium text-[var(--color-text)]">{r.poliName}</p>
-                    <p className="text-[var(--color-text-muted)]">{r.doctorName ?? 'Belum dipilih'}</p>
-                </div>
-            ),
-        },
-        { key: 'source', header: 'Sumber', render: (r) => <span className="capitalize">{r.source}</span> },
-        {
-            key: 'status',
-            header: 'Status',
-            render: (r) => <StatusBadge label={r.status} tone={statusTone(r.status)} />,
-        },
-        {
-            key: 'actions',
-            header: 'Aksi',
-            render: (r) => (
-                <div className="flex flex-wrap items-center gap-1.5">
-                    {(r.status === 'waiting' || r.status === 'registered') && (
-                        <Button
-                            type="button"
-                            size="sm"
-                            loading={callingId === r.id}
-                            onClick={() => handleCallPatient(r)}
-                        >
-                            Panggil Pasien
-                        </Button>
-                    )}
-                    {r.status === 'in_examination' && permissions.includes('medical_records.view') && (
-                        <Link
-                            href={`/clinical/visits/${r.id}`}
-                            className="inline-flex min-h-9 items-center rounded-[var(--radius-control)] border border-[var(--color-primary)] px-2.5 text-xs font-semibold text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)]"
-                        >
-                            Periksa →
-                        </Link>
-                    )}
-                </div>
-            ),
-        },
+        { key: 'queueCode', header: 'Antrean', render: queueCode },
+        { key: 'patient', header: 'Pasien', render: patientDetails },
+        { key: 'visitNumber', header: 'Kunjungan', render: visitDetails },
+        { key: 'poliName', header: 'Poli & Dokter', render: serviceDetails },
+        { key: 'status', header: 'Status', render: visitStatus },
+        { key: 'actions', header: 'Aksi', render: visitActions },
     ];
 
     return (
@@ -397,6 +465,31 @@ export default function RegistrationsIndex({
                 getRowId={(r) => r.id}
                 emptyTitle="Belum ada pendaftaran kunjungan"
                 emptyDescription="Klik 'Daftar Kunjungan' untuk mendaftarkan pasien pertama hari ini."
+                mobileRenderer={(row) => (
+                    <div className="grid gap-3 text-sm">
+                        <div className="flex items-start justify-between gap-3">
+                            <span className="text-base">
+                                <span className="sr-only">Antrean </span>
+                                {queueCode(row)}
+                            </span>
+                            {visitStatus(row)}
+                        </div>
+                        {patientDetails(row)}
+                        <dl className="grid grid-cols-2 gap-3">
+                            <div className="min-w-0">
+                                <dt className="mb-1 text-xs font-medium text-[var(--color-text-muted)]">Kunjungan</dt>
+                                <dd>{visitDetails(row)}</dd>
+                            </div>
+                            <div className="min-w-0">
+                                <dt className="mb-1 text-xs font-medium text-[var(--color-text-muted)]">
+                                    Poli &amp; dokter
+                                </dt>
+                                <dd>{serviceDetails(row)}</dd>
+                            </div>
+                        </dl>
+                        {visitActions(row)}
+                    </div>
+                )}
             />
 
             {/* Modal: Tambah Dokter Jaga Ad-Hoc */}
@@ -448,7 +541,10 @@ export default function RegistrationsIndex({
                         id="visit_patient_id"
                         label="Pilih Pasien Terdaftar (Opsional)"
                         value={visitForm.data.patient_id}
-                        onChange={(v) => visitForm.setData('patient_id', v)}
+                        onChange={(v) => {
+                            visitForm.setData('patient_id', v);
+                            visitForm.setData('planned_deposits', []);
+                        }}
                         options={patientOptions}
                         emptyOptionLabel="— Pasien Baru —"
                         error={visitForm.errors.patient_id}
@@ -466,6 +562,96 @@ export default function RegistrationsIndex({
                         required
                         error={visitForm.errors.poli_name}
                     />
+
+                    {selectedPatientDeposits.length > 0 && (
+                        <div className="md:col-span-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2.5 text-xs text-teal-900">
+                            <div className="font-semibold">
+                                Pasien memiliki {selectedPatientDeposits.length} deposit aktif — pilih yang akan dipakai
+                                pada kunjungan ini (opsional):
+                            </div>
+                            <div className="mt-2 flex flex-wrap gap-2">
+                                {selectedPatientDeposits.map((dep) => {
+                                    const selectedItem = visitForm.data.planned_deposits.find(
+                                        (item) => item.deposit_id === dep.id,
+                                    );
+                                    const checked = Boolean(selectedItem);
+                                    return (
+                                        <div
+                                            key={dep.id}
+                                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] transition ${
+                                                checked
+                                                    ? 'border-teal-600 bg-teal-600 text-white'
+                                                    : 'border-teal-200 bg-white text-teal-900 hover:border-teal-400'
+                                            }`}
+                                        >
+                                            <label className="inline-flex cursor-pointer items-center gap-1.5">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={checked}
+                                                    onChange={(e) => {
+                                                        const next = e.target.checked
+                                                            ? [
+                                                                  ...visitForm.data.planned_deposits,
+                                                                  { deposit_id: dep.id, qty: 1 },
+                                                              ]
+                                                            : visitForm.data.planned_deposits.filter(
+                                                                  (item) => item.deposit_id !== dep.id,
+                                                              );
+                                                        visitForm.setData('planned_deposits', next);
+                                                    }}
+                                                    className="sr-only"
+                                                />
+                                                <span className="font-semibold">{dep.label}</span>
+                                                {dep.remainingQty > 0 && (
+                                                    <span
+                                                        className={`rounded px-1 font-medium ${
+                                                            checked
+                                                                ? 'bg-teal-700 text-white'
+                                                                : 'bg-teal-100 text-teal-800'
+                                                        }`}
+                                                    >
+                                                        Sisa {dep.remainingQty} sesi
+                                                    </span>
+                                                )}
+                                                <span
+                                                    className={`font-mono ${checked ? 'text-teal-100' : 'text-slate-600'}`}
+                                                >
+                                                    {formatRupiah(dep.balance)}
+                                                </span>
+                                            </label>
+                                            {checked && (
+                                                <label className="ml-1 inline-flex items-center gap-1 border-l border-teal-400/50 pl-1.5 text-[10px] font-medium text-teal-50">
+                                                    Qty
+                                                    <input
+                                                        type="number"
+                                                        min={1}
+                                                        max={dep.remainingQty > 0 ? dep.remainingQty : undefined}
+                                                        value={selectedItem?.qty ?? 1}
+                                                        onChange={(e) => {
+                                                            const raw = Math.max(1, Number(e.target.value) || 1);
+                                                            const clamped =
+                                                                dep.remainingQty > 0
+                                                                    ? Math.min(dep.remainingQty, raw)
+                                                                    : raw;
+                                                            visitForm.setData(
+                                                                'planned_deposits',
+                                                                visitForm.data.planned_deposits.map((item) =>
+                                                                    item.deposit_id === dep.id
+                                                                        ? { ...item, qty: clamped }
+                                                                        : item,
+                                                                ),
+                                                            );
+                                                        }}
+                                                        className="h-5 w-12 rounded bg-white px-1 text-center text-[11px] font-semibold tabular-nums text-slate-900"
+                                                    />
+                                                </label>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
 
                     {!visitForm.data.patient_id && (
                         <>

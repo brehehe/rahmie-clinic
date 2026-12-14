@@ -76,13 +76,13 @@ export default function TransferCreate({
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <SelectSearch
-                        label="Gudang Asal *"
+                        label="Gudang Asal"
                         value={sourceId}
                         onChange={setSourceId}
                         options={warehouses.map((w) => ({ value: w.id, label: w.name }))}
                     />
                     <SelectSearch
-                        label="Gudang Tujuan *"
+                        label="Gudang Tujuan"
                         value={destId}
                         onChange={setDestId}
                         options={warehouses.map((w) => ({ value: w.id, label: w.name }))}

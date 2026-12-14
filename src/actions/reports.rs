@@ -2,6 +2,8 @@ use laravel::db;
 use laravel::str::Uuid;
 use serde::Serialize;
 
+use crate::actions::visits_queue::queue_code;
+
 const REPORT_PER_PAGE: i64 = 10;
 const REPORT_MIN_PER_PAGE: i64 = 10;
 const REPORT_MAX_PER_PAGE: i64 = 200;
@@ -515,8 +517,14 @@ pub async fn get_treatments_report(
             db::query!(
                 "SELECT COUNT(*)::bigint AS total_orders,
                         COUNT(*) FILTER (WHERE status = 'completed')::bigint AS completed_orders
-                 FROM treatment_orders
+                 FROM treatment_orders o
                  WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
+                   AND o.status NOT IN ('draft', 'cancelled')
+                   AND NOT (
+                       o.status IN ('ordered', 'pending') AND EXISTS (
+                           SELECT 1 FROM medical_records mr WHERE mr.visit_id = o.visit_id AND mr.status = 'draft'
+                       )
+                   )
                    AND created_at >= COALESCE({start_ts}::timestamptz, NOW() - INTERVAL '30 days')
                    AND created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
             )
@@ -708,10 +716,16 @@ pub async fn get_cashier_report(
         .map(|r| {
             let cnt: i64 = r.try_get("tx_count").unwrap_or(0);
             let amt: f64 = r.try_get("total_amount").unwrap_or(0.0);
+            let method: String = r.try_get("payment_method").unwrap_or_default();
             total_payments += cnt;
-            total_collected += amt;
+            if !matches!(
+                method.as_str(),
+                crate::support::payment_method::MEMBER_REWARD_METHOD | "deposit"
+            ) {
+                total_collected += amt;
+            }
             PaymentMethodSummaryRow {
-                payment_method: r.try_get("payment_method").unwrap_or_default(),
+                payment_method: method,
                 tx_count: cnt,
                 total_amount: amt,
             }
@@ -737,14 +751,15 @@ pub async fn get_cashier_report(
     for row in refund_rows {
         let cnt: i64 = row.try_get("tx_count").unwrap_or(0);
         let amt: f64 = row.try_get("total_amount").unwrap_or(0.0);
-        total_refunded += amt;
+        let method: String = row.try_get("payment_method").unwrap_or_default();
+        if !matches!(
+            method.as_str(),
+            crate::support::payment_method::MEMBER_REWARD_METHOD | "deposit"
+        ) {
+            total_refunded += amt;
+        }
         methods.push(PaymentMethodSummaryRow {
-            payment_method: format!(
-                "REFUND · {}",
-                row.try_get::<String>("payment_method")
-                    .unwrap_or_default()
-                    .to_uppercase()
-            ),
+            payment_method: format!("REFUND · {}", method.to_uppercase()),
             tx_count: cnt,
             total_amount: -amt,
         });
@@ -794,7 +809,9 @@ pub async fn get_finance_report(
             if let Some(bid) = branch_id {
                 db::query!(
                     "(SELECT p.id::text AS id,
-                             CASE WHEN p.is_deposit_topup THEN 'Deposit' ELSE 'Pemasukan' END AS entry_type,
+                             CASE WHEN p.is_deposit_topup THEN 'Deposit'
+                                  WHEN p.payment_method = 'reward' THEN 'Saldo Anggota'
+                                  ELSE 'Pemasukan' END AS entry_type,
                              p.payment_number AS document_number,
                              (CASE WHEN p.is_deposit_topup THEN 'Deposit · ' ELSE 'Kasir · ' END || UPPER(p.payment_method)) AS category,
                              COALESCE(pat.name, 'Pelanggan Walk-in') AS description,
@@ -838,7 +855,9 @@ pub async fn get_finance_report(
             } else {
                 db::query!(
                     "(SELECT p.id::text AS id,
-                             CASE WHEN p.is_deposit_topup THEN 'Deposit' ELSE 'Pemasukan' END AS entry_type,
+                             CASE WHEN p.is_deposit_topup THEN 'Deposit'
+                                  WHEN p.payment_method = 'reward' THEN 'Saldo Anggota'
+                                  ELSE 'Pemasukan' END AS entry_type,
                              p.payment_number AS document_number,
                              (CASE WHEN p.is_deposit_topup THEN 'Deposit · ' ELSE 'Kasir · ' END || UPPER(p.payment_method)) AS category,
                              COALESCE(pat.name, 'Pelanggan Walk-in') AS description,
@@ -911,7 +930,7 @@ pub async fn get_finance_report(
              ), chart_days AS (
                  SELECT report_day AS tx_day, amount
                  FROM daily_methods
-                 WHERE current_setting('TimeZone') = 'Asia/Jakarta'
+                 WHERE current_setting('TimeZone') = 'Asia/Jakarta' AND payment_method <> 'reward'
                  UNION ALL
                  SELECT bucket.*
                  FROM branches b
@@ -924,7 +943,7 @@ pub async fn get_finance_report(
                      SELECT (p.paid_at AT TIME ZONE 'Asia/Jakarta')::date AS tx_day,
                             SUM(p.amount) AS amount
                      FROM payments p
-                     WHERE p.branch_id = b.id AND p.status = 'succeeded'
+                     WHERE p.branch_id = b.id AND p.status = 'succeeded' AND p.payment_method <> 'reward'
                        AND p.paid_at >= ranges.range_start
                        AND p.paid_at < ranges.range_start + interval '31 days'
                        AND p.paid_at <= {pay_end}::timestamp
@@ -1029,7 +1048,9 @@ pub async fn get_finance_report(
                 deposit_topup_collected += amount;
                 continue;
             }
-            inv_rev += amount;
+            if !method.eq_ignore_ascii_case(crate::support::payment_method::MEMBER_REWARD_METHOD) {
+                inv_rev += amount;
+            }
             method_breakdown.push(PaymentMethodSummaryRow {
                 payment_method: method,
                 tx_count,
@@ -1203,7 +1224,7 @@ pub async fn get_visits_report(
         async {
             if let Some(bid) = branch_id {
                 db::query!(
-                    "SELECT v.id::text AS id, v.queue_number::text AS queue_number,
+                    "SELECT v.id::text AS id, v.queue_number,
                             COALESCE(p.name, '-') AS patient_name,
                             COALESCE(p.patient_code, '-') AS patient_code,
                             COALESCE(b.name, '-') AS branch_name,
@@ -1222,7 +1243,7 @@ pub async fn get_visits_report(
                 .await
             } else {
                 db::query!(
-                    "SELECT v.id::text AS id, v.queue_number::text AS queue_number,
+                    "SELECT v.id::text AS id, v.queue_number,
                             COALESCE(p.name, '-') AS patient_name,
                             COALESCE(p.patient_code, '-') AS patient_code,
                             COALESCE(b.name, '-') AS branch_name,
@@ -1268,7 +1289,10 @@ pub async fn get_visits_report(
         .into_iter()
         .map(|r| VisitReportRow {
             id: r.try_get("id").unwrap_or_default(),
-            queue_number: r.try_get("queue_number").unwrap_or_default(),
+            queue_number: queue_code(
+                r.try_get::<Option<String>>("poli_name").ok().flatten().as_deref(),
+                r.try_get("queue_number").unwrap_or(0),
+            ),
             patient_name: r.try_get("patient_name").unwrap_or_else(|_| "-".to_string()),
             patient_code: r.try_get("patient_code").unwrap_or_else(|_| "-".to_string()),
             branch_name: r.try_get("branch_name").unwrap_or_else(|_| "-".to_string()),
@@ -1575,6 +1599,13 @@ pub async fn get_treatments_detail_report(
                      LEFT JOIN users doc ON doc.id = tord.doctor_id
                      WHERE tord.branch_id = {bid}
                        AND tord.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                       AND tord.status NOT IN ('draft', 'cancelled')
+                       AND NOT (
+                           tord.status IN ('ordered', 'pending') AND EXISTS (
+                               SELECT 1 FROM medical_records mr
+                               WHERE mr.visit_id = tord.visit_id AND mr.status = 'draft'
+                           )
+                       )
                        AND tord.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
                      ORDER BY tord.created_at DESC, toi.id DESC
                      LIMIT {limit} OFFSET {offset}"
@@ -1597,6 +1628,13 @@ pub async fn get_treatments_detail_report(
                      LEFT JOIN users ex ON ex.id = toi.assigned_executor_id
                      LEFT JOIN users doc ON doc.id = tord.doctor_id
                      WHERE tord.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                       AND tord.status NOT IN ('draft', 'cancelled')
+                       AND NOT (
+                           tord.status IN ('ordered', 'pending') AND EXISTS (
+                               SELECT 1 FROM medical_records mr
+                               WHERE mr.visit_id = tord.visit_id AND mr.status = 'draft'
+                           )
+                       )
                        AND tord.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
                      ORDER BY tord.created_at DESC, toi.id DESC
                      LIMIT {limit} OFFSET {offset}"
@@ -1613,6 +1651,13 @@ pub async fn get_treatments_detail_report(
                      INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
                      WHERE tord.branch_id = {bid}
                        AND tord.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                       AND tord.status NOT IN ('draft', 'cancelled')
+                       AND NOT (
+                           tord.status IN ('ordered', 'pending') AND EXISTS (
+                               SELECT 1 FROM medical_records mr
+                               WHERE mr.visit_id = tord.visit_id AND mr.status = 'draft'
+                           )
+                       )
                        AND tord.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
                 )
                 .scalar::<i64>()
@@ -1626,6 +1671,13 @@ pub async fn get_treatments_detail_report(
                      FROM treatment_order_items toi
                      INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
                      WHERE tord.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                       AND tord.status NOT IN ('draft', 'cancelled')
+                       AND NOT (
+                           tord.status IN ('ordered', 'pending') AND EXISTS (
+                               SELECT 1 FROM medical_records mr
+                               WHERE mr.visit_id = tord.visit_id AND mr.status = 'draft'
+                           )
+                       )
                        AND tord.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
                 )
                 .scalar::<i64>()

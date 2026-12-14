@@ -1,12 +1,16 @@
 use laravel::time::civil::Date;
-use laravel::time::tz::TimeZone;
 
 /// Business date for the clinic. The clinic operates on Asia/Jakarta dates regardless of the
 /// database session timezone, so queue numbers and document periods stay stable.
 pub fn clinic_date_now() -> Date {
-    let jakarta = TimeZone::get("Asia/Jakarta").expect("Asia/Jakarta timezone is bundled");
-    let zoned = laravel::now().with_time_zone(jakarta);
-    Date::new(zoned.year(), zoned.month(), zoned.day()).unwrap_or_else(|_| Date::constant(2026, 12, 9))
+    clinic_date(laravel::now().timestamp())
+}
+
+pub fn clinic_date(timestamp: laravel::time::Timestamp) -> Date {
+    timestamp
+        .in_tz("Asia/Jakarta")
+        .expect("Asia/Jakarta timezone is bundled")
+        .date()
 }
 
 /// Period used to allocate document sequence numbers.

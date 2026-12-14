@@ -3,13 +3,13 @@
 > **Nomor Urut / Tahap**: Tahap 1 — Menu #5  
 > **Route Utama**: `GET /treatments/orders`, `POST /treatments/orders/{order}/start`, `POST /treatments/orders/{order}/complete`, `GET /treatments/master`, `POST /treatments/master`, `GET /treatments/commissions`  
 > **Sumber Bisnis**: [detailbisnis.md](../../flow/detailbisnis.md) Bagian 1.2, 4, & 7, [DESIGN.md](../../DESIGN.md)  
-> **Status Implementasi**: `Selesai & Terverifikasi` (`types:check`, `vp check`, `vp build` lulus; migrasi & `cargo test --locked` dijalankan)
+> **Status Implementasi**: Alur dasar tersedia. Rekonsiliasi billing, aturan pembayaran di muka dan komisi lanjutan ada di [Fase 02](../02-new/02-audit-fitur-dan-gap.md).
 
 ---
 
 ## 1. Tujuan & Posisi di Alur Bisnis
 Menu **Tindakan / Treatment** menjembatani instruksi klinis dokter dengan pelaksanaan di Ruang Perawatan oleh **Dokter, Perawat, atau Beauty Therapist**, sekaligus mencatat **Komisi Tindakan & Rekomendasi Produk**:
-1. Order tindakan muncul dari hasil pemeriksaan dokter (`clinical/visits/{visit}`).
+1. Order tindakan masuk antrean pelaksana setelah dokter memfinalisasi pemeriksaan (`clinical/visits/{visit}`).
 2. Petugas ruang tindakan menugaskan pelaksana (*executor*) dan memulai tindakan (`pending` → `in_progress`).
 3. Setelah tindakan selesai (`completed`), sistem dapat mencatat **Perawat / Beauty Therapist yang merekomendasikan produk (`recommended_by_employee_id`)** serta membentuk entri pada tabel **`commissions`**.
 
@@ -42,9 +42,9 @@ Menu **Tindakan / Treatment** menjembatani instruksi klinis dokter dengan pelaks
 ---
 
 ## 5. Aturan Bisnis & Validasi
-1. Tindakan berflag `requires_doctor = true` hanya dapat ditugaskan/dieksekusi oleh user ber-role `Dokter` (atau Super Admin saat darurat).
-2. Status order tindakan hanya dapat bergerak valid: `pending` → `in_progress` → `completed`.
-3. Komisi yang tercatat saat invoice refund/void otomatis ditandai `reversed` (*clawback*).
+1. Server memeriksa izin eksekusi dan cabang. Pada item Wajib Dokter, pelaksana harus dokter aktif yang ditugaskan di cabang. Penyelesaian tanpa penugasan memeriksa akun dokter yang menjalankan penyelesaian.
+2. Aksi mulai menerima `pending` atau `ordered`. Aksi selesai menerima kedua status tersebut serta `in_progress`. Penyelesaian, komisi pending, dan billing berada dalam satu transaksi. Lihat F02-03 untuk data lama dan aturan pembayaran.
+3. Penyelesaian menghasilkan komisi `pending` yang dapat menjadi `earned` setelah invoice dibayar. Aturan tarif, rekomendasi produk, dan reversal refund masih F02-08.
 
 ---
 

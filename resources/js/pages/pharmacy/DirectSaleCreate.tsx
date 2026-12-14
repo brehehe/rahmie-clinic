@@ -52,7 +52,8 @@ export default function DirectSaleCreate({
         () =>
             catalog.products.map((p) => ({
                 value: p.id,
-                label: `${p.name} — ${formatRupiah(p.sellPrice)}`,
+                label: p.name,
+                description: `${formatRupiah(p.sellPrice)} · Stok ${p.availableStock} ${p.unit}`,
                 keywords: `${p.sku} ${p.name}`,
             })),
         [catalog.products],

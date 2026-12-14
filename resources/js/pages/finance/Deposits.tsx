@@ -1,18 +1,19 @@
-import { Head, router } from '@inertiajs/react';
+import { Head, router, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 import { StatCard } from '@/components/cards/stat-card';
-import { toast } from '@/components/feedback/toast';
 import { SelectSearch } from '@/components/forms/select-search';
 import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader } from '@/components/layout/page-header';
+import { DepositTransactionModal, TOPUP_METHODS } from '@/components/shared/deposit-transaction-modal';
 import { Money } from '@/components/shared/money';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { DataTable, type ColumnDef } from '@/components/tables/data-table';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Input } from '@/components/ui/input';
-import { Modal } from '@/components/ui/modal';
-import { formatDateId, formatNumber, formatThousandsId, parseDigitsId } from '@/lib/formatters';
+import { formatDateId, formatNumber } from '@/lib/formatters';
+
+import type { SharedProps } from '@/types';
 
 interface DepositRow {
     id: string;
@@ -32,6 +33,8 @@ interface DepositTxRow {
     patientName: string;
     patientCode: string;
     depositLabel: string;
+    invoiceNumber: string | null;
+    paymentMethod: string | null;
     txType: string;
     amount: number;
     qtyDelta: number;
@@ -79,26 +82,13 @@ export default function DepositsIndex({
     branchName,
     filters,
 }: DepositsProps) {
+    const permissions = usePage<SharedProps>().props.auth?.permissions ?? [];
+    const canManage = permissions.includes('deposits.manage');
+    const canTopup = canManage || permissions.includes('payments.collect');
     const [search, setSearch] = useState(filters.search ?? '');
     const [serviceType, setServiceType] = useState(filters.serviceType ?? 'all');
 
     const [openTopup, setOpenTopup] = useState(false);
-    const [patientId, setPatientId] = useState('');
-    const [recordedDate, setRecordedDate] = useState(new Date().toISOString().slice(0, 10));
-    const [topupType, setTopupType] = useState<'treatment' | 'product'>('treatment');
-    const [selectedCatalogId, setSelectedCatalogId] = useState('');
-    const [txType, setTxType] = useState<'topup' | 'usage'>('topup');
-    const [topupMethod, setTopupMethod] = useState<'cash' | 'qris' | 'transfer' | 'card'>('cash');
-    const [totalQty, setTotalQty] = useState(1);
-    const [usedQty, setUsedQty] = useState(0);
-    const [amountDigits, setAmountDigits] = useState(0);
-    const [notes, setNotes] = useState('');
-    const [attachmentName, setAttachmentName] = useState('');
-    const [submitting, setSubmitting] = useState(false);
-
-    const catalogList = topupType === 'treatment' ? treatments : products;
-    const selectedItem = catalogList.find((c) => c.id === selectedCatalogId);
-    const saldoQty = Math.max(0, totalQty - usedQty);
 
     const applyFilter = (nextSearch: string, nextType: string) => {
         router.get(
@@ -108,53 +98,6 @@ export default function DepositsIndex({
                 service_type: nextType !== 'all' ? nextType : undefined,
             },
             { preserveState: true, preserveScroll: true, replace: true },
-        );
-    };
-
-    const handleCatalogChange = (id: string) => {
-        setSelectedCatalogId(id);
-        const found = catalogList.find((c) => c.id === id);
-        if (found && found.price > 0) {
-            setAmountDigits(Math.round(found.price) * Math.max(1, totalQty));
-        }
-    };
-
-    const handleTopupSubmit = (e: React.FormEvent) => {
-        e.preventDefault();
-        const labelText = selectedItem?.name || notes.trim() || 'Deposit Saldo Klinik';
-        if (!patientId || amountDigits <= 0) {
-            toast.error('Pilih Nama Pasien dan masukkan Jumlah (Rp) lebih dari 0.');
-            return;
-        }
-        setSubmitting(true);
-        router.post(
-            '/finance/deposits',
-            {
-                patient_id: patientId,
-                service_type: topupType,
-                tx_type: txType,
-                label: labelText,
-                amount: amountDigits,
-                qty_delta: txType === 'topup' ? saldoQty : usedQty,
-                payment_method: txType === 'topup' ? topupMethod : undefined,
-            },
-            {
-                preserveScroll: true,
-                onSuccess: () => {
-                    toast.success('Transaksi Deposit (BKM) berhasil disimpan.');
-                    setOpenTopup(false);
-                    setPatientId('');
-                    setSelectedCatalogId('');
-                    setTotalQty(1);
-                    setUsedQty(0);
-                    setAmountDigits(0);
-                    setNotes('');
-                    setAttachmentName('');
-                    setTopupMethod('cash');
-                },
-                onError: () => toast.error('Gagal menyimpan transaksi deposit. Periksa saldo & input.'),
-                onFinish: () => setSubmitting(false),
-            },
         );
     };
 
@@ -221,10 +164,24 @@ export default function DepositsIndex({
             render: (r) => (
                 <div>
                     <StatusBadge
-                        label={r.txType === 'topup' ? 'Deposit' : 'Pemakaian'}
-                        tone={r.txType === 'topup' ? 'info' : 'warning'}
+                        label={
+                            r.txType === 'refund_restore'
+                                ? 'Pengembalian Refund POS'
+                                : r.txType === 'topup'
+                                  ? 'Top-up'
+                                  : r.invoiceNumber
+                                    ? 'Pembayaran Invoice'
+                                    : 'Pemakaian / Penyesuaian'
+                        }
+                        tone={r.txType === 'refund_restore' ? 'success' : r.txType === 'topup' ? 'info' : 'warning'}
                     />
                     <div className="mt-0.5 text-xs font-semibold text-slate-800">{r.depositLabel}</div>
+                    {r.invoiceNumber && <div className="text-xs text-slate-600">{r.invoiceNumber}</div>}
+                    {r.txType === 'topup' && r.paymentMethod && (
+                        <div className="text-xs text-slate-600">
+                            {TOPUP_METHODS.find((method) => method.value === r.paymentMethod)?.label ?? r.paymentMethod}
+                        </div>
+                    )}
                 </div>
             ),
         },
@@ -257,12 +214,14 @@ export default function DepositsIndex({
             <Head title="Daftar Deposit — Rahmie Clinic" />
             <PageHeader
                 title={`Daftar Deposit Pasien (${branchName})`}
-                description="Kelola saldo deposit uang (BKM), paket perawatan/produk, dan riwayat mutasi transaksi keuangan pasien."
+                description="Kelola saldo deposit pasien (BKM) dan lihat riwayat perubahannya."
                 actions={
-                    <Button type="button" onClick={() => setOpenTopup(true)}>
-                        <Icon name="plus" size={16} />
-                        Tambah Transaksi
-                    </Button>
+                    canTopup && (
+                        <Button type="button" onClick={() => setOpenTopup(true)}>
+                            <Icon name="plus" size={16} />
+                            Tambah Transaksi
+                        </Button>
+                    )
                 }
             />
 
@@ -340,210 +299,15 @@ export default function DepositsIndex({
                 </div>
             </div>
 
-            <Modal open={openTopup} onClose={() => setOpenTopup(false)} title="Tambah Transaksi Keuangan" size="xl">
-                <form onSubmit={handleTopupSubmit} className="space-y-4">
-                    <div className="grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-2">
-                        {/* Kolom Kiri */}
-                        <div className="space-y-3.5">
-                            <div>
-                                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                                    No.Bukti Transaksi
-                                </label>
-                                <input
-                                    readOnly
-                                    disabled
-                                    value="auto"
-                                    className="h-9 w-full rounded-lg border border-slate-200 bg-slate-100 px-3 text-sm text-slate-500"
-                                />
-                            </div>
-
-                            <div>
-                                <SelectSearch
-                                    label="Nama Pasien *"
-                                    value={patientId}
-                                    onChange={setPatientId}
-                                    options={patients.map((p) => ({
-                                        value: p.id,
-                                        label: `${p.name} (${p.patientCode})`,
-                                    }))}
-                                    placeholder="Cari & pilih pasien..."
-                                />
-                            </div>
-
-                            <div>
-                                <SelectSearch
-                                    label={topupType === 'treatment' ? 'Tindakan Perawatan *' : 'Produk *'}
-                                    value={selectedCatalogId}
-                                    onChange={handleCatalogChange}
-                                    options={[
-                                        { value: '', label: 'Pilih' },
-                                        ...catalogList.map((item) => ({
-                                            value: item.id,
-                                            label: `${item.name} — Rp ${formatNumber(Math.round(item.price))}`,
-                                        })),
-                                    ]}
-                                    placeholder="Pilih"
-                                />
-                            </div>
-
-                            {txType === 'topup' && (
-                                <div>
-                                    <SelectSearch
-                                        label="Metode Pembayaran Top-up *"
-                                        value={topupMethod}
-                                        onChange={(val) =>
-                                            setTopupMethod(
-                                                val === 'qris'
-                                                    ? 'qris'
-                                                    : val === 'transfer'
-                                                      ? 'transfer'
-                                                      : val === 'card'
-                                                        ? 'card'
-                                                        : 'cash',
-                                            )
-                                        }
-                                        options={[
-                                            { value: 'cash', label: 'Tunai' },
-                                            { value: 'qris', label: 'QRIS' },
-                                            { value: 'transfer', label: 'Transfer Bank' },
-                                            { value: 'card', label: 'Kartu EDC' },
-                                        ]}
-                                    />
-                                </div>
-                            )}
-
-                            <div>
-                                <SelectSearch
-                                    label="Jenis Transaksi *"
-                                    value={txType}
-                                    onChange={(val) => setTxType(val === 'usage' ? 'usage' : 'topup')}
-                                    options={[
-                                        { value: 'topup', label: 'Deposit' },
-                                        { value: 'usage', label: 'Pemakaian / Penyesuaian' },
-                                    ]}
-                                />
-                            </div>
-
-                            <div>
-                                <label className="mb-1 block text-xs font-semibold text-slate-700">Keterangan</label>
-                                <textarea
-                                    rows={3}
-                                    value={notes}
-                                    onChange={(e) => setNotes(e.target.value)}
-                                    placeholder="Keterangan tambahan atau nama paket kustom..."
-                                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
-                                />
-                            </div>
-                        </div>
-
-                        {/* Kolom Kanan */}
-                        <div className="space-y-3.5">
-                            <div>
-                                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                                    Tanggal <span className="text-rose-500">*</span>
-                                </label>
-                                <Input
-                                    type="date"
-                                    required
-                                    value={recordedDate}
-                                    onChange={(e) => setRecordedDate(e.target.value)}
-                                />
-                            </div>
-
-                            <div>
-                                <SelectSearch
-                                    label="Jenis Layanan *"
-                                    value={topupType}
-                                    onChange={(val) => {
-                                        setTopupType(val === 'product' ? 'product' : 'treatment');
-                                        setSelectedCatalogId('');
-                                    }}
-                                    options={[
-                                        { value: 'treatment', label: 'Perawatan' },
-                                        { value: 'product', label: 'Produk' },
-                                    ]}
-                                />
-                            </div>
-
-                            <div className="grid grid-cols-3 gap-2.5">
-                                <div>
-                                    <label className="mb-1 block text-xs font-semibold text-slate-700">
-                                        Total (Qty) <span className="text-rose-500">*</span>
-                                    </label>
-                                    <input
-                                        type="number"
-                                        min={0}
-                                        required
-                                        value={totalQty}
-                                        onChange={(e) => setTotalQty(Math.max(0, Number(e.target.value) || 0))}
-                                        className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm tabular-nums"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="mb-1 block text-xs font-semibold text-slate-700">
-                                        Digunakan <span className="text-rose-500">*</span>
-                                    </label>
-                                    <input
-                                        type="number"
-                                        min={0}
-                                        required
-                                        value={usedQty}
-                                        onChange={(e) => setUsedQty(Math.max(0, Number(e.target.value) || 0))}
-                                        className="h-9 w-full rounded-lg border border-slate-300 bg-slate-100 px-3 text-sm tabular-nums"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="mb-1 block text-xs font-semibold text-slate-700">
-                                        Saldo <span className="text-rose-500">*</span>
-                                    </label>
-                                    <input
-                                        readOnly
-                                        value={saldoQty}
-                                        className="h-9 w-full rounded-lg border border-slate-200 bg-slate-100 px-3 text-sm font-semibold tabular-nums text-slate-700"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                                    Jumlah (Rp) <span className="text-rose-500">*</span>
-                                </label>
-                                <input
-                                    required
-                                    inputMode="numeric"
-                                    value={formatThousandsId(amountDigits)}
-                                    onChange={(e) => setAmountDigits(parseDigitsId(e.target.value))}
-                                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-right text-sm font-semibold tabular-nums"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                                    Melampirkan Dokumen
-                                </label>
-                                <label className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 text-xs text-slate-500 hover:border-teal-500 hover:bg-teal-50/40">
-                                    <Icon name="file-text" size={14} />
-                                    <span className="truncate">{attachmentName || 'Drop a file here or click'}</span>
-                                    <input
-                                        type="file"
-                                        className="hidden"
-                                        onChange={(e) => setAttachmentName(e.target.files?.[0]?.name ?? '')}
-                                    />
-                                </label>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
-                        <Button type="button" variant="secondary" onClick={() => setOpenTopup(false)}>
-                            Batal
-                        </Button>
-                        <Button type="submit" disabled={submitting}>
-                            {submitting ? 'Menyimpan...' : 'Simpan'}
-                        </Button>
-                    </div>
-                </form>
-            </Modal>
+            <DepositTransactionModal
+                open={openTopup}
+                onClose={() => setOpenTopup(false)}
+                postUrl="/finance/deposits"
+                patients={patients}
+                treatments={treatments}
+                products={products}
+                canManage={canManage}
+            />
         </AppShell>
     );
 }

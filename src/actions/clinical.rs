@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::numeric::Decimal;
@@ -6,12 +7,13 @@ use serde_json::json;
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
 use crate::actions::document_sequences::next_document_number;
-use crate::actions::visits_queue::{next_queue_number, poli_key};
+use crate::actions::visits_queue::{default_poli_for_purpose, next_queue_number, poli_key};
 use crate::events::clinical::{PrescriptionCreated, TreatmentOrdered, VisitAssigned};
 use crate::models::{
-    Branch, MedicalRecord, Patient, Prescription, Treatment, TreatmentOrder, TreatmentOrderItem, Visit, VisitStatus,
+    Branch, MedicalRecord, Patient, Prescription, Product, Treatment, TreatmentOrder, TreatmentOrderItem, Visit,
+    VisitStatus,
 };
-use crate::support::business_date::{clinic_date_now, document_period};
+use crate::support::business_date::{clinic_date, clinic_date_now, document_period};
 use crate::support::document_number::DocumentType;
 
 pub struct RegisterVisitInput {
@@ -33,8 +35,15 @@ pub async fn register_visit(input: RegisterVisitInput) -> laravel::Result<Visit>
     let now = laravel::now();
     let branch_id = input.branch.id;
     let branch_code = input.branch.code.clone();
-    let business_date = clinic_date_now();
+    let business_date = clinic_date(now.timestamp());
     let (period_year, period_month) = document_period(business_date);
+    let poli_name = input
+        .poli_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| default_poli_for_purpose(&input.purpose))
+        .to_string();
 
     let (patient_code, visit_number) = (
         if input.patient_id.is_none() {
@@ -64,7 +73,7 @@ pub async fn register_visit(input: RegisterVisitInput) -> laravel::Result<Visit>
     let visit = db::transaction(async |tx| {
         let mut patient = if let Some(pid) = input.patient_id {
             Patient::query()
-                .filter(Patient::id.eq(pid) & Patient::deleted_at.is_null())
+                .filter(Patient::id.eq(pid) & Patient::company_id.eq(input.company_id) & Patient::deleted_at.is_null())
                 .first()
                 .await?
                 .ok_or_else(|| laravel::abort(404))?
@@ -85,7 +94,7 @@ pub async fn register_visit(input: RegisterVisitInput) -> laravel::Result<Visit>
             .await?
         };
 
-        let queue_key = poli_key(input.poli_name.as_deref());
+        let queue_key = poli_key(Some(&poli_name));
         let next_queue = next_queue_number(tx, branch_id, &queue_key, business_date).await?;
 
         let visit = create!(Visit {
@@ -95,7 +104,7 @@ pub async fn register_visit(input: RegisterVisitInput) -> laravel::Result<Visit>
             appointment_id: input.appointment_id,
             visit_number,
             purpose: input.purpose.clone(),
-            poli_name: input.poli_name.clone(),
+            poli_name: Some(poli_name.clone()),
             source: input.source.clone(),
             consultant_id: input.consultant_id,
             queue_number: next_queue,
@@ -137,13 +146,16 @@ pub async fn register_visit(input: RegisterVisitInput) -> laravel::Result<Visit>
     })
     .await;
 
-    let _ = VisitAssigned {
+    let event = VisitAssigned {
         branch_id,
         visit_id: visit.id,
         queue_number: visit.queue_number,
-    }
-    .dispatch()
-    .await;
+    };
+    db::after_commit(async move || {
+        let _ = event.dispatch().await;
+        Ok(())
+    })
+    .await?;
 
     Ok(visit)
 }
@@ -217,60 +229,48 @@ pub struct ExaminationInput {
     pub finalize: bool,
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity((input.len() * 3) / 4);
-    let mut buf: u32 = 0;
-    let mut bits: u8 = 0;
-    for &b in input.as_bytes() {
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => return None,
-        };
-        buf = (buf << 6) | u32::from(val);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-            buf &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
-}
+const MAX_CLINICAL_PHOTO_BYTES: usize = 8 * 1024 * 1024;
 
-async fn persist_clinical_image(image_data: &str) -> laravel::Result<String> {
-    let trimmed = image_data.trim();
-    if let Some(rest) = trimmed.strip_prefix("data:image/") {
-        let (mime, b64) = rest.split_once(";base64,").ok_or_else(|| laravel::abort(422))?;
-        let ext = match mime.to_ascii_lowercase().as_str() {
-            "jpeg" | "jpg" => "jpg",
-            "png" => "png",
-            "webp" => "webp",
-            _ => return Err(laravel::abort(422)),
-        };
-        let bytes = decode_base64(b64).ok_or_else(|| laravel::abort(422))?;
-        if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
-            return Err(laravel::abort(422));
-        }
-        // Clinical photos are private: keep them off the public directory and serve them
-        // through the authorized `/clinical/photos/{id}` route.
-        let rel_path = format!("clinical/{}.{ext}", laravel::str::uuid7());
-        laravel::storage::disk("local")?
-            .put(&rel_path, bytes)
-            .await
-            .map_err(|_| laravel::abort(500))?;
-        return Ok(rel_path);
-    }
-
-    if trimmed.is_empty() {
+fn decode_clinical_image(image_data: &str) -> laravel::Result<(&'static str, Vec<u8>)> {
+    let (mime, payload) = image_data
+        .trim()
+        .split_once(";base64,")
+        .ok_or_else(|| laravel::abort(422))?;
+    if payload.len() > MAX_CLINICAL_PHOTO_BYTES.div_ceil(3) * 4 {
         return Err(laravel::abort(422));
     }
-    Ok(trimmed.to_string())
+    let bytes = STANDARD.decode(payload).map_err(|_| laravel::abort(422))?;
+    if bytes.len() > MAX_CLINICAL_PHOTO_BYTES {
+        return Err(laravel::abort(422));
+    }
+    let extension = match mime {
+        "data:image/jpeg" | "data:image/jpg" if bytes.starts_with(&[0xff, 0xd8, 0xff]) => "jpg",
+        "data:image/png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "png",
+        "data:image/webp" if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => "webp",
+        _ => return Err(laravel::abort(422)),
+    };
+    Ok((extension, bytes))
+}
+
+pub(crate) fn clinical_photo_filename(stored: &str) -> Option<(&str, &'static str)> {
+    let filename = stored
+        .strip_prefix("clinical/")
+        .or_else(|| stored.strip_prefix("/uploads/clinical/"))?;
+    let (id, extension) = filename.split_once('.')?;
+    Uuid::parse_str(id).ok()?;
+    let content_type = match extension {
+        "jpg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    Some((filename, content_type))
+}
+
+async fn remove_photo_file(disk: &laravel::storage::Disk, path: &str) {
+    if let Err(error) = disk.delete(path).await {
+        tracing::warn!(%error, "Failed to remove a clinical photo from private storage");
+    }
 }
 
 pub async fn save_examination(input: ExaminationInput) -> laravel::Result<MedicalRecord> {
@@ -278,44 +278,49 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
     let branch_id = visit.branch_id;
     let company_id = visit.company_id;
 
-    let mut persisted_photos: Vec<(String, Option<String>, String, Option<String>)> =
-        Vec::with_capacity(input.photos.len());
-    for ph in &input.photos {
-        if ph.image_data.trim().is_empty() {
-            continue;
+    let product_ids: std::collections::HashSet<_> = input
+        .prescriptions
+        .iter()
+        .filter(|line| line.qty > 0 && !line.product_name.trim().is_empty())
+        .flat_map(|line| {
+            line.product_id
+                .into_iter()
+                .chain(line.ingredients.iter().filter_map(|ingredient| ingredient.product_id))
+        })
+        .collect();
+    if !product_ids.is_empty() {
+        let found = Product::query()
+            .filter(
+                Product::id.is_in(product_ids.iter().copied().collect::<Vec<_>>())
+                    & Product::company_id.eq(company_id)
+                    & Product::is_active.eq(true)
+                    & Product::deleted_at.is_null(),
+            )
+            .get()
+            .await?;
+        if found.len() != product_ids.len() {
+            return Err(laravel::abort(404));
         }
-        let ptype = match ph.photo_type.trim().to_ascii_lowercase().as_str() {
-            "before" | "after" | "progress" => ph.photo_type.trim().to_ascii_lowercase(),
-            _ => "before".to_string(),
-        };
-        let url = persist_clinical_image(&ph.image_data).await?;
-        persisted_photos.push((ptype, ph.body_area.clone(), url, ph.caption.clone()));
     }
 
-    let (period_year, period_month) =
-        crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
-    let rx_number = if !input.prescriptions.is_empty() {
-        Some(
-            next_document_number(
-                company_id,
-                branch_id,
-                &input.branch_code,
-                DocumentType::Prescription,
-                period_year,
-                period_month,
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
+    let photos = input
+        .photos
+        .iter()
+        .filter(|photo| !photo.image_data.trim().is_empty())
+        .map(|photo| Ok((photo, decode_clinical_image(&photo.image_data)?)))
+        .collect::<laravel::Result<Vec<_>>>()?;
+    let disk = laravel::storage::disk("local")?;
+    let mut written_paths = Vec::with_capacity(photos.len());
 
-    let (record, created_order_id, created_rx_id) = db::transaction(async |tx| {
+    let visit_id = visit.id;
+    let result = db::transaction(async |tx| {
+        lock_visit(visit_id).await?;
         let existing = MedicalRecord::query()
             .filter(MedicalRecord::visit_id.eq(visit.id))
             .first()
             .await?;
 
+        let legacy_draft = existing.as_ref().is_some_and(|record| record.status == "draft");
         let record = if let Some(mut rec) = existing {
             if rec.status == "finalized" {
                 return Err(laravel::abort(409));
@@ -381,39 +386,45 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
             .await?
         };
 
+        let editable_order_statuses = if legacy_draft { vec!["draft", "ordered"] } else { vec!["draft"] };
+        let existing_order = TreatmentOrder::query()
+            .filter(TreatmentOrder::visit_id.eq(visit_id) & TreatmentOrder::status.is_in(editable_order_statuses))
+            .order_by(TreatmentOrder::created_at.desc())
+            .first()
+            .await?;
         let mut order_id = None;
-        if !input.treatments.is_empty() {
-            let existing_order = TreatmentOrder::query()
-                .filter(TreatmentOrder::visit_id.eq(visit.id) & TreatmentOrder::status.eq("ordered"))
-                .first()
-                .await?;
-
-            let target_order_id = if let Some(ord) = existing_order {
-                let oid = ord.id;
+        if input.treatments.iter().any(|line| line.qty > 0) {
+            let status = if input.finalize { "ordered" } else { "draft" };
+            let order = if let Some(mut order) = existing_order {
+                let oid = order.id;
                 db::query!(tx, "DELETE FROM treatment_order_items WHERE treatment_order_id = {oid}")
                     .update()
                     .await?;
-                oid
+                update!(order { status: status }).await?;
+                order
             } else {
-                let order = create!(TreatmentOrder {
+                create!(TreatmentOrder {
                     branch_id,
                     visit_id: visit.id,
                     patient_id: visit.patient_id,
                     doctor_id: input.doctor_id,
-                    order_number: format!("TRT-{}", &laravel::str::uuid7().to_string()[..8].to_uppercase()),
-                    status: "ordered",
+                    order_number: format!("TRT-{}", laravel::str::uuid7().simple()),
+                    status: status,
                 })
-                .await?;
-                order_id = Some(order.id);
-                order.id
+                .await?
             };
+            let target_order_id = order.id;
+            order_id = input.finalize.then_some(target_order_id);
 
             for line in &input.treatments {
                 if line.qty <= 0 {
                     continue;
                 }
                 let treatment = Treatment::query()
-                    .filter(Treatment::id.eq(line.treatment_id) & Treatment::deleted_at.is_null())
+                    .filter(
+                        Treatment::id.eq(line.treatment_id) & Treatment::company_id.eq(company_id)
+                            & Treatment::is_active.eq(true) & Treatment::deleted_at.is_null()
+                    )
                     .first()
                     .await?
                     .ok_or_else(|| laravel::abort(404))?;
@@ -428,45 +439,51 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                     unit_price_snapshot: treatment.base_price,
                     subtotal,
                     instructions: line.instructions.clone(),
-                    status: "ordered",
+                    status: status,
                 })
                 .await?;
             }
+        } else if let Some(mut order) = existing_order {
+            update!(order { status: "cancelled" }).await?;
         }
 
         let mut rx_id = None;
-        if let Some(rx_num) = rx_number {
-            let existing_rx = Prescription::query()
-                .filter(Prescription::visit_id.eq(visit.id) & Prescription::status.eq("submitted"))
-                .first()
-                .await?;
-
-            let target_rx_id = if let Some(rx) = existing_rx {
+        let editable_rx_statuses = if legacy_draft { vec!["draft", "submitted"] } else { vec!["draft"] };
+        let existing_rx = Prescription::query()
+            .filter(Prescription::visit_id.eq(visit_id) & Prescription::status.is_in(editable_rx_statuses))
+            .order_by(Prescription::created_at.desc())
+            .first()
+            .await?;
+        if input.prescriptions.iter().any(|line| line.qty > 0 && !line.product_name.trim().is_empty()) {
+            let status = if input.finalize { "submitted" } else { "draft" };
+            let target_rx_id = if let Some(mut rx) = existing_rx {
                 let rid = rx.id;
-                let rx_notes = input.prescription_notes.clone();
-                db::query!(tx, "UPDATE prescriptions SET notes = {rx_notes} WHERE id = {rid}")
-                    .update()
+                update!(rx { notes: input.prescription_notes.clone(), status: status, submitted_at: laravel::now() })
                     .await?;
                 db::query!(tx, "DELETE FROM prescription_items WHERE prescription_id = {rid}")
                     .update()
                     .await?;
-                rx_id = Some(rid);
                 rid
             } else {
-                let rx = create!(Prescription {
+                let (year, month) = document_period(clinic_date_now());
+                let number = next_document_number(
+                    company_id, branch_id, &input.branch_code, DocumentType::Prescription, year, month,
+                )
+                .await?;
+                create!(Prescription {
                     branch_id,
                     visit_id: visit.id,
                     patient_id: visit.patient_id,
                     doctor_id: input.doctor_id,
-                    prescription_number: rx_num,
-                    status: "submitted",
+                    prescription_number: number,
+                    status: status,
                     notes: input.prescription_notes.clone(),
                     submitted_at: laravel::now(),
                 })
-                .await?;
-                rx_id = Some(rx.id);
-                rx.id
+                .await?
+                .id
             };
+            rx_id = input.finalize.then_some(target_rx_id);
 
             for line in &input.prescriptions {
                 if line.qty <= 0 || line.product_name.trim().is_empty() {
@@ -502,10 +519,44 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 .update()
                 .await?;
             }
+        } else if let Some(mut rx) = existing_rx {
+            update!(rx { status: "cancelled" }).await?;
         }
 
-        for (ptype, body_area, url, caption) in &persisted_photos {
+        if let Some(prescription_id) = rx_id {
+            let branch = Branch::query()
+                .filter(Branch::id.eq(branch_id))
+                .first()
+                .await?
+                .ok_or_else(|| laravel::abort(404))?;
+            Box::pin(crate::actions::pharmacy_pos::sync_prescription_to_pharmacy_and_pos(
+                &branch, visit_id, visit.patient_id, prescription_id, input.doctor_id,
+            ))
+            .await?;
+        }
+
+        if let Some(treatment_order_id) = order_id {
+            let order = TreatmentOrder::find_or_fail(treatment_order_id).await?;
+            Box::pin(crate::actions::pharmacy_pos::bill_treatment_order(
+                &order,
+                input.doctor_id,
+                crate::actions::pharmacy_pos::TreatmentBillingPrice::CurrentPromotions,
+            ))
+            .await?;
+        }
+
+        for (photo, (extension, bytes)) in photos {
             let photo_id = laravel::str::uuid7();
+            let url = format!("clinical/{photo_id}.{extension}");
+            written_paths.push(url.clone());
+            disk.put(&url, bytes).await?;
+            let ptype = photo.photo_type.trim().to_ascii_lowercase();
+            let ptype = match ptype.as_str() {
+                "after" | "progress" => ptype.as_str(),
+                _ => "before",
+            };
+            let body_area = &photo.body_area;
+            let caption = &photo.caption;
             let mr_id = record.id;
             let pid = visit.patient_id;
             let uid = input.doctor_id;
@@ -531,7 +582,17 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
 
         Ok((record, order_id, rx_id))
     })
-    .await?;
+    .await;
+
+    let (record, created_order_id, created_rx_id) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            for path in written_paths {
+                remove_photo_file(&disk, &path).await;
+            }
+            return Err(error);
+        }
+    };
 
     let _ = record_audit_log(AuditEntry {
         company_id: Some(company_id),
@@ -564,18 +625,6 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
     }
 
     if let Some(prescription_id) = created_rx_id {
-        if input.finalize
-            && let Some(branch) = Branch::query().filter(Branch::id.eq(branch_id)).first().await?
-        {
-            let _ = crate::actions::pharmacy_pos::sync_prescription_to_pharmacy_and_pos(
-                &branch,
-                visit.id,
-                visit.patient_id,
-                prescription_id,
-                input.doctor_id,
-            )
-            .await;
-        }
         let _ = PrescriptionCreated {
             branch_id,
             visit_id: visit.id,
@@ -585,7 +634,48 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
         .await;
     }
 
+    let visit_id_for_sync = visit.id;
+    db::query!(
+        "UPDATE visit_planned_deposits vpd
+         SET planned_qty = CASE
+             WHEN d.remaining_qty > 0 THEN LEAST(matched.total_qty, d.remaining_qty)
+             ELSE matched.total_qty
+         END
+         FROM deposits d,
+         LATERAL (
+             SELECT COALESCE((
+                 SELECT SUM(toi.qty)::int4
+                 FROM treatment_order_items toi
+                 JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
+                 JOIN treatments t ON t.id = toi.treatment_id
+                 WHERE tord.visit_id = {visit_id_for_sync}
+                   AND tord.status <> 'cancelled'
+                   AND LOWER(TRIM(t.name)) = LOWER(TRIM(d.label))
+             ), 0) + COALESCE((
+                 SELECT SUM(pi.qty)::int4
+                 FROM prescription_items pi
+                 JOIN prescriptions p ON p.id = pi.prescription_id
+                 WHERE p.visit_id = {visit_id_for_sync}
+                   AND p.status <> 'cancelled'
+                   AND LOWER(TRIM(pi.product_name_snapshot)) = LOWER(TRIM(d.label))
+             ), 0) AS total_qty
+         ) matched
+         WHERE vpd.visit_id = {visit_id_for_sync}
+           AND vpd.deposit_id = d.id
+           AND matched.total_qty > 0"
+    )
+    .update()
+    .await?;
+
     Ok(record)
+}
+
+pub(crate) async fn lock_visit(visit_id: Uuid) -> laravel::Result<()> {
+    db::query!("SELECT id FROM visits WHERE id = {visit_id} FOR UPDATE")
+        .scalar::<Uuid>()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
+    Ok(())
 }
 
 pub async fn add_medical_record_photo(
@@ -596,65 +686,82 @@ pub async fn add_medical_record_photo(
     image_data: &str,
     caption: Option<String>,
 ) -> laravel::Result<()> {
-    let record = MedicalRecord::query()
-        .filter(MedicalRecord::visit_id.eq(visit_id))
-        .first()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
-
-    let ptype = match photo_type.trim().to_ascii_lowercase().as_str() {
-        "before" | "after" | "progress" => photo_type.trim().to_ascii_lowercase(),
-        _ => "after".to_string(),
+    let (extension, bytes) = decode_clinical_image(image_data)?;
+    let ptype = photo_type.trim().to_ascii_lowercase();
+    let ptype = match ptype.as_str() {
+        "before" | "progress" => ptype.as_str(),
+        _ => "after",
     };
-    let url = persist_clinical_image(image_data).await?;
     let photo_id = laravel::str::uuid7();
-    let mr_id = record.id;
-    let pid = record.patient_id;
+    let url = format!("clinical/{photo_id}.{extension}");
+    let disk = laravel::storage::disk("local")?;
+    let mut file_started = false;
+    let result = db::transaction(async |tx| {
+        let (mr_id, patient_id) = lock_draft_photo_record(visit_id).await?;
+        file_started = true;
+        disk.put(&url, bytes).await?;
+        db::query!(
+            tx,
+            "INSERT INTO medical_record_photos
+             (id, medical_record_id, patient_id, photo_type, body_area, image_url, caption, created_by)
+             VALUES ({photo_id}, {mr_id}, {patient_id}, {ptype}, {body_area}, {url}, {caption}, {doctor_id})"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await;
 
-    db::query!(
-        "INSERT INTO medical_record_photos
-         (id, medical_record_id, patient_id, photo_type, body_area, image_url, caption, created_by)
-         VALUES ({photo_id}, {mr_id}, {pid}, {ptype}, {body_area}, {url}, {caption}, {doctor_id})"
-    )
-    .update()
-    .await?;
-
-    Ok(())
+    if result.is_err() && file_started {
+        remove_photo_file(&disk, &url).await;
+    }
+    result
 }
 
 pub async fn delete_medical_record_photo(visit_id: Uuid, photo_id: Uuid) -> laravel::Result<()> {
-    let record = MedicalRecord::query()
-        .filter(MedicalRecord::visit_id.eq(visit_id))
-        .first()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
-    let mr_id = record.id;
-    let stored_path: Option<String> = db::query!(
-        "DELETE FROM medical_record_photos
-         WHERE id = {photo_id} AND medical_record_id = {mr_id}
-         RETURNING image_url"
-    )
-    .scalar()
+    let stored_path: Option<String> = db::transaction(async |tx| {
+        let (mr_id, _) = lock_draft_photo_record(visit_id).await?;
+        db::query!(
+            tx,
+            "DELETE FROM medical_record_photos
+             WHERE id = {photo_id} AND medical_record_id = {mr_id}
+             RETURNING image_url"
+        )
+        .scalar()
+        .await
+    })
     .await?;
 
-    if let Some(path) = stored_path
-        && path.starts_with("clinical/")
-    {
-        let _ = laravel::storage::disk("local")?.delete(&path).await;
+    if let Some((filename, _)) = stored_path.as_deref().and_then(clinical_photo_filename) {
+        let disk = laravel::storage::disk("local")?;
+        remove_photo_file(&disk, &format!("clinical/{filename}")).await;
     }
 
     Ok(())
 }
 
-/// Loads a photo for an authorized viewer. Legacy public uploads are moved into private storage
-/// on first read, because the public directory is no longer served for clinical images.
-pub async fn clinical_photo_for_view(photo_id: Uuid) -> laravel::Result<(Uuid, String, Vec<u8>)> {
+async fn lock_draft_photo_record(visit_id: Uuid) -> laravel::Result<(Uuid, Uuid)> {
+    let row = db::query!("SELECT id, patient_id, status FROM medical_records WHERE visit_id = {visit_id} FOR UPDATE")
+        .select()
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| laravel::abort(404))?;
+    if row.try_get::<String>("status")? != "draft" {
+        return Err(laravel::abort(409));
+    }
+    Ok((row.try_get("id")?, row.try_get("patient_id")?))
+}
+
+pub async fn clinical_photo_for_view(
+    photo_id: Uuid,
+    user_id: Uuid,
+) -> laravel::Result<(&'static str, laravel::storage::Bytes)> {
     let row = db::query!(
         "SELECT mr.branch_id, photo.image_url
          FROM medical_record_photos photo
          INNER JOIN medical_records mr ON mr.id = photo.medical_record_id
-         WHERE photo.id = {photo_id}
-         LIMIT 1"
+         WHERE photo.id = {photo_id}"
     )
     .select()
     .await?
@@ -662,40 +769,15 @@ pub async fn clinical_photo_for_view(photo_id: Uuid) -> laravel::Result<(Uuid, S
     .next()
     .ok_or_else(|| laravel::abort(404))?;
 
-    let branch_id: Uuid = row.try_get("branch_id")?;
+    crate::actions::rbac::require_branch_access(user_id, row.try_get("branch_id")?).await?;
     let stored: String = row.try_get("image_url")?;
-
-    let relative = if let Some(legacy) = stored.strip_prefix("/uploads/clinical/") {
-        let private_path = format!("clinical/{legacy}");
-        let legacy_bytes =
-            laravel::storage::build(laravel::config::filesystems::LocalDisk::new("public/uploads/clinical"))?
-                .get(legacy)
-                .await
-                .map_err(|_| laravel::abort(404))?;
-        laravel::storage::disk("local")?
-            .put(&private_path, legacy_bytes.clone())
-            .await
-            .map_err(|_| laravel::abort(500))?;
-        db::query!("UPDATE medical_record_photos SET image_url = {private_path} WHERE id = {photo_id}")
-            .update()
-            .await?;
-        private_path
-    } else {
-        stored
-    };
-
+    let (filename, content_type) = clinical_photo_filename(&stored).ok_or_else(|| laravel::abort(404))?;
     let bytes = laravel::storage::disk("local")?
-        .get(&relative)
+        .get(&format!("clinical/{filename}"))
         .await
         .map_err(|_| laravel::abort(404))?;
-    let content_type = match relative.rsplit('.').next() {
-        Some("jpg") => "image/jpeg",
-        Some("png") => "image/png",
-        Some("webp") => "image/webp",
-        _ => "application/octet-stream",
-    };
 
-    Ok((branch_id, content_type.to_string(), bytes.to_vec()))
+    Ok((content_type, bytes))
 }
 
 pub async fn add_medical_record_addendum(
@@ -755,6 +837,7 @@ pub struct ProductOption {
     pub name: String,
     pub unit: String,
     pub selling_price: f64,
+    pub available_stock: i32,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -835,6 +918,18 @@ pub struct PatientHistoryRecord {
     pub photos: Vec<ClinicalPhotoItem>,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatientDepositSummary {
+    pub id: String,
+    pub label: String,
+    pub service_type: String,
+    pub balance: f64,
+    pub remaining_qty: i32,
+    pub planned_for_visit: bool,
+    pub planned_qty: Option<i32>,
+}
+
 pub struct ExaminationWorkspaceData {
     pub allergies: Vec<AllergyItem>,
     pub products: Vec<ProductOption>,
@@ -843,14 +938,118 @@ pub struct ExaminationWorkspaceData {
     pub photos: Vec<ClinicalPhotoItem>,
     pub addenda: Vec<AddendumItem>,
     pub patient_history: Vec<PatientHistoryRecord>,
+    pub patient_deposits: Vec<PatientDepositSummary>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisitBillingSummary {
+    pub has_invoice: bool,
+    pub invoice_total: f64,
+    pub billed_treatment_total: f64,
+    pub billed_prescription_total: f64,
+    pub other_total: f64,
+    pub unbilled_treatment_total: f64,
+    pub unbilled_treatment_count: i64,
+}
+
+pub async fn get_visit_billing_summary(visit: &Visit) -> laravel::Result<VisitBillingSummary> {
+    list_visit_billing_summaries(visit.company_id, Some(visit.branch_id), &[visit.id])
+        .await?
+        .remove(&visit.id)
+        .ok_or_else(|| laravel::abort(404))
+}
+
+pub async fn list_visit_billing_summaries(
+    company_id: Uuid,
+    branch_id: Option<Uuid>,
+    visit_ids: &[Uuid],
+) -> laravel::Result<std::collections::HashMap<Uuid, VisitBillingSummary>> {
+    if visit_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+
+    db::query!(
+        "WITH target_visits AS (
+             SELECT id, branch_id FROM visits
+             WHERE company_id = {company_id} AND ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
+               AND id IN ({...visit_ids})
+         ),
+         visit_invoices AS (
+             SELECT i.id, i.visit_id, i.status, i.grand_total
+             FROM invoices i JOIN target_visits v ON v.id = i.visit_id AND v.branch_id = i.branch_id
+             WHERE i.company_id = {company_id}
+         ),
+         active_invoices AS (
+             SELECT id, visit_id, grand_total FROM visit_invoices
+             WHERE status IN ('issued', 'partially_paid', 'paid')
+         ),
+         billed AS (
+             SELECT ai.visit_id,
+                    COALESCE(SUM(ii.line_total) FILTER (WHERE ii.item_type = 'treatment'), 0) AS treatments,
+                    COALESCE(SUM(ii.line_total) FILTER (WHERE ii.item_type = 'pharmacy'), 0) AS prescriptions
+             FROM invoice_items ii JOIN active_invoices ai ON ai.id = ii.invoice_id
+             GROUP BY ai.visit_id
+         ),
+         totals AS (
+             SELECT visit_id, SUM(grand_total) AS invoice_total
+             FROM active_invoices GROUP BY visit_id
+         ),
+         pending AS (
+             SELECT tord.visit_id, COUNT(*)::bigint AS item_count, SUM(toi.subtotal) AS amount
+             FROM treatment_order_items toi
+             JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
+             JOIN target_visits v ON v.id = tord.visit_id AND v.branch_id = tord.branch_id
+             WHERE tord.status NOT IN ('draft', 'cancelled') AND toi.status <> 'cancelled'
+               AND NOT EXISTS (
+                   SELECT 1 FROM invoice_items ii JOIN visit_invoices vi ON vi.id = ii.invoice_id
+                   WHERE ii.item_type = 'treatment' AND ii.source_id = toi.id
+                     AND vi.visit_id = tord.visit_id AND vi.status NOT IN ('draft', 'voided')
+               )
+             GROUP BY tord.visit_id
+         )
+         SELECT v.id AS visit_id, totals.visit_id IS NOT NULL AS has_invoice,
+                COALESCE(totals.invoice_total, 0)::float8 AS invoice_total,
+                COALESCE(billed.treatments, 0)::float8 AS billed_treatment_total,
+                COALESCE(billed.prescriptions, 0)::float8 AS billed_prescription_total,
+                (COALESCE(totals.invoice_total, 0) - COALESCE(billed.treatments, 0) -
+                 COALESCE(billed.prescriptions, 0))::float8 AS other_total,
+                COALESCE(pending.amount, 0)::float8 AS unbilled_treatment_total,
+                COALESCE(pending.item_count, 0) AS unbilled_treatment_count
+         FROM target_visits v
+         LEFT JOIN totals ON totals.visit_id = v.id
+         LEFT JOIN billed ON billed.visit_id = v.id
+         LEFT JOIN pending ON pending.visit_id = v.id"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .map(|row| {
+        Ok((
+            row.try_get("visit_id")?,
+            VisitBillingSummary {
+                has_invoice: row.try_get("has_invoice")?,
+                invoice_total: row.try_get("invoice_total")?,
+                billed_treatment_total: row.try_get("billed_treatment_total")?,
+                billed_prescription_total: row.try_get("billed_prescription_total")?,
+                other_total: row.try_get("other_total")?,
+                unbilled_treatment_total: row.try_get("unbilled_treatment_total")?,
+                unbilled_treatment_count: row.try_get("unbilled_treatment_count")?,
+            },
+        ))
+    })
+    .collect()
 }
 
 pub async fn get_examination_workspace(
+    company_id: Uuid,
     visit_id: Uuid,
     patient_id: Uuid,
     medical_record_id: Option<Uuid>,
-) -> ExaminationWorkspaceData {
-    let (allergy_rows, product_rows, trt_rows, rx_rows, photo_rows, addendum_rows, hist_rows) = tokio::join!(
+    branch_ids: &[Uuid],
+    branch_id: Uuid,
+) -> laravel::Result<ExaminationWorkspaceData> {
+    let (allergy_rows, product_rows, trt_rows, rx_rows, photo_rows, addendum_rows, hist_rows, deposit_rows) = tokio::join!(
         async {
             db::query!(
                 "SELECT id::text AS id, allergen, severity, reaction
@@ -862,12 +1061,20 @@ pub async fn get_examination_workspace(
         },
         async {
             db::query!(
-                "SELECT id::text AS id, sku, name, COALESCE(unit, 'pcs') AS unit,
-                        COALESCE(sell_price, 0)::float8 AS selling_price
-                 FROM products
-                 WHERE is_active = TRUE AND deleted_at IS NULL
-                 ORDER BY name ASC
-                 LIMIT 500"
+                "SELECT p.id::text AS id, p.sku, p.name, COALESCE(p.unit, 'pcs') AS unit,
+                        COALESCE(p.sell_price, 0)::float8 AS selling_price,
+                        COALESCE(stock.available, 0)::int4 AS available_stock
+                 FROM products p
+                 LEFT JOIN (
+                     SELECT ps.product_id, SUM(GREATEST(ps.on_hand_qty - ps.reserved_qty - ps.quarantined_qty, 0)) AS available
+                     FROM product_stocks ps JOIN warehouses w ON w.id = ps.warehouse_id
+                     LEFT JOIN product_batches pb ON pb.id = ps.product_batch_id
+                     WHERE w.branch_id = {branch_id} AND w.is_active AND w.deleted_at IS NULL
+                       AND (pb.expired_date IS NULL OR pb.expired_date >= CURRENT_DATE)
+                     GROUP BY ps.product_id
+                 ) stock ON stock.product_id = p.id
+                 WHERE p.company_id = {company_id} AND p.is_active AND p.deleted_at IS NULL
+                 ORDER BY p.name ASC LIMIT 500"
             )
             .select()
             .await
@@ -876,7 +1083,7 @@ pub async fn get_examination_workspace(
         async {
             db::query!(
                 "SELECT toi.id::text AS id, toi.treatment_id::text AS treatment_id,
-                        COALESCE(t.name, toi.treatment_name_snapshot, '-') AS treatment_name,
+                        COALESCE(t.name, 'Tindakan') AS treatment_name,
                         toi.qty,
                         COALESCE(toi.unit_price_snapshot, 0)::float8 AS unit_price,
                         COALESCE(toi.subtotal, 0)::float8 AS subtotal,
@@ -885,11 +1092,10 @@ pub async fn get_examination_workspace(
                  INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
                  LEFT JOIN treatments t ON t.id = toi.treatment_id
                  WHERE tord.visit_id = {visit_id} AND tord.status <> 'cancelled'
-                 ORDER BY tord.created_at ASC"
+                 ORDER BY tord.created_at ASC, toi.id ASC"
             )
             .select()
             .await
-            .unwrap_or_default()
         },
         async {
             db::query!(
@@ -904,7 +1110,7 @@ pub async fn get_examination_workspace(
                         pi.ingredients_json::text AS ingredients_json
                  FROM prescription_items pi
                  INNER JOIN prescriptions p ON p.id = pi.prescription_id
-                 WHERE p.visit_id = {visit_id}
+                 WHERE p.visit_id = {visit_id} AND p.status <> 'cancelled'
                  ORDER BY p.created_at ASC, COALESCE(pi.is_compounded, FALSE) ASC"
             )
             .select()
@@ -945,6 +1151,9 @@ pub async fn get_examination_workspace(
             }
         },
         async {
+            if branch_ids.is_empty() {
+                return Ok(Vec::new());
+            }
             db::query!(
                 "SELECT mr.id, mr.visit_id, v.visit_number,
                         COALESCE(b.name, '-') AS branch_name,
@@ -956,15 +1165,33 @@ pub async fn get_examination_workspace(
                  INNER JOIN visits v ON v.id = mr.visit_id
                  LEFT JOIN branches b ON b.id = mr.branch_id
                  LEFT JOIN users u ON u.id = mr.doctor_id
-                 WHERE mr.patient_id = {patient_id}
+                 WHERE mr.patient_id = {patient_id} AND mr.branch_id IN ({...branch_ids})
                  ORDER BY COALESCE(mr.created_at, v.created_at) DESC
                  LIMIT 25"
+            )
+            .select()
+            .await
+        },
+        async {
+            db::query!(
+                "SELECT d.id::text AS id, d.label, d.service_type,
+                        COALESCE(d.balance, 0)::float8 AS balance, d.remaining_qty,
+                        (vpd.deposit_id IS NOT NULL) AS planned_for_visit,
+                        vpd.planned_qty
+                 FROM deposits d
+                 LEFT JOIN visit_planned_deposits vpd
+                   ON vpd.deposit_id = d.id AND vpd.visit_id = {visit_id}
+                 WHERE d.company_id = {company_id} AND d.branch_id = {branch_id}
+                   AND d.patient_id = {patient_id} AND d.balance > 0
+                 ORDER BY (vpd.deposit_id IS NOT NULL) DESC, d.label ASC, d.id ASC"
             )
             .select()
             .await
             .unwrap_or_default()
         },
     );
+    let trt_rows = trt_rows?;
+    let hist_rows = hist_rows?;
 
     let hist_mr_ids: Vec<Uuid> = hist_rows.iter().filter_map(|r| r.try_get::<Uuid>("id").ok()).collect();
     let hist_visit_ids: Vec<Uuid> = hist_rows
@@ -975,20 +1202,20 @@ pub async fn get_examination_workspace(
     let (hist_trt_rows, hist_rx_rows, hist_photo_rows) = tokio::join!(
         async {
             if hist_visit_ids.is_empty() {
-                return Vec::new();
+                return Ok(Vec::new());
             }
             db::query!(
                 "SELECT tord.visit_id::text AS visit_id,
-                        COALESCE(t.name, toi.treatment_name_snapshot, '-') AS name,
+                        COALESCE(t.name, 'Tindakan') AS name,
                         toi.qty
                  FROM treatment_order_items toi
                  INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
                  LEFT JOIN treatments t ON t.id = toi.treatment_id
-                 WHERE tord.visit_id IN ({...hist_visit_ids}) AND tord.status <> 'cancelled'"
+                 WHERE tord.visit_id IN ({...hist_visit_ids}) AND tord.status <> 'cancelled'
+                 ORDER BY tord.created_at ASC, toi.id ASC"
             )
             .select()
             .await
-            .unwrap_or_default()
         },
         async {
             if hist_visit_ids.is_empty() {
@@ -999,7 +1226,7 @@ pub async fn get_examination_workspace(
                         pi.qty, pi.dosage_instruction
                  FROM prescription_items pi
                  INNER JOIN prescriptions p ON p.id = pi.prescription_id
-                 WHERE p.visit_id IN ({...hist_visit_ids})"
+                 WHERE p.visit_id IN ({...hist_visit_ids}) AND p.status <> 'cancelled'"
             )
             .select()
             .await
@@ -1023,10 +1250,10 @@ pub async fn get_examination_workspace(
     );
 
     let mut trt_by_visit: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-    for r in hist_trt_rows {
-        let vid: String = r.try_get("visit_id").unwrap_or_default();
-        let name: String = r.try_get("name").unwrap_or_default();
-        let qty: i32 = r.try_get("qty").unwrap_or(1);
+    for r in hist_trt_rows? {
+        let vid: String = r.try_get("visit_id")?;
+        let name: String = r.try_get("name")?;
+        let qty: i32 = r.try_get("qty")?;
         trt_by_visit.entry(vid).or_default().push(format!("{name} ({qty}x)"));
     }
 
@@ -1082,7 +1309,7 @@ pub async fn get_examination_workspace(
         })
         .collect();
 
-    ExaminationWorkspaceData {
+    Ok(ExaminationWorkspaceData {
         allergies: allergy_rows
             .into_iter()
             .map(|r| AllergyItem {
@@ -1100,21 +1327,24 @@ pub async fn get_examination_workspace(
                 name: r.try_get("name").unwrap_or_default(),
                 unit: r.try_get("unit").unwrap_or_default(),
                 selling_price: r.try_get("selling_price").unwrap_or(0.0),
+                available_stock: r.try_get("available_stock").unwrap_or(0),
             })
             .collect(),
         existing_treatments: trt_rows
             .into_iter()
-            .map(|r| VisitTreatmentItem {
-                id: r.try_get("id").unwrap_or_default(),
-                treatment_id: r.try_get("treatment_id").unwrap_or_default(),
-                treatment_name: r.try_get("treatment_name").unwrap_or_default(),
-                qty: r.try_get("qty").unwrap_or(1),
-                unit_price: r.try_get("unit_price").unwrap_or(0.0),
-                subtotal: r.try_get("subtotal").unwrap_or(0.0),
-                instructions: r.try_get::<Option<String>>("instructions").ok().flatten(),
-                status: r.try_get("status").unwrap_or_default(),
+            .map(|r| -> laravel::Result<_> {
+                Ok(VisitTreatmentItem {
+                    id: r.try_get("id")?,
+                    treatment_id: r.try_get("treatment_id")?,
+                    treatment_name: r.try_get("treatment_name")?,
+                    qty: r.try_get("qty")?,
+                    unit_price: r.try_get("unit_price")?,
+                    subtotal: r.try_get("subtotal")?,
+                    instructions: r.try_get("instructions")?,
+                    status: r.try_get("status")?,
+                })
             })
-            .collect(),
+            .collect::<laravel::Result<Vec<_>>>()?,
         existing_prescriptions: rx_rows
             .into_iter()
             .map(|r| {
@@ -1167,7 +1397,19 @@ pub async fn get_examination_workspace(
             })
             .collect(),
         patient_history,
-    }
+        patient_deposits: deposit_rows
+            .into_iter()
+            .map(|r| PatientDepositSummary {
+                id: r.try_get("id").unwrap_or_default(),
+                label: r.try_get("label").unwrap_or_default(),
+                service_type: r.try_get("service_type").unwrap_or_default(),
+                balance: r.try_get("balance").unwrap_or(0.0),
+                remaining_qty: r.try_get("remaining_qty").unwrap_or(0),
+                planned_for_visit: r.try_get("planned_for_visit").unwrap_or(false),
+                planned_qty: r.try_get::<Option<i32>>("planned_qty").ok().flatten(),
+            })
+            .collect(),
+    })
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1288,13 +1530,13 @@ pub async fn list_clinical_patients(branch_id: Option<Uuid>, search: Option<&str
          mr_stats AS (
              SELECT mr.patient_id, COUNT(*)::bigint AS record_count
              FROM medical_records mr
-             WHERE mr.patient_id IN (SELECT id FROM paged_pat)
+             WHERE mr.branch_id = {bid} AND mr.patient_id IN (SELECT id FROM paged_pat)
              GROUP BY mr.patient_id
          ),
          latest_visits AS (
              SELECT DISTINCT ON (v.patient_id) v.patient_id, v.id::text AS visit_id
              FROM visits v
-             WHERE v.patient_id IN (SELECT id FROM paged_pat)
+             WHERE v.branch_id = {bid} AND v.patient_id IN (SELECT id FROM paged_pat)
              ORDER BY v.patient_id, v.created_at DESC
          )
          SELECT pp.id::text AS id, pp.patient_code, pp.name, pp.gender, pp.phone,

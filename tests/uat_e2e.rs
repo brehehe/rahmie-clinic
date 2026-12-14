@@ -13,10 +13,11 @@ use app::models::{
 };
 use laravel::model::create;
 use laravel::numeric::Decimal;
-use laravel::testing::InteractsWithDatabase;
+use laravel::testing::{InteractsWithDatabase, MakesHttpRequests};
 
 #[laravel::test]
 async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
+    use serde_json::json;
     let app = app::testing::create();
     app.seed(app::seeders::database).await;
 
@@ -54,6 +55,14 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
             .await
             .unwrap()
             .expect("seeded treatment should exist");
+
+        let sunscreen = Product::query()
+            .filter(Product::sku.eq("CR-0001"))
+            .first()
+            .await
+            .unwrap()
+            .expect("seeded sunscreen product should exist");
+        let sunscreen_price = sunscreen.sell_price.clone();
 
         // BP-01: Register visit -> Doctor examine -> Order treatment + prescription
         let visit = register_visit(RegisterVisitInput {
@@ -104,8 +113,8 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
                 instructions: None,
             }],
             prescriptions: vec![PrescriptionLine {
-                product_id: None,
-                product_name: "Radiance Serum".to_string(),
+                product_id: Some(sunscreen.id),
+                product_name: sunscreen.name.clone(),
                 qty: 1,
                 dosage_instruction: "1x malam".to_string(),
                 notes: None,
@@ -133,16 +142,251 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
             .unwrap();
         assert_eq!(saved_rec.status, "finalized");
 
-        // BP-02: Direct pharmacy sale -> Handover blocked before payment -> Idempotent payment -> Handover succeeds
-        // The sale price now comes from the product master, not the request.
-        let sunscreen = Product::query()
-            .filter(Product::sku.eq("CR-0001"))
+        let treatment_price = treatment.base_price.to_string().parse::<f64>().unwrap();
+        let prescription_price = sunscreen_price.to_string().parse::<f64>().unwrap();
+        let visit_total = treatment_price + prescription_price;
+        app.get(format!("/clinical/visits/{}", visit.id))
+            .acting_as(&doctor)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("existing_treatments.0.treatmentName", &treatment.name)
+            .equals("existing_treatments.0.status", "ordered")
+            .equals("billing.invoiceTotal", visit_total)
+            .equals("billing.billedPrescriptionTotal", prescription_price)
+            .equals("billing.billedTreatmentTotal", treatment_price)
+            .equals("billing.unbilledTreatmentTotal", 0.0)
+            .equals("billing.unbilledTreatmentCount", 0)
+            .equals("patient_history.0.treatments.0", format!("{} (1x)", treatment.name));
+
+        app.get("/clinical/history?tab=prescriptions")
+            .acting_as(&doctor)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("prescriptions.0.visitId", visit.id.to_string());
+
+        open_cashier_session(branch.id, cashier.id, Decimal::from(0))
+            .await
+            .unwrap();
+        let visit_invoice = Invoice::query()
+            .filter(Invoice::visit_id.eq(visit.id))
             .first()
             .await
             .unwrap()
-            .expect("seeded sunscreen product should exist");
-        let sunscreen_price = sunscreen.sell_price.clone();
+            .unwrap();
+        app.get("/pos")
+            .acting_as(&cashier)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("invoices.0.grandTotal", visit_total)
+            .equals("invoices.0.remainingAmount", visit_total)
+            .equals("invoices.0.visitBilling.billedPrescriptionTotal", prescription_price)
+            .equals("invoices.0.visitBilling.unbilledTreatmentTotal", 0.0)
+            .equals("invoices.0.itemsEditable", false)
+            .equals("invoices.0.pharmacyOrders.0.editable", true)
+            .has_count("invoices.0.items", 2)
+            .has_count("invoices.0.relatedInvoiceItems", 0)
+            .equals("invoices.0.items.0.description", &treatment.name)
+            .has_count("invoices.0.visitTreatments", 0);
+        let pending_item = laravel::db::query!(
+            "SELECT i.id FROM treatment_order_items i JOIN treatment_orders o ON o.id = i.treatment_order_id
+             WHERE o.visit_id = {visit.id}"
+        )
+        .scalar::<laravel::str::Uuid>()
+        .await
+        .unwrap()
+        .unwrap();
+        let revise_line_url = format!("/pos/invoices/{}/items", visit_invoice.id);
+        app.post(&revise_line_url)
+            .acting_as(&cashier)
+            .json(json!({
+                "pending_treatment_id": pending_item, "qty": 2, "unit_price": treatment_price.to_string(),
+            }))
+            .await
+            .assert_forbidden();
+        app.assert_database_has("treatment_order_items", json!({ "id": pending_item, "qty": 1 }))
+            .await;
+        let prescription_order = PharmacyOrder::query()
+            .filter(PharmacyOrder::visit_id.eq(visit.id))
+            .first()
+            .await
+            .unwrap()
+            .unwrap();
+        let order_edit = format!(
+            "/pos/invoices/{}/pharmacy-orders/{}",
+            visit_invoice.id, prescription_order.id
+        );
+        laravel::db::query!("UPDATE products SET requires_prescription = TRUE WHERE id = {sunscreen.id}")
+            .update()
+            .await
+            .unwrap();
+        let revised_catalog = json!({
+            "items": [{ "product_id": sunscreen.id, "qty": 2, "unit_price": "75000" }]
+        });
+        app.post(&order_edit)
+            .acting_as(&cashier)
+            .json(revised_catalog.clone())
+            .await
+            .assert_forbidden();
+        laravel::db::query!("UPDATE products SET requires_prescription = FALSE WHERE id = {sunscreen.id}")
+            .update()
+            .await
+            .unwrap();
+        app.post(&order_edit)
+            .acting_as(&pharmacist)
+            .json(revised_catalog.clone())
+            .await
+            .assert_redirect();
+        app.assert_database_has(
+            "pharmacy_order_items",
+            json!({
+                "pharmacy_order_id": prescription_order.id, "product_id": sunscreen.id, "qty": 2,
+            }),
+        )
+        .await;
+        laravel::db::query!("UPDATE products SET requires_prescription = TRUE WHERE id = {sunscreen.id}")
+            .update()
+            .await
+            .unwrap();
+        app.post(&order_edit)
+            .acting_as(&pharmacist)
+            .json(json!({
+                "items": [{ "product_id": sunscreen.id, "qty": 1, "unit_price": "150000" }]
+            }))
+            .await
+            .assert_redirect();
+        app.assert_database_has(
+            "pharmacy_order_items",
+            json!({ "pharmacy_order_id": prescription_order.id, "product_id": sunscreen.id, "qty": 1 }),
+        )
+        .await;
+        app.assert_database_has(
+            "prescription_items",
+            json!({ "prescription_id": prescription_order.prescription_id, "product_id": sunscreen.id, "qty": 1 }),
+        )
+        .await;
+        laravel::db::query!("UPDATE products SET requires_prescription = FALSE WHERE id = {sunscreen.id}")
+            .update()
+            .await
+            .unwrap();
+        let include_treatments = format!("/pos/invoices/{}/visit-treatments", visit_invoice.id);
+        app.post(&include_treatments)
+            .acting_as(&doctor)
+            .await
+            .assert_forbidden();
+        app.post(&include_treatments)
+            .acting_as(&cashier)
+            .header("Accept", "application/json")
+            .header("Referer", "http://localhost/pharmacy/orders")
+            .await
+            .assert_ok()
+            .assert_json_path("invoiceId", visit_invoice.id.to_string());
+        app.post(&include_treatments)
+            .acting_as(&cashier)
+            .await
+            .assert_redirect();
+        app.get("/pos?status=issued")
+            .acting_as(&cashier)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .has_count("invoices", 1)
+            .equals("invoices.0.grandTotal", visit_total)
+            .equals("invoices.0.remainingAmount", visit_total)
+            .equals("invoices.0.visitBilling.invoiceTotal", visit_total)
+            .equals("invoices.0.visitBilling.unbilledTreatmentTotal", 0.0)
+            .has_count("invoices.0.visitTreatments", 0)
+            .has_count("invoices.0.items", 2)
+            .has_count("invoices.0.relatedInvoiceItems", 0);
 
+        app.post(format!(
+            "/pharmacy/orders/{}/ingredient-approval",
+            prescription_order.id
+        ))
+        .acting_as(&pharmacist)
+        .await
+        .assert_redirect();
+        let updated_invoice = Invoice::find_or_fail(visit_invoice.id).await.unwrap();
+        process_invoice_payment(ProcessPaymentInput {
+            invoice_id: updated_invoice.id,
+            branch_id: branch.id,
+            cashier_id: cashier.id,
+            payment_method: "qris".into(),
+            amount: updated_invoice.grand_total,
+            cash_received: None,
+            reference_no: None,
+            idempotency_key: "uat-bp01-combined-visit".into(),
+            deposit_id: None,
+        })
+        .await
+        .unwrap();
+        app.post(&include_treatments)
+            .acting_as(&cashier)
+            .await
+            .assert_status(409);
+        app.post(&order_edit)
+            .acting_as(&pharmacist)
+            .json(revised_catalog)
+            .await
+            .assert_status(409);
+        handover_pharmacy_order(prescription_order.id, branch.id, pharmacist.id, None)
+            .await
+            .unwrap();
+        let pending_visit = app::models::Visit::find_or_fail(visit.id).await.unwrap();
+        assert_eq!(pending_visit.status, "examined", "payment does not complete treatment");
+
+        let treatment_order = app::models::TreatmentOrder::query()
+            .filter(app::models::TreatmentOrder::visit_id.eq(visit.id))
+            .first()
+            .await
+            .unwrap()
+            .unwrap();
+        app.assert_database_missing(
+            "commissions",
+            json!({ "source_type": "treatment_order", "source_id": treatment_order.id }),
+        )
+        .await;
+        app::actions::treatments::complete_treatment_order(treatment_order.clone(), doctor.id, None, None)
+            .await
+            .unwrap();
+        assert!(
+            app::actions::treatments::complete_treatment_order(treatment_order.clone(), doctor.id, None, None)
+                .await
+                .is_err()
+        );
+        app.assert_database_has(
+            "commissions",
+            json!({
+                "source_type": "treatment_order", "source_id": treatment_order.id, "status": "earned",
+            }),
+        )
+        .await;
+        let visit_invoices = Invoice::query()
+            .filter(Invoice::visit_id.eq(visit.id))
+            .get()
+            .await
+            .unwrap();
+        assert_eq!(
+            visit_invoices.len(),
+            1,
+            "treatment completion must not bill a paid line twice"
+        );
+        let completed_visit = app::models::Visit::find_or_fail(visit.id).await.unwrap();
+        assert_eq!(completed_visit.status, "completed");
+        app.get(format!("/clinical/visits/{}", visit.id))
+            .acting_as(&doctor)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("billing.invoiceTotal", visit_total)
+            .equals("billing.billedPrescriptionTotal", prescription_price)
+            .equals("billing.billedTreatmentTotal", treatment_price)
+            .equals("billing.unbilledTreatmentTotal", 0.0)
+            .equals("billing.unbilledTreatmentCount", 0);
+
+        // BP-02: Direct pharmacy sale -> Handover blocked before payment -> Idempotent payment -> Handover succeeds
         let (order, invoice) = create_direct_pharmacy_sale(DirectSaleInput {
             branch: branch.clone(),
             pharmacist_id: pharmacist.id,
@@ -158,15 +402,35 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
         })
         .await
         .expect("direct pharmacy sale should create order and invoice");
+        let additional_product = Product::query()
+            .filter(Product::sku.eq("SB-0001"))
+            .first()
+            .await
+            .unwrap()
+            .unwrap();
+        app.post(format!("/pos/invoices/{}/items", invoice.id))
+            .acting_as(&cashier)
+            .json(json!({ "product_id": additional_product.id, "qty": 1, "unit_price": "25000" }))
+            .await
+            .assert_redirect();
+        app.post(format!("/pos/invoices/{}/items", invoice.id))
+            .acting_as(&cashier)
+            .json(json!({ "product_id": additional_product.id, "qty": 1 }))
+            .await
+            .assert_redirect();
+        app.assert_database_has(
+            "invoice_items",
+            json!({
+                "invoice_id": invoice.id, "source_id": additional_product.id, "item_type": "product",
+                "unit_price": additional_product.sell_price, "qty": 2,
+            }),
+        )
+        .await;
+        let amount_to_pay = sunscreen_price.clone() + additional_product.sell_price.clone() * Decimal::from(2);
 
         // UAT-06: Handover BEFORE payment must fail
         let unpaid_handover = handover_pharmacy_order(order.id, branch.id, pharmacist.id, None).await;
         assert!(unpaid_handover.is_err(), "handover must be rejected before payment");
-
-        // Cash collection requires an open shift for the cashier.
-        let _session = open_cashier_session(branch.id, cashier.id, Decimal::from(0))
-            .await
-            .expect("cashier shift should open");
 
         // UAT-10: Idempotent payment confirmation
         let idemp = "uat-pay-001".to_string();
@@ -175,7 +439,7 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
             branch_id: branch.id,
             cashier_id: cashier.id,
             payment_method: "qris".to_string(),
-            amount: sunscreen_price.clone(),
+            amount: amount_to_pay.clone(),
             cash_received: None,
             reference_no: Some("QRIS-123".to_string()),
             idempotency_key: idemp.clone(),
@@ -189,7 +453,7 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
             branch_id: branch.id,
             cashier_id: cashier.id,
             payment_method: "qris".to_string(),
-            amount: sunscreen_price.clone(),
+            amount: amount_to_pay,
             cash_received: None,
             reference_no: Some("QRIS-123".to_string()),
             idempotency_key: idemp,
@@ -356,4 +620,175 @@ async fn uat_bp03_stock_transfer_in_transit_and_maker_checker_opname() {
         assert_eq!(src_after_opname.on_hand_qty, 18);
     })
     .await;
+}
+
+#[laravel::test]
+async fn clinical_draft_can_be_revised_and_finalization_can_retry_after_billing_failure() -> laravel::Result<()> {
+    use app::models::{Prescription, TreatmentOrder, Visit};
+    use app::support::business_date::{clinic_date_now, document_period};
+    use app::support::document_number::{DocumentType, format_document_number};
+    use serde_json::json;
+
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    let (doctor, visit, product, treatment, blocker) = app
+        .scope(async || -> laravel::Result<_> {
+            let branch = Branch::query().filter(Branch::code.eq("01")).first().await?.unwrap();
+            let doctor = User::query()
+                .filter(User::username.eq("dokter.cerme"))
+                .first()
+                .await?
+                .unwrap();
+            let product = Product::query()
+                .filter(Product::sku.eq("CR-0001"))
+                .first()
+                .await?
+                .unwrap();
+            let treatment = Treatment::query()
+                .filter(Treatment::code.eq("TRT-FAC-01"))
+                .first()
+                .await?
+                .unwrap();
+            let visit = register_visit(RegisterVisitInput {
+                company_id: branch.company_id,
+                branch: branch.clone(),
+                actor_id: doctor.id,
+                patient_id: None,
+                new_patient_name: Some("Pasien Uji Draft".into()),
+                new_patient_phone: None,
+                new_patient_gender: None,
+                purpose: "doctor".into(),
+                poli_name: None,
+                source: "offline".into(),
+                consultant_id: Some(doctor.id),
+                appointment_id: None,
+            })
+            .await?;
+            let (year, month) = document_period(clinic_date_now());
+            let bill_number = format_document_number(DocumentType::PharmacyBill, &branch.code, year, month, 1);
+            let blocker = create!(PharmacyOrder {
+                branch_id: branch.id,
+                pharmacist_id: doctor.id,
+                customer_name: "Uji Konflik Nomor Apotek",
+                bill_number,
+                sale_type: "direct_sale",
+            })
+            .await?;
+            Ok((doctor, visit, product, treatment, blocker))
+        })
+        .await?;
+    let clinical_url = format!("/clinical/visits/{}", visit.id);
+    let visit_id = visit.id;
+    let prescription = json!([{
+        "product_id": product.id, "product_name": product.name, "qty": 1, "dosage_instruction": "1x malam"
+    }]);
+    app.post(&clinical_url)
+        .acting_as(&doctor)
+        .json(json!({
+            "treatments": [{ "treatment_id": treatment.id, "qty": 1, "instructions": "Instruksi uji" }],
+            "prescriptions": prescription,
+        }))
+        .await
+        .assert_redirect();
+    app.assert_database_has("treatment_orders", json!({ "visit_id": visit_id, "status": "draft" }))
+        .await;
+    app.assert_database_has("prescriptions", json!({ "visit_id": visit_id, "status": "draft" }))
+        .await;
+    app.get(&clinical_url)
+        .acting_as(&doctor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("existing_treatments.0.treatmentName", &treatment.name)
+        .equals("existing_treatments.0.instructions", "Instruksi uji")
+        .equals("billing.hasInvoice", false)
+        .equals("existing_treatments.0.status", "draft");
+    let draft_order = app
+        .scope(async || {
+            TreatmentOrder::query()
+                .filter(TreatmentOrder::visit_id.eq(visit_id))
+                .first()
+                .await
+        })
+        .await?
+        .unwrap();
+    app.post(format!("/treatments/orders/{}/complete", draft_order.id))
+        .acting_as(&doctor)
+        .json(json!({}))
+        .await
+        .assert_status(409);
+
+    let final_payload = json!({ "prescriptions": prescription, "finalize": true });
+    app.post(&clinical_url)
+        .acting_as(&doctor)
+        .json(final_payload.clone())
+        .await
+        .assert_status(500);
+    app.assert_database_has("medical_records", json!({ "visit_id": visit_id, "status": "draft" }))
+        .await;
+    app.assert_database_missing("invoices", json!({ "visit_id": visit_id }))
+        .await;
+    app.assert_database_has("treatment_orders", json!({ "id": draft_order.id, "status": "draft" }))
+        .await;
+    let blocker_id = blocker.id;
+    app.scope(async || {
+        laravel::db::query!("DELETE FROM pharmacy_orders WHERE id = {blocker_id}")
+            .update()
+            .await
+    })
+    .await?;
+
+    app.post(&clinical_url)
+        .acting_as(&doctor)
+        .json(final_payload)
+        .await
+        .assert_redirect();
+    app.assert_database_has(
+        "treatment_orders",
+        json!({ "id": draft_order.id, "status": "cancelled" }),
+    )
+    .await;
+    app.assert_database_has(
+        "medical_records",
+        json!({ "visit_id": visit_id, "status": "finalized" }),
+    )
+    .await;
+    app.get(&clinical_url)
+        .acting_as(&doctor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("existing_treatments", 0)
+        .has_count("patient_history.0.treatments", 0);
+    app.scope(async || -> laravel::Result<()> {
+        let invoices = Invoice::query().filter(Invoice::visit_id.eq(visit_id)).get().await?;
+        assert_eq!(invoices.len(), 1);
+        assert_eq!(invoices[0].grand_total, product.sell_price);
+        let prescriptions = Prescription::query()
+            .filter(Prescription::visit_id.eq(visit_id))
+            .get()
+            .await?;
+        assert_eq!(prescriptions.len(), 1);
+        assert_eq!(prescriptions[0].status, "submitted");
+        let visit = Visit::query().filter(Visit::id.eq(visit_id)).first().await?.unwrap();
+        assert_eq!(visit.status, "examined");
+        let label = "resep final tanpa order apotek atau tagihan lengkap";
+        assert!(
+            !app::console::db_verify::consistency_problems()
+                .await?
+                .iter()
+                .any(|problem| problem.starts_with(label))
+        );
+        laravel::db::query!("UPDATE pharmacy_orders SET prescription_id = NULL WHERE visit_id = {visit_id}")
+            .update()
+            .await?;
+        assert!(
+            app::console::db_verify::consistency_problems()
+                .await?
+                .contains(&format!("{label}: 1 baris"))
+        );
+
+        Ok(())
+    })
+    .await
 }

@@ -4,22 +4,65 @@ use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 
-use crate::actions::pharmacy_pos::{ProcessPaymentInput, process_invoice_payment};
+use crate::actions::pharmacy::{UpdatePharmacyOrderInput, UpdatePharmacyOrderLine, revise_pharmacy_order};
+use crate::actions::pharmacy_pos::{
+    ProcessPaymentInput, process_invoice_payment_with_deposit_qty,
+};
 use crate::actions::pos::{
-    PosInvoiceLineInput, close_cashier_session, create_pos_invoice, get_pos_workspace_data, open_cashier_session,
-    query_pos_report_data, update_pos_invoice, void_pos_invoice,
+    PosFilters, PosInvoiceLineInput, close_cashier_session, create_pos_invoice, get_pos_workspace_data,
+    open_cashier_session, query_pos_report_data, revise_invoice_line, revise_pending_visit_treatment,
+    update_pos_invoice_with_prices, void_pos_invoice,
 };
 use crate::actions::rbac::{user_has_branch_access, user_has_permission};
 use crate::jobs::pos_report_export::{
     ExportJobStatus, GeneratePosReportPdf, export_pdf_path, export_status_path, write_export_status,
 };
-use crate::models::{CashierSession, Invoice, User};
+use crate::models::{CashierSession, Invoice, PharmacyOrder, User};
 
-#[laravel::query]
-pub struct PosFilters {
-    pub search: Option<String>,
-    pub status: Option<String>,
-    pub page: Option<i64>,
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ReviseCashierLineInput {
+    pub item_id: Option<Uuid>,
+    pub product_id: Option<Uuid>,
+    pub pending_treatment_id: Option<Uuid>,
+    pub qty: i32,
+    pub unit_price: Option<Decimal>,
+    #[validate(max_length(255))]
+    pub description: Option<String>,
+    pub billing_detail: Option<CashierBillingDetailInput>,
+    pub ingredient_plan: Option<Vec<CashierCompoundIngredientInput>>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct CashierCompoundIngredientInput {
+    pub product_id: Uuid,
+    #[validate(min_value(1))]
+    pub qty: i32,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ReviseCashierOrderInput {
+    pub items: Vec<ReviseCashierOrderLineInput>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ReviseCashierOrderLineInput {
+    pub product_id: Uuid,
+    pub qty: i32,
+    pub unit_price: Option<Decimal>,
+    #[validate(max_length(255))]
+    pub description: Option<String>,
+    pub billing_detail: Option<CashierBillingDetailInput>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct CashierBillingDetailInput {
+    #[validate(max_length(500))]
+    pub note: Option<String>,
 }
 
 #[laravel::input]
@@ -33,6 +76,7 @@ pub struct PayInvoiceInput {
     #[validate(required, max_length(128))]
     pub idempotency_key: String,
     pub deposit_id: Option<Uuid>,
+    pub deposit_qty_used: Option<i32>,
 }
 
 #[laravel::input]
@@ -106,14 +150,7 @@ pub async fn index(
 
     let branch_id = Some(authorized_pos_branch(&session, &user).await?);
 
-    let workspace = get_pos_workspace_data(
-        branch_id,
-        user.id,
-        filters.search.as_deref(),
-        filters.status.as_deref(),
-        filters.page.unwrap_or(1),
-    )
-    .await?;
+    let workspace = get_pos_workspace_data(branch_id, user.id, &filters).await?;
 
     Ok(inertia::render(
         "pos/Index",
@@ -124,6 +161,7 @@ pub async fn index(
             sessionsHistory => workspace.sessions_history,
             catalogItems => workspace.catalog_items,
             patients => workspace.patients,
+            billingPolis => workspace.billing_polis,
             methodRecap => workspace.method_recap,
             productSales => workspace.product_sales,
             commissions => workspace.commissions,
@@ -133,6 +171,10 @@ pub async fn index(
             filters => props! {
                 search => filters.search,
                 status => filters.status,
+                start_date => filters.start_date.map(|date| date.to_string()),
+                end_date => filters.end_date.map(|date| date.to_string()),
+                poli => filters.poli,
+                source => filters.source,
             },
         },
     ))
@@ -150,19 +192,20 @@ pub async fn store_payment(
         return Err(laravel::abort(404));
     }
 
-    // Missing shift is rejected inside the action with 409 so the check happens in the same
-    // transaction as the payment.
-    process_invoice_payment(ProcessPaymentInput {
-        invoice_id: invoice.id,
-        branch_id: invoice.branch_id,
-        cashier_id: user.id,
-        payment_method: input.payment_method,
-        amount: input.amount,
-        cash_received: input.cash_received,
-        reference_no: input.reference_no,
-        idempotency_key: input.idempotency_key,
-        deposit_id: input.deposit_id,
-    })
+    process_invoice_payment_with_deposit_qty(
+        ProcessPaymentInput {
+            invoice_id: invoice.id,
+            branch_id: invoice.branch_id,
+            cashier_id: user.id,
+            payment_method: input.payment_method,
+            amount: input.amount,
+            cash_received: input.cash_received,
+            reference_no: input.reference_no,
+            idempotency_key: input.idempotency_key,
+            deposit_id: input.deposit_id,
+        },
+        input.deposit_qty_used,
+    )
     .await?;
 
     Ok(Redirect::back())
@@ -255,7 +298,9 @@ pub async fn update_invoice(
         return Err(laravel::abort(404));
     }
 
-    update_pos_invoice(
+    crate::actions::rbac::require_permission(user.id, "payments.approve").await?;
+    let unit_prices: Vec<_> = input.items.iter().map(|item| item.unit_price.clone()).collect();
+    update_pos_invoice_with_prices(
         invoice.id,
         invoice.branch_id,
         user.id,
@@ -271,9 +316,130 @@ pub async fn update_invoice(
                 discount_reason: i.discount_reason,
             })
             .collect(),
+        &unit_prices,
     )
     .await?;
 
+    Ok(Redirect::back())
+}
+
+pub async fn store_visit_treatments(
+    Authenticated(user): Authenticated<User>,
+    invoice: Invoice,
+    request: Request,
+) -> laravel::Result<laravel::http::Response> {
+    crate::actions::rbac::require_permission(user.id, "payments.collect").await?;
+    crate::actions::rbac::require_branch_access(user.id, invoice.branch_id).await?;
+    crate::actions::pos::include_visit_treatments(&invoice, user.id).await?;
+    if request.wants_json() {
+        return Ok(Json(serde_json::json!({ "invoiceId": invoice.id })).into_response());
+    }
+    Ok(Redirect::back().into_response())
+}
+
+pub async fn revise_line(
+    Authenticated(user): Authenticated<User>,
+    invoice: Invoice,
+    Valid(input): Valid<ReviseCashierLineInput>,
+) -> laravel::Result<Redirect> {
+    crate::actions::rbac::require_permission(user.id, "payments.collect").await?;
+    crate::actions::rbac::require_branch_access(user.id, invoice.branch_id).await?;
+    if input.item_id.is_none() && input.pending_treatment_id.is_none() {
+        let product_id = input.product_id.ok_or_else(|| laravel::abort(422))?;
+        let product = crate::models::Product::query()
+            .filter(
+                crate::models::Product::id.eq(product_id)
+                    & crate::models::Product::company_id.eq(invoice.company_id)
+                    & crate::models::Product::is_active.eq(true)
+                    & crate::models::Product::deleted_at.is_null()
+                    & crate::models::Product::requires_prescription.eq(false),
+            )
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort(422))?;
+        Box::pin(revise_invoice_line(
+            &invoice,
+            None,
+            Some(product.id),
+            input.qty,
+            product.sell_price,
+            None,
+            None,
+            None,
+            user.id,
+        ))
+        .await?;
+        return Ok(Redirect::back());
+    }
+
+    crate::actions::rbac::require_permission(user.id, "payments.approve").await?;
+    let unit_price = input.unit_price.ok_or_else(|| laravel::abort(422))?;
+    if let Some(item_id) = input.pending_treatment_id {
+        if input.item_id.is_some()
+            || input.product_id.is_some()
+            || input.billing_detail.is_some()
+            || input.ingredient_plan.is_some()
+        {
+            return Err(laravel::abort(422));
+        }
+        let can_change_qty = user_has_permission(user.id, "treatments.order").await?;
+        revise_pending_visit_treatment(&invoice, item_id, input.qty, unit_price, can_change_qty, user.id).await?;
+    } else {
+        if input.ingredient_plan.is_some() {
+            return Err(laravel::abort(403));
+        }
+        Box::pin(revise_invoice_line(
+            &invoice,
+            input.item_id,
+            input.product_id,
+            input.qty,
+            unit_price,
+            input.description,
+            input.billing_detail.map(|detail| detail.note),
+            None,
+            user.id,
+        ))
+        .await?;
+    }
+    Ok(Redirect::back())
+}
+
+pub async fn revise_order_items(
+    Authenticated(user): Authenticated<User>,
+    invoice: Invoice,
+    pharmacy_order: PharmacyOrder,
+    Valid(input): Valid<ReviseCashierOrderInput>,
+) -> laravel::Result<Redirect> {
+    crate::actions::rbac::require_permission(user.id, "prescriptions.verify").await?;
+    crate::actions::rbac::require_branch_access(user.id, invoice.branch_id).await?;
+    if invoice.branch_id != pharmacy_order.branch_id {
+        return Err(laravel::abort(404));
+    }
+    let can_change_prescribed_products = user_has_permission(user.id, "prescriptions.verify").await?;
+    revise_pharmacy_order(
+        UpdatePharmacyOrderInput {
+            order_id: pharmacy_order.id,
+            branch_id: invoice.branch_id,
+            actor_id: user.id,
+            customer_name: pharmacy_order.customer_name,
+            customer_phone: None,
+            recommended_by_employee_id: None,
+            items: input
+                .items
+                .into_iter()
+                .map(|line| UpdatePharmacyOrderLine {
+                    product_id: line.product_id,
+                    qty: line.qty,
+                    unit_price: line.unit_price,
+                    description: line.description,
+                    billing_note: line.billing_detail.map(|detail| detail.note),
+                })
+                .collect(),
+        },
+        Some(invoice.id),
+        can_change_prescribed_products,
+    )
+    .await?;
     Ok(Redirect::back())
 }
 
@@ -297,6 +463,29 @@ pub struct PosReportQuery {
     pub page: Option<i64>,
     pub per_page: Option<i64>,
     pub dir: Option<String>,
+}
+
+#[laravel::query]
+pub struct DailyCashierReportQuery {
+    pub date: Option<String>,
+}
+
+pub async fn daily_report(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    Query(query): Query<DailyCashierReportQuery>,
+) -> laravel::Result<Json<crate::actions::pos_daily_report::DailyCashierReport>> {
+    if !user_has_permission(user.id, "payments.collect").await? {
+        return Err(laravel::abort(403));
+    }
+    let branch_id = authorized_pos_branch(&session, &user).await?;
+    let date = match query.date {
+        Some(date) => date.parse().map_err(|_| laravel::abort(422))?,
+        None => crate::support::business_date::clinic_date_now(),
+    };
+    Ok(Json(
+        crate::actions::pos_daily_report::daily_cashier_report(branch_id, date).await?,
+    ))
 }
 
 pub async fn report_data(

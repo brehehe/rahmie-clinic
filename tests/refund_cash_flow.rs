@@ -5,7 +5,9 @@
 //! pre-refund figure, and every shift that refunded anything closed with a fake shortfall.
 
 use app::actions::pharmacy_pos::{ProcessPaymentInput, process_invoice_payment};
-use app::actions::pos::{PosInvoiceLineInput, close_cashier_session, create_pos_invoice, open_cashier_session};
+use app::actions::pos::{
+    PosInvoiceLineInput, close_cashier_session, create_pos_invoice, get_pos_workspace_data, open_cashier_session,
+};
 use app::actions::refunds::{RequestRefundInput, approve_refund, refundable_amount, request_refund};
 use app::models::{Branch, Invoice, Refund, Treatment, User};
 use laravel::db;
@@ -134,6 +136,11 @@ async fn a_cash_refund_reduces_the_shifts_expected_cash() -> laravel::Result<()>
             .await?
             .unwrap();
         assert_eq!(attributed.cashier_session_id, Some(approver_session));
+
+        let workspace = get_pos_workspace_data(Some(cx.branch.id), cx.approver.id, &Default::default()).await?;
+        let active_shift = workspace.active_session.unwrap();
+        assert_eq!(active_shift.cash_refunded, 30_000.0);
+        assert_eq!(active_shift.expected_cash, -30_000.0);
 
         // Closing the approver's shift must account for the 30.000 handed back: expected cash is
         // 0 opening + 0 collected - 30.000 refunded = -30.000, so closing with 0 cash leaves a

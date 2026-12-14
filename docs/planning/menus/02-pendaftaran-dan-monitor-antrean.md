@@ -7,6 +7,8 @@
 
 ---
 
+> [Fase 02](../02-new/01-alur-dan-diagram.md#bp-01--pendaftaran-pemeriksaan-tindakan-dan-resep) memperbarui kontrak check-in dan alur visit.
+
 ## 1. Tujuan & Posisi di Alur Bisnis
 Menu **Pendaftaran & Monitor Antrean TV** adalah gerbang operasional kunjungan pasien (`BP-01`):
 1. **Resepsionis** mendaftarkan pasien (lama maupun baru) ke **Cabang Aktif**, memilih **Poli / Tujuan**, dan memilih **Dokter / Pelaksana** yang aktif pada hari tersebut.
@@ -14,7 +16,7 @@ Menu **Pendaftaran & Monitor Antrean TV** adalah gerbang operasional kunjungan p
    - **Layer 1 (`doctor_schedules`)**: Master jadwal rutin mingguan dokter per cabang.
    - **Layer 2 (`doctor_duty_sessions`)**: Sesi jaga fleksibel (*ad-hoc*) hari ini ketika dokter datang ke cabang di luar jadwal rutinnya, tanpa merusak master jadwal rutin.
 3. Saat dokter atau resepsionis siap, klik tombol **"Panggil Pasien"** (`POST /registrations/{visit}/call`) untuk mengubah status ke `in_examination` dan mencatat waktu panggil (`called_at`).
-4. **Layar Monitor Antrean TV (`/queue-display`)** di ruang tunggu cabang menampilkan nomor antrean aktif, inisial/nama pasien yang disamarkan privasinya, poli/ruangan, dokter, dan daftar antrean berikutnya secara otomatis (polling 5 detik + WebSocket-ready + mode fullscreen TV).
+4. **Layar Monitor Antrean TV (`/queue-display`)** menampilkan nomor antrean aktif, poli atau ruangan, dokter jika tersedia, dan daftar antrean berikutnya. Reverb mengirim panggilan ke monitor cabang untuk diumumkan dengan suara.
 
 ---
 
@@ -23,7 +25,7 @@ Menu **Pendaftaran & Monitor Antrean TV** adalah gerbang operasional kunjungan p
 | :--- | :--- | :--- | :--- |
 | **Pendaftaran & Antrean** | `/registrations` | `visits.view` / `visits.create` | Form pendaftaran (Modal + SelectSearch), filter antrean & status, tambah dokter jaga ad-hoc, tombol **Panggil Pasien** |
 | **Daftar Booking Terjadwal** | `/registrations/bookings` | `visits.view` / `visits.create` | Halaman khusus booking terjadwal, filter pasien & status booking, Modal buat booking, aksi **Check-In → Antrean** & **Batal** |
-| **Layar Monitor Antrean TV** | `/queue-display` | `visits.view` *(atau role TV/Resepsionis/Dokter)* | Tampilan layar TV ruang tunggu cabang (nomor dipanggil, poli, dokter, masking privasi) |
+| **Layar Monitor Antrean TV** | `/queue-display` | `visits.view` atau `medical_records.view` | Tampilan layar TV ruang tunggu cabang (nomor dipanggil, poli, dokter jika tersedia) |
 
 ---
 
@@ -55,21 +57,28 @@ Menu **Pendaftaran & Monitor Antrean TV** adalah gerbang operasional kunjungan p
 | `Sumber Kunjungan` | Select (`offline`, `online`, `booking`) | Wajib | Walk-in vs Booking |
 
 ### 4.3 Tabel Antrean Poli & Tombol "Panggil Pasien"
-- Kolom: `No. Antrean` (`#1`, `#2`...), `No. Kunjungan`, `Pasien` (`Nama` + `PL-xxxxxx`), `Poli`, `Dokter`, `Status`, `Aksi` (`Panggil Pasien` / `Buka Pemeriksaan`).
+- Nomor antrean muncul sebagai `PUM001` untuk Poli Umum, `PDK001` untuk Poli Dokter Kecantikan, `PGG001` untuk Poli Gigi, `RPF001` untuk Ruang Perawatan / Facial, dan `APT001` untuk Apotek. Urutan dimulai dari 001 setiap tengah malam WIB untuk masing-masing cabang dan poli.
+- Resepsionis di `/registrations` dan dokter di `/clinical/queue` bisa memanggil dan memanggil ulang. Membuka **Periksa** hanya membuka ruang kerja rekam medis.
 
 ### 4.4 Layar Monitor Antrean TV (`/queue-display`)
-- Header cabang aktif + jam berjalan + tombol `Fullscreen`.
-- Panel utama **"SEDANG DIPANGGIL"**: Nomor antrean besar (`#001`), nama pasien **disamarkan privasinya** (mis. `D*** A***`), nama poli/ruangan, dan nama dokter.
-- Panel kanan **"ANTRIAN BERIKUTNYA"**: Daftar 5–8 antrean `waiting` berikutnya.
-- Auto-refresh setiap 5 detik tanpa reload penuh (`router.reload({ only: [...] })`).
+- Header menampilkan cabang aktif, tanggal, dan jam WIB. Tombol **Layar penuh** ada di bagian bawah.
+- Panel utama **Sedang dipanggil** menonjolkan nomor antrean dan tujuan layanan. Panggilan lain tetap terlihat di bawahnya.
+- Panel **Antrean berikutnya** menampilkan empat nomor dan tujuan layanan per halaman. Jika ada lebih dari empat, monitor berganti halaman setiap 10 detik.
+- Pilih **Aktifkan suara** pada browser TV sekali setelah membuka atau menyegarkan halaman. Panggilan menyebut kode antrean, nama depan pasien jika tersedia, dan tujuan dalam bahasa Indonesia. Suara tersedia di browser yang mendukung sintesis suara.
+- Setelah panggilan disimpan, Reverb mengirim kode, nama depan, dan tujuan lewat kanal privat cabang. Monitor juga membaca ulang antrean setiap 5 detik, termasuk ketika koneksi Reverb putus. Panggilan yang diterima melalui kedua jalur dibacakan sekali. Daftar antrean berikutnya hanya memuat nomor dan tujuan layanan.
+
+### 4.5 Menjalankan Reverb
+
+- Atur `BROADCAST_CONNECTION=reverb` dan isi `REVERB_APP_ID`, `REVERB_APP_KEY`, serta `REVERB_APP_SECRET` di `.env`. Jalankan `cargo run -- reverb:start` bersama server aplikasi. Panggilan antrean dikirim langsung setelah berhasil disimpan.
+- Untuk TV yang memakai perangkat lain di jaringan lokal, gunakan alamat Reverb yang dapat dijangkau TV pada `VITE_REVERB_HOST` dan `VITE_REVERB_PORT`. Atur `VITE_REVERB_SCHEME=https` jika browser membuka halaman melalui HTTPS. Mulai ulang Vite atau build ulang aset setelah mengubah konfigurasi `VITE_*`. [Dokumentasi Laravel Rust WebSockets](https://laravel.com/rust/docs/websockets)
 
 ---
 
 ## 5. Aturan Bisnis & Validasi
 1. **Validasi Cabang**: Resepsionis hanya dapat mendaftarkan kunjungan pada cabang aktif yang diizinkan (`user_has_branch_access`).
 2. **Dual-Layer Dokter**: Menambahkan dokter ke `doctor_duty_sessions` (`type = ad_hoc`, `duty_date = today`) tidak mengubah tabel `doctor_schedules`.
-3. **Transisi Status Panggil**: Hanya kunjungan berstatus `registered` atau `waiting` yang dapat dipanggil ke `in_examination` (`VisitStatus::can_transition_to`).
-4. **Privasi Monitor TV**: Layar TV ruang tunggu **dilarang** menampilkan keluhan medis atau nama lengkap pasien tanpa masking; gunakan masking inisial nama.
+3. Kunjungan hari ini berstatus `registered` atau `waiting` berpindah ke `in_examination` saat dipanggil. Panggil ulang menyimpan waktu panggilan yang baru pada kunjungan yang sedang diperiksa.
+4. **Privasi Monitor TV**: Monitor memakai nomor antrean dan tujuan layanan. Data layar tidak memuat nama, inisial, atau keluhan pasien.
 
 ---
 

@@ -1,4 +1,4 @@
-import { Head, Link, router, useForm } from '@inertiajs/react';
+import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import { type FormEvent, useMemo, useState } from 'react';
 import { StatCard } from '@/components/cards/stat-card';
 import { toast } from '@/components/feedback/toast';
@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Modal } from '@/components/ui/modal';
 import { formatDateId, formatNumber, formatRupiah } from '@/lib/formatters';
+import type { SharedProps } from '@/types';
 
 interface OrderRow {
     id: string;
@@ -22,6 +23,7 @@ interface OrderRow {
     patientCode: string;
     doctorName: string;
     itemsSummary: string;
+    requiresDoctor: boolean;
     totalAmount: number;
     createdAt: string;
 }
@@ -30,6 +32,7 @@ interface ExecutorOption {
     id: string;
     name: string;
     roleLabel: string;
+    isDoctor: boolean;
 }
 
 interface TreatmentsIndexProps {
@@ -53,6 +56,9 @@ const STATUS_FILTER_OPTIONS: SelectSearchOption[] = [
 ];
 
 export default function TreatmentsIndex({ orders, executors, summary, branchName, filters }: TreatmentsIndexProps) {
+    const { auth } = usePage<SharedProps>().props;
+    const canExecute = auth?.permissions?.includes('treatments.execute');
+    const isDoctor = executors.some((executor) => executor.id === auth?.user?.id && executor.isDoctor);
     const [search, setSearch] = useState(filters.search ?? '');
     const [statusFilter, setStatusFilter] = useState(filters.status ?? 'all');
     const [startTarget, setStartTarget] = useState<OrderRow | null>(null);
@@ -67,15 +73,18 @@ export default function TreatmentsIndex({ orders, executors, summary, branchName
         notes: '',
     });
 
-    const executorOptions: SelectSearchOption[] = useMemo(
+    const executorOptions = useMemo(
         () =>
             executors.map((e) => ({
                 value: e.id,
                 label: e.name,
                 description: e.roleLabel,
+                isDoctor: e.isDoctor,
             })),
         [executors],
     );
+
+    const eligibleExecutorOptions = executorOptions.filter((option) => !startTarget?.requiresDoctor || option.isDoctor);
 
     const applyFilter = (nextSearch: string, nextStatus: string) => {
         router.get(
@@ -124,21 +133,33 @@ export default function TreatmentsIndex({ orders, executors, summary, branchName
             key: 'orderNumber',
             header: 'No. Order',
             render: (r) => (
-                <span className="font-mono text-xs font-semibold text-[var(--color-primary)]">{r.orderNumber}</span>
+                <div className="max-w-[16ch]">
+                    <span
+                        title={r.orderNumber}
+                        className="block truncate font-mono text-xs font-semibold text-[var(--color-primary)]"
+                    >
+                        {r.orderNumber}
+                    </span>
+                </div>
             ),
         },
         {
             key: 'patientName',
             header: 'Pasien',
-            render: (r) => `${r.patientName} (${r.patientCode})`,
+            render: (r) => (
+                <div className="grid min-w-[140px] gap-0.5">
+                    <span className="font-semibold text-[var(--color-text)]">{r.patientName}</span>
+                    <span className="font-mono text-xs text-[var(--color-primary)]">{r.patientCode}</span>
+                </div>
+            ),
         },
         {
             key: 'itemsSummary',
             header: 'Rincian Tindakan',
             render: (r) => (
-                <div className="text-xs">
+                <div className="min-w-[190px] text-xs">
                     <p className="font-medium text-[var(--color-text)]">{r.itemsSummary}</p>
-                    <p className="text-[var(--color-text-muted)]">Dokter: {r.doctorName}</p>
+                    <p className="mt-0.5 text-[var(--color-text-muted)]">Dokter: {r.doctorName}</p>
                 </div>
             ),
         },
@@ -146,14 +167,24 @@ export default function TreatmentsIndex({ orders, executors, summary, branchName
             key: 'totalAmount',
             header: 'Nilai',
             align: 'right',
-            render: (r) => <span className="font-semibold tabular-nums">{formatRupiah(r.totalAmount)}</span>,
+            render: (r) => (
+                <span className="whitespace-nowrap font-semibold tabular-nums">{formatRupiah(r.totalAmount)}</span>
+            ),
         },
         {
             key: 'status',
             header: 'Status',
             render: (r) => (
                 <StatusBadge
-                    label={r.status}
+                    label={
+                        r.status === 'completed'
+                            ? 'Selesai'
+                            : r.status === 'in_progress'
+                              ? 'Berjalan'
+                              : r.status === 'ordered' || r.status === 'pending'
+                                ? 'Menunggu'
+                                : r.status
+                    }
                     tone={r.status === 'completed' ? 'success' : r.status === 'in_progress' ? 'warning' : 'treatment'}
                 />
             ),
@@ -161,7 +192,11 @@ export default function TreatmentsIndex({ orders, executors, summary, branchName
         {
             key: 'createdAt',
             header: 'Tanggal',
-            render: (r) => <span className="text-xs">{formatDateId(r.createdAt)}</span>,
+            render: (r) => (
+                <span className="whitespace-nowrap text-xs text-[var(--color-text-muted)]">
+                    {formatDateId(r.createdAt)}
+                </span>
+            ),
         },
         {
             key: 'actions',
@@ -169,30 +204,36 @@ export default function TreatmentsIndex({ orders, executors, summary, branchName
             align: 'right',
             render: (r) => (
                 <div className="flex items-center justify-end gap-2 whitespace-nowrap">
-                    {(r.status === 'pending' || r.status === 'ordered') && (
+                    {canExecute && (r.status === 'pending' || r.status === 'ordered') && (
                         <Button
                             type="button"
                             size="sm"
                             className="whitespace-nowrap"
                             onClick={() => {
-                                startForm.setData('executor_id', executors[0]?.id ?? '');
+                                startForm.setData(
+                                    'executor_id',
+                                    executors.find((executor) => !r.requiresDoctor || executor.isDoctor)?.id ?? '',
+                                );
                                 setStartTarget(r);
                             }}
                         >
                             Mulai &amp; Tugaskan
                         </Button>
                     )}
-                    {(r.status === 'pending' || r.status === 'ordered' || r.status === 'in_progress') && (
-                        <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            className="whitespace-nowrap"
-                            onClick={() => setCompleteTarget(r)}
-                        >
-                            Selesaikan
-                        </Button>
-                    )}
+                    {canExecute &&
+                        (r.status === 'in_progress' ||
+                            ((!r.requiresDoctor || isDoctor) &&
+                                (r.status === 'pending' || r.status === 'ordered'))) && (
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="whitespace-nowrap"
+                                onClick={() => setCompleteTarget(r)}
+                            >
+                                Selesaikan
+                            </Button>
+                        )}
                 </div>
             ),
         },
@@ -298,7 +339,11 @@ export default function TreatmentsIndex({ orders, executors, summary, branchName
                 open={Boolean(startTarget)}
                 onClose={() => setStartTarget(null)}
                 title={`Mulai Tindakan — ${startTarget?.orderNumber ?? ''}`}
-                description={`Pilih Dokter / Perawat / Beauty Therapist yang mengerjakan tindakan untuk ${startTarget?.patientName ?? ''}.`}
+                description={
+                    startTarget?.requiresDoctor
+                        ? 'Order ini memuat tindakan yang hanya boleh dikerjakan dokter.'
+                        : 'Pilih pelaksana tindakan dari cabang ini.'
+                }
                 size="md"
             >
                 {startTarget && (
@@ -308,7 +353,7 @@ export default function TreatmentsIndex({ orders, executors, summary, branchName
                             label="Pelaksana Tindakan"
                             value={startForm.data.executor_id}
                             onChange={(v) => startForm.setData('executor_id', v)}
-                            options={executorOptions}
+                            options={eligibleExecutorOptions}
                             required
                             error={startForm.errors.executor_id}
                             searchPlaceholder="Cari nama dokter/perawat/therapist..."
@@ -316,6 +361,7 @@ export default function TreatmentsIndex({ orders, executors, summary, branchName
                         <FormActions
                             submitLabel="Mulai Tindakan"
                             submitting={startForm.processing}
+                            disabled={!startForm.data.executor_id}
                             onCancel={() => setStartTarget(null)}
                         />
                     </form>

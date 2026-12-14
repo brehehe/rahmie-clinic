@@ -9,16 +9,11 @@ use serde_json::json;
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
 use crate::actions::clinical::{RegisterVisitInput, register_visit};
 use crate::actions::document_sequences::next_document_number;
-use crate::models::{Appointment, Branch, DoctorDutySession, Patient, Visit, VisitStatus};
+use crate::actions::visits_queue::{default_poli_for_purpose, queue_code};
+use crate::events::clinical::QueuePatientCalled;
+use crate::models::{Appointment, Branch, DoctorDutySession, Patient, Visit};
+use crate::support::business_date::{clinic_date, clinic_date_now};
 use crate::support::document_number::DocumentType;
-
-fn today_date() -> laravel::time::civil::Date {
-    let now = laravel::time::Timestamp::now().to_string();
-    let y = now.get(0..4).and_then(|s| s.parse::<i16>().ok()).unwrap_or(2026);
-    let m = now.get(5..7).and_then(|s| s.parse::<i8>().ok()).unwrap_or(12);
-    let d = now.get(8..10).and_then(|s| s.parse::<i8>().ok()).unwrap_or(4);
-    laravel::time::civil::Date::new(y, m, d).unwrap_or_else(|_| laravel::time::civil::Date::constant(2026, 12, 4))
-}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +38,7 @@ pub struct VisitQueueRow {
     pub id: String,
     pub visit_number: String,
     pub queue_number: i32,
+    pub queue_code: String,
     pub purpose: String,
     pub poli_name: String,
     pub source: String,
@@ -104,16 +100,29 @@ pub struct CreateBookingInput {
 pub struct QueueDisplayRow {
     pub id: String,
     pub queue_number: i32,
-    pub masked_name: String,
+    pub queue_code: String,
     pub poli_name: String,
-    pub doctor_name: String,
-    pub status: String,
-    pub called_at: Option<String>,
+    pub doctor_name: Option<String>,
+    pub call_timestamp: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patient_first_name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistrationPatientDeposit {
+    pub id: String,
+    pub patient_id: String,
+    pub label: String,
+    pub service_type: String,
+    pub balance: f64,
+    pub remaining_qty: i32,
 }
 
 pub struct RegistrationsPageData {
     pub visits: Vec<VisitQueueRow>,
     pub patients: Vec<Patient>,
+    pub patient_deposits: Vec<RegistrationPatientDeposit>,
     pub active_doctors: Vec<ActiveDoctorItem>,
     pub all_doctors: Vec<DoctorOption>,
     pub queue_summary: QueueSummary,
@@ -148,6 +157,7 @@ async fn resolve_branch_label(branch_id: Option<Uuid>) -> laravel::Result<String
 }
 
 pub async fn list_registrations_data(
+    company_id: Uuid,
     branch_id: Option<Uuid>,
     search: Option<&str>,
     status: Option<&str>,
@@ -160,13 +170,9 @@ pub async fn list_registrations_data(
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
         .map(|s| s.to_lowercase());
-    let today_str = laravel::time::Timestamp::now()
-        .to_string()
-        .get(0..10)
-        .unwrap_or("2026-12-04")
-        .to_string();
+    let today = clinic_date_now();
 
-    let (branch_name_res, visit_rows, summary_row, patients, all_doctors, active_doctors) = tokio::join!(
+    let (branch_name_res, visit_rows, summary_row, patients, deposit_rows, all_doctors, active_doctors) = tokio::join!(
         resolve_branch_label(branch_id),
         async {
             db::query!(
@@ -179,6 +185,7 @@ pub async fn list_registrations_data(
                  LEFT JOIN patients p ON p.id = v.patient_id
                  LEFT JOIN users doc ON doc.id = v.consultant_id
                  WHERE ({branch_id}::uuid IS NULL OR v.branch_id = {branch_id})
+                   AND COALESCE(v.business_date, (v.checked_in_at AT TIME ZONE 'Asia/Jakarta')::date) = {today}
                    AND ({status_filter}::text IS NULL OR LOWER(v.status) = {status_filter})
                    AND (
                      {search_pattern}::text IS NULL
@@ -201,8 +208,7 @@ pub async fn list_registrations_data(
                     COUNT(*) FILTER (WHERE status IN ('examined', 'completed'))::bigint AS completed
                  FROM visits
                  WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
-                   AND checked_in_at >= {today_str}::date::timestamptz
-                   AND checked_in_at < ({today_str}::date + INTERVAL '1 day')::timestamptz"
+                   AND COALESCE(business_date, (checked_in_at AT TIME ZONE 'Asia/Jakarta')::date) = {today}"
             )
             .select()
             .await
@@ -211,14 +217,28 @@ pub async fn list_registrations_data(
         },
         async {
             Patient::query()
-                .filter(Patient::deleted_at.is_null())
+                .filter(Patient::company_id.eq(company_id) & Patient::deleted_at.is_null())
                 .order_by(Patient::name.asc())
                 .limit(100)
                 .get()
                 .await
                 .unwrap_or_default()
         },
-        fetch_all_clinic_doctors(),
+        async {
+            db::query!(
+                "SELECT id::text AS id, patient_id::text AS patient_id, label, service_type,
+                        COALESCE(balance, 0)::float8 AS balance, remaining_qty
+                 FROM deposits
+                 WHERE company_id = {company_id}
+                   AND ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
+                   AND balance > 0
+                 ORDER BY label ASC, id ASC"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
+        },
+        fetch_all_clinic_doctors(company_id, branch_id),
         fetch_active_doctors_for_today(branch_id),
     );
 
@@ -229,11 +249,8 @@ pub async fn list_registrations_data(
         .into_iter()
         .map(|row| {
             let purpose: String = row.try_get("purpose").unwrap_or_default();
-            let poli_label = row
-                .try_get::<Option<String>>("poli_name")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| default_poli_for_purpose(&purpose).to_string());
+            let poli = row.try_get::<Option<String>>("poli_name").ok().flatten();
+            let queue_number = row.try_get("queue_number").unwrap_or(0);
             let patient = row
                 .try_get::<Option<String>>("patient_id")
                 .ok()
@@ -247,9 +264,10 @@ pub async fn list_registrations_data(
             VisitQueueRow {
                 id: row.try_get("id").unwrap_or_default(),
                 visit_number: row.try_get("visit_number").unwrap_or_default(),
-                queue_number: row.try_get("queue_number").unwrap_or(0),
+                queue_number,
+                queue_code: queue_code(poli.as_deref(), queue_number),
+                poli_name: poli.unwrap_or_else(|| default_poli_for_purpose(&purpose).to_string()),
                 purpose,
-                poli_name: poli_label,
                 source: row.try_get("source").unwrap_or_default(),
                 status: row.try_get("status").unwrap_or_default(),
                 called_at: row.try_get::<Option<String>>("called_at").ok().flatten(),
@@ -269,9 +287,22 @@ pub async fn list_registrations_data(
         None => (0, 0, 0),
     };
 
+    let patient_deposits: Vec<RegistrationPatientDeposit> = deposit_rows
+        .into_iter()
+        .map(|row| RegistrationPatientDeposit {
+            id: row.try_get("id").unwrap_or_default(),
+            patient_id: row.try_get("patient_id").unwrap_or_default(),
+            label: row.try_get("label").unwrap_or_default(),
+            service_type: row.try_get("service_type").unwrap_or_default(),
+            balance: row.try_get("balance").unwrap_or(0.0),
+            remaining_qty: row.try_get("remaining_qty").unwrap_or(0),
+        })
+        .collect();
+
     Ok(RegistrationsPageData {
         visits,
         patients,
+        patient_deposits,
         active_doctors,
         all_doctors,
         queue_summary: QueueSummary {
@@ -286,6 +317,7 @@ pub async fn list_registrations_data(
 }
 
 pub async fn list_bookings_data(
+    company_id: Uuid,
     branch_id: Option<Uuid>,
     search: Option<&str>,
     status: Option<&str>,
@@ -341,14 +373,14 @@ pub async fn list_bookings_data(
         },
         async {
             Patient::query()
-                .filter(Patient::deleted_at.is_null())
+                .filter(Patient::company_id.eq(company_id) & Patient::deleted_at.is_null())
                 .order_by(Patient::name.asc())
                 .limit(100)
                 .get()
                 .await
                 .unwrap_or_default()
         },
-        fetch_all_clinic_doctors(),
+        fetch_all_clinic_doctors(company_id, branch_id),
     );
 
     let branch_name = branch_name_res?;
@@ -379,6 +411,7 @@ pub async fn list_bookings_data(
 }
 
 pub async fn create_booking_appointment(input: CreateBookingInput) -> laravel::Result<Appointment> {
+    let scheduled_at = parse_booking_timestamp(&input.scheduled_at)?;
     let branch_id = input.branch.id;
     let branch_code = input.branch.code.clone();
 
@@ -386,7 +419,9 @@ pub async fn create_booking_appointment(input: CreateBookingInput) -> laravel::R
         crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
     let patient = if let Some(pid) = input.patient_id {
         Patient::query()
-            .filter(Patient::id.eq(pid) & Patient::deleted_at.is_null())
+            .filter(
+                Patient::id.eq(pid) & Patient::company_id.eq(input.branch.company_id) & Patient::deleted_at.is_null(),
+            )
             .first()
             .await?
             .ok_or_else(|| laravel::abort(404))?
@@ -416,7 +451,6 @@ pub async fn create_booking_appointment(input: CreateBookingInput) -> laravel::R
         .await?
     };
 
-    let parsed_ts = parse_booking_timestamp(&input.scheduled_at);
     let appointment = create!(Appointment {
         company_id: input.branch.company_id,
         branch_id,
@@ -424,7 +458,7 @@ pub async fn create_booking_appointment(input: CreateBookingInput) -> laravel::R
         consultant_id: input.consultant_id,
         purpose: input.purpose,
         source: input.source,
-        scheduled_at: parsed_ts,
+        scheduled_at,
         status: "scheduled",
         notes: input.notes,
     })
@@ -449,35 +483,45 @@ pub async fn create_booking_appointment(input: CreateBookingInput) -> laravel::R
     Ok(appointment)
 }
 
-pub async fn checkin_booking_appointment(mut appointment: Appointment, actor_id: Uuid) -> laravel::Result<Visit> {
-    if appointment.status != "scheduled" {
-        return Err(laravel::abort(422));
-    }
+pub async fn checkin_booking_appointment(appointment: Appointment, actor_id: Uuid) -> laravel::Result<Visit> {
+    let appointment_id = appointment.id;
+    let visit = db::transaction(async |tx| {
+        let claimed = db::query!(
+            tx,
+            "UPDATE appointments SET status = 'checked_in', updated_at = NOW()
+             WHERE id = {appointment_id} AND status = 'scheduled'"
+        )
+        .update()
+        .await?;
+        if claimed != 1 {
+            return Err(laravel::abort(422));
+        }
 
-    let branch = Branch::query()
-        .filter(Branch::id.eq(appointment.branch_id) & Branch::deleted_at.is_null())
-        .first()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
+        let branch = Branch::query()
+            .filter(Branch::id.eq(appointment.branch_id) & Branch::deleted_at.is_null())
+            .first()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
 
-    let poli_name = default_poli_for_purpose(&appointment.purpose).to_string();
-    let visit = register_visit(RegisterVisitInput {
-        company_id: branch.company_id,
-        branch,
-        actor_id,
-        patient_id: Some(appointment.patient_id),
-        new_patient_name: None,
-        new_patient_phone: None,
-        new_patient_gender: None,
-        purpose: appointment.purpose.clone(),
-        poli_name: Some(poli_name),
-        source: "booking".to_string(),
-        consultant_id: appointment.consultant_id,
-        appointment_id: Some(appointment.id),
+        let poli_name = default_poli_for_purpose(&appointment.purpose).to_string();
+        let visit = register_visit(RegisterVisitInput {
+            company_id: branch.company_id,
+            branch,
+            actor_id,
+            patient_id: Some(appointment.patient_id),
+            new_patient_name: None,
+            new_patient_phone: None,
+            new_patient_gender: None,
+            purpose: appointment.purpose.clone(),
+            poli_name: Some(poli_name),
+            source: "booking".to_string(),
+            consultant_id: appointment.consultant_id,
+            appointment_id: Some(appointment.id),
+        })
+        .await?;
+        Ok(visit)
     })
     .await?;
-
-    update!(appointment { status: "checked_in" }).await?;
 
     let _ = record_audit_log(AuditEntry {
         company_id: Some(appointment.company_id),
@@ -498,12 +542,17 @@ pub async fn checkin_booking_appointment(mut appointment: Appointment, actor_id:
     Ok(visit)
 }
 
-pub async fn cancel_booking_appointment(mut appointment: Appointment, actor_id: Uuid) -> laravel::Result<()> {
-    if appointment.status != "scheduled" {
+pub async fn cancel_booking_appointment(appointment: Appointment, actor_id: Uuid) -> laravel::Result<()> {
+    let appointment_id = appointment.id;
+    let updated = db::query!(
+        "UPDATE appointments SET status = 'cancelled', updated_at = NOW()
+         WHERE id = {appointment_id} AND status = 'scheduled'"
+    )
+    .update()
+    .await?;
+    if updated != 1 {
         return Err(laravel::abort(422));
     }
-
-    update!(appointment { status: "cancelled" }).await?;
 
     let _ = record_audit_log(AuditEntry {
         company_id: Some(appointment.company_id),
@@ -524,18 +573,17 @@ pub async fn cancel_booking_appointment(mut appointment: Appointment, actor_id: 
     Ok(())
 }
 
-fn parse_booking_timestamp(raw: &str) -> laravel::time::Timestamp {
+fn parse_booking_timestamp(raw: &str) -> laravel::Result<laravel::time::Timestamp> {
     let trimmed = raw.trim();
-    let normalized = if trimmed.len() == 16 {
+    let local = if trimmed.len() == 16 {
         format!("{trimmed}:00+07:00")
-    } else if !trimmed.contains('+') && !trimmed.ends_with('Z') {
-        format!("{trimmed}+07:00")
     } else {
-        trimmed.to_string()
+        format!("{trimmed}+07:00")
     };
-    normalized
-        .parse::<laravel::time::Timestamp>()
-        .unwrap_or_else(|_| laravel::now().into())
+    trimmed
+        .parse()
+        .or_else(|_| local.parse())
+        .map_err(|_| laravel::abort(422))
 }
 
 pub async fn add_adhoc_duty_session(
@@ -544,7 +592,7 @@ pub async fn add_adhoc_duty_session(
     poli_name: String,
     actor_id: Uuid,
 ) -> laravel::Result<DoctorDutySession> {
-    let today = today_date();
+    let today = clinic_date_now();
 
     let existing = DoctorDutySession::query()
         .filter(
@@ -598,31 +646,47 @@ pub async fn add_adhoc_duty_session(
     Ok(created)
 }
 
-pub async fn call_patient_visit(visit_id: Uuid, actor_id: Uuid) -> laravel::Result<Visit> {
-    let mut visit = Visit::query()
+pub async fn call_patient_visit(visit_id: Uuid, actor_id: Uuid) -> laravel::Result<()> {
+    let visit = Visit::query()
         .filter(Visit::id.eq(visit_id))
         .first()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
-    let current = match visit.status.as_str() {
-        "registered" => VisitStatus::Registered,
-        "waiting" => VisitStatus::Waiting,
-        "in_examination" => VisitStatus::InExamination,
-        _ => return Err(laravel::abort(422)),
-    };
-
-    if current != VisitStatus::InExamination && !current.can_transition_to(VisitStatus::InExamination) {
-        return Err(laravel::abort(422));
-    }
-
     let now = laravel::now();
-    let old_status = visit.status.clone();
-    update!(visit {
-        status: VisitStatus::InExamination.as_str(),
-        called_at: Some(now),
+    let today = clinic_date(now.timestamp());
+    let call = db::query!(
+        "UPDATE visits
+         SET status = 'in_examination', called_at = {now}, updated_at = {now}
+         WHERE id = {visit_id}
+           AND status IN ('registered', 'waiting', 'in_examination')
+           AND COALESCE(business_date, (checked_in_at AT TIME ZONE 'Asia/Jakarta')::date) = {today}
+         RETURNING (EXTRACT(EPOCH FROM called_at) * 1000000)::bigint AS call_timestamp,
+                   (SELECT p.name FROM patients p
+                    WHERE p.id = visits.patient_id AND p.company_id = visits.company_id AND p.deleted_at IS NULL) AS patient_name"
+    )
+    .update_returning()
+    .await?
+    .ok_or_else(|| laravel::abort(422))?;
+    let patient_name: Option<String> = call.try_get("patient_name")?;
+
+    if let Err(error) = (QueuePatientCalled {
+        branch_id: visit.branch_id,
+        visit_id: visit.id,
+        call_timestamp: call.try_get("call_timestamp")?,
+        queue_code: queue_code(visit.poli_name.as_deref(), visit.queue_number),
+        patient_first_name: patient_name.as_deref().and_then(queue_first_name),
+        poli_name: visit
+            .poli_name
+            .as_deref()
+            .unwrap_or_else(|| default_poli_for_purpose(&visit.purpose))
+            .to_string(),
     })
-    .await?;
+    .dispatch()
+    .await
+    {
+        tracing::warn!(visit_id = %visit.id, %error, "Failed to broadcast queue call");
+    }
 
     let _ = record_audit_log(AuditEntry {
         company_id: Some(visit.company_id),
@@ -632,7 +696,7 @@ pub async fn call_patient_visit(visit_id: Uuid, actor_id: Uuid) -> laravel::Resu
         resource_type: "visit".to_string(),
         resource_id: Some(visit.id),
         request_id: None,
-        before_data: Some(json!({ "status": old_status })),
+        before_data: Some(json!({ "status": visit.status })),
         after_data: Some(json!({ "status": "in_examination" })),
         ip_address: None,
         user_agent: None,
@@ -640,95 +704,103 @@ pub async fn call_patient_visit(visit_id: Uuid, actor_id: Uuid) -> laravel::Resu
     })
     .await;
 
-    Ok(visit)
+    Ok(())
+}
+
+fn queue_first_name(name: &str) -> Option<String> {
+    name.split_whitespace().next().map(str::to_string)
 }
 
 pub async fn get_queue_display_data(branch_id: Option<Uuid>) -> laravel::Result<QueueDisplayData> {
-    let today_str = laravel::time::Timestamp::now()
-        .to_string()
-        .get(0..10)
-        .unwrap_or("2026-12-04")
-        .to_string();
+    let today = clinic_date_now().to_string();
 
-    let (branch_name_res, calling_rows, waiting_rows) = tokio::join!(
+    let (branch_name, calling_rows, waiting_rows) = tokio::try_join!(
         resolve_branch_label(branch_id),
         async {
             db::query!(
                 "SELECT v.id::text AS id, v.queue_number, v.purpose, v.poli_name,
-                        v.status, v.called_at::text AS called_at,
-                        COALESCE(p.name, 'Pasien') AS patient_name,
-                        COALESCE(doc.name, 'Dokter Jaga') AS doctor_name
+                        (EXTRACT(EPOCH FROM v.called_at) * 1000000)::bigint AS call_timestamp,
+                        doc.name AS doctor_name,
+                        CASE WHEN v.called_at IS NOT NULL THEN p.name END AS patient_name
                  FROM visits v
-                 LEFT JOIN patients p ON p.id = v.patient_id
                  LEFT JOIN users doc ON doc.id = v.consultant_id
+                 LEFT JOIN patients p ON p.id = v.patient_id AND p.company_id = v.company_id AND p.deleted_at IS NULL
                  WHERE ({branch_id}::uuid IS NULL OR v.branch_id = {branch_id})
                    AND v.status = 'in_examination'
-                   AND v.checked_in_at >= {today_str}::date::timestamptz
-                 ORDER BY v.called_at DESC NULLS LAST, v.queue_number ASC
+                   AND (
+                     v.business_date = {today}::date OR (
+                       v.business_date IS NULL
+                       AND v.checked_in_at >= ({today}::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+                       AND v.checked_in_at < (({today}::date + 1)::timestamp AT TIME ZONE 'Asia/Jakarta')
+                     )
+                   )
+                 ORDER BY v.called_at DESC NULLS LAST, v.queue_number ASC, v.id ASC
                  LIMIT 4"
             )
             .select()
             .await
-            .unwrap_or_default()
         },
         async {
             db::query!(
                 "SELECT v.id::text AS id, v.queue_number, v.purpose, v.poli_name,
-                        v.status, v.called_at::text AS called_at,
-                        COALESCE(p.name, 'Pasien') AS patient_name,
-                        COALESCE(doc.name, 'Dokter Jaga') AS doctor_name
+                        NULL::bigint AS call_timestamp, doc.name AS doctor_name, NULL::text AS patient_name
                  FROM visits v
-                 LEFT JOIN patients p ON p.id = v.patient_id
                  LEFT JOIN users doc ON doc.id = v.consultant_id
                  WHERE ({branch_id}::uuid IS NULL OR v.branch_id = {branch_id})
                    AND v.status IN ('waiting', 'registered')
-                   AND v.checked_in_at >= {today_str}::date::timestamptz
-                 ORDER BY v.queue_number ASC
+                   AND (
+                     v.business_date = {today}::date OR (
+                       v.business_date IS NULL
+                       AND v.checked_in_at >= ({today}::date::timestamp AT TIME ZONE 'Asia/Jakarta')
+                       AND v.checked_in_at < (({today}::date + 1)::timestamp AT TIME ZONE 'Asia/Jakarta')
+                     )
+                   )
+                 ORDER BY v.queue_number ASC, v.checked_in_at ASC, v.id ASC
                  LIMIT 8"
             )
             .select()
             .await
-            .unwrap_or_default()
         },
-    );
+    )?;
 
     let map_rows = |rows: Vec<laravel::db::AnyRow>| -> Vec<QueueDisplayRow> {
         rows.into_iter()
             .map(|row| {
                 let purpose: String = row.try_get("purpose").unwrap_or_default();
-                let raw_name: String = row.try_get("patient_name").unwrap_or_else(|_| "Pasien".to_string());
-                let poli = row
-                    .try_get::<Option<String>>("poli_name")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| default_poli_for_purpose(&purpose).to_string());
+                let poli = row.try_get::<Option<String>>("poli_name").ok().flatten();
+                let queue_number = row.try_get("queue_number").unwrap_or(0);
+                let patient_name: Option<String> = row.try_get("patient_name").unwrap_or_default();
                 QueueDisplayRow {
                     id: row.try_get("id").unwrap_or_default(),
-                    queue_number: row.try_get("queue_number").unwrap_or(0),
-                    masked_name: mask_patient_name(&raw_name),
-                    poli_name: poli,
-                    doctor_name: row.try_get("doctor_name").unwrap_or_else(|_| "Dokter Jaga".to_string()),
-                    status: row.try_get("status").unwrap_or_default(),
-                    called_at: row.try_get::<Option<String>>("called_at").ok().flatten(),
+                    queue_number,
+                    queue_code: queue_code(poli.as_deref(), queue_number),
+                    poli_name: poli.unwrap_or_else(|| default_poli_for_purpose(&purpose).to_string()),
+                    doctor_name: row.try_get("doctor_name").unwrap_or_default(),
+                    call_timestamp: row.try_get("call_timestamp").unwrap_or_default(),
+                    patient_first_name: patient_name.as_deref().and_then(queue_first_name),
                 }
             })
             .collect()
     };
 
     Ok(QueueDisplayData {
-        branch_name: branch_name_res?,
+        branch_name,
         now_calling: map_rows(calling_rows),
         next_waiting: map_rows(waiting_rows),
     })
 }
 
-async fn fetch_all_clinic_doctors() -> Vec<DoctorOption> {
+async fn fetch_all_clinic_doctors(company_id: Uuid, branch_id: Option<Uuid>) -> Vec<DoctorOption> {
     let rows = db::query!(
         "SELECT DISTINCT u.id::text AS id, u.name
          FROM users u
          INNER JOIN user_roles ur ON ur.user_id = u.id
          INNER JOIN roles r ON r.id = ur.role_id
-         WHERE u.is_active = TRUE AND u.deleted_at IS NULL AND r.code IN ('dokter', 'doctor', 'super_admin')
+         WHERE u.company_id = {company_id} AND r.company_id = u.company_id
+           AND u.is_active = TRUE AND u.deleted_at IS NULL AND r.code IN ('dokter', 'doctor', 'super_admin')
+           AND ({branch_id}::uuid IS NULL OR EXISTS (
+             SELECT 1 FROM user_branches ub WHERE ub.user_id = u.id AND ub.branch_id = {branch_id}
+           ))
          ORDER BY u.name ASC"
     )
     .select()
@@ -744,8 +816,9 @@ async fn fetch_all_clinic_doctors() -> Vec<DoctorOption> {
 }
 
 async fn fetch_active_doctors_for_today(branch_id: Option<Uuid>) -> Vec<ActiveDoctorItem> {
-    let today = today_date().to_string();
-    let weekday = today_date().weekday().to_sunday_zero_offset() as i32;
+    let business_date = clinic_date_now();
+    let today = business_date.to_string();
+    let weekday = business_date.weekday().to_sunday_zero_offset() as i32;
 
     let mut seen_ids = HashSet::new();
     let mut items = Vec::new();
@@ -812,29 +885,166 @@ async fn fetch_active_doctors_for_today(branch_id: Option<Uuid>) -> Vec<ActiveDo
     items
 }
 
-fn default_poli_for_purpose(purpose: &str) -> &'static str {
-    match purpose {
-        "doctor" => "Poli Dokter Kecantikan",
-        "treatment" => "Ruang Perawatan / Facial",
-        "pharmacy" => "Apotek",
-        _ => "Poli Umum",
-    }
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistrationHistoryRow {
+    pub id: String,
+    pub visit_number: String,
+    pub queue_code: String,
+    pub purpose: String,
+    pub poli_name: String,
+    pub source: String,
+    pub status: String,
+    pub checked_in_at: String,
+    pub business_date: String,
+    pub doctor_name: Option<String>,
+    pub patient_name: Option<String>,
+    pub patient_code: Option<String>,
+    pub planned_deposits: Option<String>,
 }
 
-fn mask_patient_name(name: &str) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return "Pasien".to_string();
-    }
-    trimmed
-        .split_whitespace()
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => format!("{first}***"),
-                None => String::new(),
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistrationHistorySummary {
+    pub total: i64,
+    pub active: i64,
+    pub completed: i64,
+    pub cancelled: i64,
+}
+
+pub struct RegistrationHistoryPageData {
+    pub visits: Vec<RegistrationHistoryRow>,
+    pub summary: RegistrationHistorySummary,
+    pub branch_name: String,
+}
+
+pub async fn list_registration_history_data(
+    branch_id: Option<Uuid>,
+    search: Option<&str>,
+    status: Option<&str>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+) -> laravel::Result<RegistrationHistoryPageData> {
+    let search_pattern = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let status_filter = status
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .map(|s| s.to_lowercase());
+    let start_filter = start_date.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let end_filter = end_date.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+
+    let (branch_name_res, visit_rows, summary_row) = tokio::join!(
+        resolve_branch_label(branch_id),
+        async {
+            db::query!(
+                "SELECT v.id::text AS id, v.visit_number, v.queue_number, v.purpose,
+                        v.poli_name, v.source, v.status,
+                        v.checked_in_at::text AS checked_in_at,
+                        COALESCE(v.business_date, (v.checked_in_at AT TIME ZONE 'Asia/Jakarta')::date)::text AS business_date,
+                        doc.name AS doctor_name,
+                        p.name AS patient_name, p.patient_code,
+                        (
+                            SELECT STRING_AGG(
+                                CASE WHEN vpd.planned_qty > 0 THEN d.label || ' (' || vpd.planned_qty || 'x)' ELSE d.label END,
+                                ', ' ORDER BY d.label
+                            )
+                            FROM visit_planned_deposits vpd
+                            JOIN deposits d ON d.id = vpd.deposit_id
+                            WHERE vpd.visit_id = v.id
+                        ) AS planned_deposits
+                 FROM visits v
+                 LEFT JOIN patients p ON p.id = v.patient_id
+                 LEFT JOIN users doc ON doc.id = v.consultant_id
+                 WHERE ({branch_id}::uuid IS NULL OR v.branch_id = {branch_id})
+                   AND ({status_filter}::text IS NULL OR LOWER(v.status) = {status_filter})
+                   AND ({start_filter}::text IS NULL OR COALESCE(v.business_date, (v.checked_in_at AT TIME ZONE 'Asia/Jakarta')::date) >= {start_filter}::date)
+                   AND ({end_filter}::text IS NULL OR COALESCE(v.business_date, (v.checked_in_at AT TIME ZONE 'Asia/Jakarta')::date) <= {end_filter}::date)
+                   AND (
+                     {search_pattern}::text IS NULL
+                     OR v.visit_number ILIKE {search_pattern}
+                     OR p.name ILIKE {search_pattern}
+                     OR p.patient_code ILIKE {search_pattern}
+                   )
+                 ORDER BY v.checked_in_at DESC, v.id DESC
+                 LIMIT 100"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
+        },
+        async {
+            db::query!(
+                "SELECT
+                    COUNT(*)::bigint AS total,
+                    COUNT(*) FILTER (WHERE v.status IN ('registered', 'waiting', 'in_examination', 'in_treatment'))::bigint AS active,
+                    COUNT(*) FILTER (WHERE v.status IN ('examined', 'completed'))::bigint AS completed,
+                    COUNT(*) FILTER (WHERE v.status = 'cancelled')::bigint AS cancelled
+                 FROM visits v
+                 LEFT JOIN patients p ON p.id = v.patient_id
+                 WHERE ({branch_id}::uuid IS NULL OR v.branch_id = {branch_id})
+                   AND ({status_filter}::text IS NULL OR LOWER(v.status) = {status_filter})
+                   AND ({start_filter}::text IS NULL OR COALESCE(v.business_date, (v.checked_in_at AT TIME ZONE 'Asia/Jakarta')::date) >= {start_filter}::date)
+                   AND ({end_filter}::text IS NULL OR COALESCE(v.business_date, (v.checked_in_at AT TIME ZONE 'Asia/Jakarta')::date) <= {end_filter}::date)
+                   AND (
+                     {search_pattern}::text IS NULL
+                     OR v.visit_number ILIKE {search_pattern}
+                     OR p.name ILIKE {search_pattern}
+                     OR p.patient_code ILIKE {search_pattern}
+                   )"
+            )
+            .select()
+            .await
+            .ok()
+            .and_then(|rows| rows.into_iter().next())
+        }
+    );
+
+    let branch_name = branch_name_res?;
+    let visits = visit_rows
+        .into_iter()
+        .map(|row| {
+            let purpose: String = row.try_get("purpose").unwrap_or_default();
+            let poli = row.try_get::<Option<String>>("poli_name").ok().flatten();
+            let queue_number = row.try_get("queue_number").unwrap_or(0);
+            RegistrationHistoryRow {
+                id: row.try_get("id").unwrap_or_default(),
+                visit_number: row.try_get("visit_number").unwrap_or_default(),
+                queue_code: queue_code(poli.as_deref(), queue_number),
+                poli_name: poli.unwrap_or_else(|| default_poli_for_purpose(&purpose).to_string()),
+                purpose,
+                source: row.try_get("source").unwrap_or_default(),
+                status: row.try_get("status").unwrap_or_default(),
+                checked_in_at: row.try_get("checked_in_at").unwrap_or_default(),
+                business_date: row.try_get("business_date").unwrap_or_default(),
+                doctor_name: row.try_get::<Option<String>>("doctor_name").ok().flatten(),
+                patient_name: row.try_get::<Option<String>>("patient_name").ok().flatten(),
+                patient_code: row.try_get::<Option<String>>("patient_code").ok().flatten(),
+                planned_deposits: row.try_get::<Option<String>>("planned_deposits").ok().flatten(),
             }
         })
-        .collect::<Vec<_>>()
-        .join(" ")
+        .collect();
+
+    let summary = match summary_row {
+        Some(row) => RegistrationHistorySummary {
+            total: row.try_get("total").unwrap_or(0),
+            active: row.try_get("active").unwrap_or(0),
+            completed: row.try_get("completed").unwrap_or(0),
+            cancelled: row.try_get("cancelled").unwrap_or(0),
+        },
+        None => RegistrationHistorySummary {
+            total: 0,
+            active: 0,
+            completed: 0,
+            cancelled: 0,
+        },
+    };
+
+    Ok(RegistrationHistoryPageData {
+        visits,
+        summary,
+        branch_name,
+    })
 }

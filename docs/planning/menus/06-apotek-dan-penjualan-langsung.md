@@ -9,7 +9,7 @@
 
 ## 1. Tujuan & Posisi di Alur Bisnis
 Menu **Apotek** menangani 3 alur utama:
-1. **Resep Masuk (`/pharmacy/orders`)**: Verifikasi resep dokter yang masuk dari pemeriksaan klinis (`BP-01`).
+1. **Resep Masuk (`/pharmacy/orders`)**: Verifikasi resep dokter yang masuk dari pemeriksaan klinis (`BP-01`). Edit resep sebelum pembayaran memperbarui subtotal dan diskon pada order apotek serta invoice gabungan.
 2. **Penjualan Langsung (`/pharmacy/direct-sales`, `BP-02`)**: Pelanggan yang datang langsung membeli produk skincare/obat bebas tanpa konsultasi dokter. Sistem mewajibkan input Nama & No. HP (atau pilih pasien terdaftar), **memblokir produk bertanda wajib resep dokter (`requires_prescription = true`)**, opsional mencatat **Perawat / Beauty Therapist yang merekomendasikan (`recommended_by_employee_id`)**, dan langsung menerbitkan tagihan ke **Kasir**.
 3. **Penyerahan Barang (`/pharmacy/handovers`)**: Apoteker menyerahkan barang ke pelanggan dengan **Hard Gate wajib lunas (`paid`)** dari Kasir.
 
@@ -43,7 +43,8 @@ Menu **Apotek** menangani 3 alur utama:
 ## 5. Aturan Bisnis & Validasi
 1. **Blokir Obat Wajib Resep**: Penjualan langsung (`BP-02`) menolak produk dengan `requires_prescription = true` di server (`422`).
 2. **Hard Gate Penyerahan**: Apoteker **tidak bisa** menyerahkan barang sebelum status invoice di Kasir `paid` (`handover_status = ready_for_pickup`).
-3. **Komisi Rekomendasi**: `recommended_by_employee_id` disimpan pada `pharmacy_orders` untuk perhitungan komisi saat invoice lunas.
+3. **Edit order** tersedia saat order menunggu pembayaran dan invoice masih `issued`. Penyuntingan menghitung ulang total gabungan dengan mempertahankan biaya tindakan dan apotek lain.
+4. **Komisi Rekomendasi**: `recommended_by_employee_id` disimpan pada `pharmacy_orders` untuk perhitungan komisi saat invoice lunas.
 
 ---
 

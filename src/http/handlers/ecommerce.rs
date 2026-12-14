@@ -1,6 +1,5 @@
 use laravel::db;
 use laravel::inertia::{self, Page, props};
-use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 
@@ -44,7 +43,6 @@ pub struct UpsertAllocationForm {
 pub struct OnlineOrderLineForm {
     pub product_id: Uuid,
     pub qty: i32,
-    pub unit_price: Decimal,
 }
 
 #[laravel::input]
@@ -62,6 +60,7 @@ pub struct StoreOnlineOrderForm {
 pub struct UpdateOnlineOrderStatusForm {
     pub payment_status: Option<String>,
     pub fulfillment_status: Option<String>,
+    #[validate(max_length(128))]
     pub tracking_number: Option<String>,
 }
 
@@ -204,7 +203,6 @@ pub async fn store_order(
             .map(|l| CreateOnlineOrderLine {
                 product_id: l.product_id,
                 qty: l.qty,
-                unit_price: l.unit_price,
             })
             .collect(),
     )

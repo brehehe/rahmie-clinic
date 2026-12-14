@@ -129,7 +129,7 @@ export default function EmployeeCreate({
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <SelectSearch
-                        label="Cabang Utama *"
+                        label="Cabang Utama"
                         value={branchId}
                         onChange={setBranchId}
                         options={branches.map((b) => ({ value: b.id, label: b.name }))}
@@ -183,13 +183,15 @@ export default function EmployeeCreate({
                                     placeholder="Minimal 6 karakter"
                                 />
                             </div>
-                            <SelectSearch
-                                label="Role Akses"
-                                value={roleId}
-                                onChange={setRoleId}
-                                options={roles.map((r) => ({ value: r.id, label: r.name }))}
-                                emptyOptionLabel="— Pilih Role —"
-                            />
+                            {roles.length > 0 && (
+                                <SelectSearch
+                                    label="Role Akses"
+                                    value={roleId}
+                                    onChange={setRoleId}
+                                    options={roles.map((r) => ({ value: r.id, label: r.name }))}
+                                    emptyOptionLabel="— Pilih Role —"
+                                />
+                            )}
                         </div>
                     )}
                 </div>

@@ -1,4 +1,4 @@
-import { Head, Link, router } from '@inertiajs/react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 import { toast } from '@/components/feedback/toast';
 import { AppShell } from '@/components/layout/app-shell';
@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { formatDateId, formatNumber } from '@/lib/formatters';
 import { downloadPurchaseOrderPdf } from '@/lib/pdf-export';
+
+import type { SharedProps } from '@/types';
 
 interface PurchaseItem {
     id: string;
@@ -60,6 +62,7 @@ interface PurchaseDetail {
 }
 
 export default function PurchaseDetailView({ purchase }: { purchase: PurchaseDetail }) {
+    const permissions = usePage<SharedProps>().props.auth?.permissions ?? [];
     const [processing, setProcessing] = useState(false);
 
     const handleOrder = () => {
@@ -126,19 +129,19 @@ export default function PurchaseDetailView({ purchase }: { purchase: PurchaseDet
                             <Icon name="file-text" size={15} />
                             Download PDF PO
                         </Button>
-                        {purchase.canEdit && (
+                        {purchase.canEdit && permissions.includes('inventory.manage') && (
                             <Link href={`/inventory/purchases/${purchase.id}/edit`}>
                                 <Button type="button" variant="outline">
                                     Edit PO
                                 </Button>
                             </Link>
                         )}
-                        {purchase.canCancel && (
+                        {purchase.canCancel && permissions.includes('inventory.manage') && (
                             <Button type="button" variant="danger" disabled={processing} onClick={handleCancel}>
                                 Batalkan PO
                             </Button>
                         )}
-                        {purchase.canOrder && (
+                        {purchase.canOrder && permissions.includes('inventory.transfer') && (
                             <Button type="button" disabled={processing} onClick={handleOrder}>
                                 <Icon name="check-circle" size={16} />
                                 {processing ? 'Memproses...' : 'Pesan PO (Kirim ke Penerimaan)'}
@@ -156,7 +159,7 @@ export default function PurchaseDetailView({ purchase }: { purchase: PurchaseDet
                     </span>
                     <Link href={`/inventory/receipts/${purchase.receipt.id}`}>
                         <Button type="button" size="sm">
-                            Buka / Approve LPB →
+                            Lihat LPB →
                         </Button>
                     </Link>
                 </div>

@@ -8,6 +8,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
+use crate::actions::pharmacy_pos::{TreatmentBillingPrice, bill_treatment_order};
+use crate::actions::rbac::{require_branch_access, require_permission};
 use crate::models::{Branch, Commission, Treatment, TreatmentCategory, TreatmentOrder, TreatmentOrderItem};
 
 #[derive(Debug, Serialize)]
@@ -20,6 +22,7 @@ pub struct TreatmentOrderRow {
     pub patient_code: String,
     pub doctor_name: String,
     pub items_summary: String,
+    pub requires_doctor: bool,
     pub total_amount: f64,
     pub created_at: String,
 }
@@ -30,6 +33,7 @@ pub struct ExecutorOption {
     pub id: String,
     pub name: String,
     pub role_label: String,
+    pub is_doctor: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,10 +106,6 @@ pub struct CommissionsPageData {
     pub summary: CommissionSummary,
 }
 
-fn decimal_to_f64(val: impl std::fmt::Display) -> f64 {
-    val.to_string().parse::<f64>().unwrap_or(0.0)
-}
-
 pub async fn list_treatment_orders_data(
     branch_id: Option<Uuid>,
     search: Option<&str>,
@@ -143,6 +143,12 @@ pub async fn list_treatment_orders_data(
                  LEFT JOIN patients p ON p.id = o.patient_id
                  LEFT JOIN users doc ON doc.id = o.doctor_id
                  WHERE ({branch_id}::uuid IS NULL OR o.branch_id = {branch_id})
+                   AND o.status NOT IN ('draft', 'cancelled')
+                   AND NOT (
+                       o.status IN ('ordered', 'pending') AND EXISTS (
+                           SELECT 1 FROM medical_records mr WHERE mr.visit_id = o.visit_id AND mr.status = 'draft'
+                       )
+                   )
                    AND ({st_filter}::text IS NULL OR LOWER(o.status) = {st_filter})
                    AND (
                      {search_pattern}::text IS NULL
@@ -164,27 +170,33 @@ pub async fn list_treatment_orders_data(
                     COUNT(*) FILTER (WHERE status = 'in_progress')::bigint AS in_progress,
                     COUNT(*) FILTER (WHERE status = 'completed')::bigint AS completed,
                     COUNT(*)::bigint AS total
-                 FROM treatment_orders
-                 WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})"
+                 FROM treatment_orders o
+                 WHERE ({branch_id}::uuid IS NULL OR o.branch_id = {branch_id})
+                   AND o.status NOT IN ('draft', 'cancelled')
+                   AND NOT (
+                       o.status IN ('ordered', 'pending') AND EXISTS (
+                           SELECT 1 FROM medical_records mr WHERE mr.visit_id = o.visit_id AND mr.status = 'draft'
+                       )
+                   )"
             )
             .select()
             .await
             .ok()
             .and_then(|rows| rows.into_iter().next())
         },
-        fetch_clinical_executors(),
+        fetch_clinical_executors(branch_id),
     );
 
     let branch_name = branch_name_res?;
 
     let order_ids: Vec<Uuid> = order_rows.iter().filter_map(|r| r.try_get::<Uuid>("id").ok()).collect();
 
-    let mut items_by_order: HashMap<Uuid, (f64, Vec<String>)> = HashMap::new();
+    let mut items_by_order: HashMap<Uuid, (f64, Vec<String>, bool)> = HashMap::new();
     if !order_ids.is_empty() {
         let item_rows = db::query!(
             "SELECT toi.treatment_order_id, toi.qty,
                     COALESCE(toi.subtotal, 0)::float8 AS subtotal,
-                    COALESCE(t.name, 'Tindakan') AS treatment_name
+                    COALESCE(t.name, 'Tindakan') AS treatment_name, COALESCE(t.requires_doctor, FALSE) AS requires_doctor
              FROM treatment_order_items toi
              LEFT JOIN treatments t ON t.id = toi.treatment_id
              WHERE toi.treatment_order_id IN ({...order_ids})"
@@ -200,9 +212,10 @@ pub async fn list_treatment_orders_data(
                 let name: String = item
                     .try_get("treatment_name")
                     .unwrap_or_else(|_| "Tindakan".to_string());
-                let entry = items_by_order.entry(oid).or_insert_with(|| (0.0, Vec::new()));
+                let entry = items_by_order.entry(oid).or_default();
                 entry.0 += subtotal;
                 entry.1.push(format!("{name} x{qty}"));
+                entry.2 |= item.try_get::<bool>("requires_doctor").unwrap_or(false);
             }
         }
     }
@@ -211,7 +224,7 @@ pub async fn list_treatment_orders_data(
         .into_iter()
         .map(|row| {
             let oid = row.try_get::<Uuid>("id").unwrap_or_else(|_| Uuid::nil());
-            let (total_amount, names) = items_by_order.remove(&oid).unwrap_or((0.0, Vec::new()));
+            let (total_amount, names, requires_doctor) = items_by_order.remove(&oid).unwrap_or_default();
             TreatmentOrderRow {
                 id: row.try_get("id_str").unwrap_or_default(),
                 order_number: row.try_get("order_number").unwrap_or_default(),
@@ -224,6 +237,7 @@ pub async fn list_treatment_orders_data(
                 } else {
                     names.join(", ")
                 },
+                requires_doctor,
                 total_amount,
                 created_at: row.try_get("created_at").unwrap_or_default(),
             }
@@ -254,36 +268,54 @@ pub async fn list_treatment_orders_data(
 }
 
 pub async fn start_treatment_order(
-    mut order: TreatmentOrder,
+    order: TreatmentOrder,
     executor_id: Uuid,
     actor_id: Uuid,
 ) -> laravel::Result<TreatmentOrder> {
-    if order.status != "pending" && order.status != "ordered" {
-        return Err(laravel::abort(422));
-    }
+    let order = db::transaction(async |_| {
+        let mut order = lock_treatment_order(&order).await?;
+        if order.status != "pending" && order.status != "ordered" {
+            return Err(laravel::abort(422));
+        }
 
-    let now = laravel::now();
-    let order_id = order.id;
-    db::query!(
-        "UPDATE treatment_order_items
-         SET assigned_executor_id = {executor_id},
-             status = 'in_progress',
-             started_at = {now}
-         WHERE treatment_order_id = {order_id}"
-    )
-    .update()
-    .await?;
+        require_branch_access(executor_id, order.branch_id).await?;
+        require_permission(executor_id, "treatments.execute").await?;
+        let active: bool = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id = {executor_id} AND is_active AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !active {
+            return Err(laravel::abort(403));
+        }
+        require_doctor_for_treatments(&order, Some(executor_id), actor_id).await?;
 
-    update!(order { status: "in_progress" }).await?;
+        let now = laravel::now();
+        let order_id = order.id;
+        db::query!(
+            "UPDATE treatment_order_items
+             SET assigned_executor_id = {executor_id},
+                 status = 'in_progress',
+                 started_at = {now}
+             WHERE treatment_order_id = {order_id}"
+        )
+        .update()
+        .await?;
 
-    // A visit in the treatment room is no longer "being examined".
-    let visit_id = order.visit_id;
-    db::query!(
-        "UPDATE visits
-         SET status = 'in_treatment', updated_at = {now}
-         WHERE id = {visit_id} AND status = 'examined'"
-    )
-    .update()
+        update!(order { status: "in_progress" }).await?;
+
+        // A visit in the treatment room is no longer "being examined".
+        let visit_id = order.visit_id;
+        db::query!(
+            "UPDATE visits
+             SET status = 'in_treatment', updated_at = {now}
+             WHERE id = {visit_id} AND status = 'examined'"
+        )
+        .update()
+        .await?;
+        Ok(order)
+    })
     .await?;
 
     let _ = record_audit_log(AuditEntry {
@@ -306,85 +338,121 @@ pub async fn start_treatment_order(
 }
 
 pub async fn complete_treatment_order(
-    mut order: TreatmentOrder,
+    order: TreatmentOrder,
     actor_id: Uuid,
     recommended_by_employee_id: Option<Uuid>,
     notes: Option<String>,
 ) -> laravel::Result<TreatmentOrder> {
-    if order.status != "in_progress" && order.status != "pending" && order.status != "ordered" {
-        return Err(laravel::abort(422));
-    }
-
-    let now = laravel::now();
-    let order_id = order.id;
-    let items = TreatmentOrderItem::query()
-        .filter(TreatmentOrderItem::treatment_order_id.eq(order_id))
-        .get()
-        .await?;
-
-    let mut total_base = 0.0_f64;
-    let mut primary_executor = order.doctor_id;
-
-    for item in items {
-        total_base += decimal_to_f64(&item.subtotal);
-        if let Some(ex_id) = item.assigned_executor_id {
-            primary_executor = ex_id;
+    let (order, previous_status) = db::transaction(async |tx| {
+        let mut order = lock_treatment_order(&order).await?;
+        let previous_status = order.status.clone();
+        if order.status != "in_progress" && order.status != "pending" && order.status != "ordered" {
+            return Err(laravel::abort(422));
         }
-    }
 
-    db::query!(
-        "UPDATE treatment_order_items
-         SET status = 'completed',
-             completed_at = {now}
-         WHERE treatment_order_id = {order_id}"
-    )
-    .update()
+        require_doctor_for_treatments(&order, None, actor_id).await?;
+
+        let now = laravel::now();
+        let order_id = order.id;
+        let items = TreatmentOrderItem::query()
+            .filter(TreatmentOrderItem::treatment_order_id.eq(order_id))
+            .get()
+            .await?;
+
+        let mut total_base = Decimal::from(0);
+        let mut primary_executor = order.doctor_id;
+
+        for item in items.into_iter().filter(|item| item.status != "cancelled") {
+            let billed_base = db::query!(
+                tx,
+                "SELECT ii.qty * ii.unit_price
+                 FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
+                 WHERE ii.source_id = {item.id} AND ii.item_type = 'treatment'
+                   AND i.visit_id = {order.visit_id} AND i.branch_id = {order.branch_id}
+                   AND i.status NOT IN ('draft', 'voided')
+                 ORDER BY i.issued_at, i.id LIMIT 1"
+            )
+            .scalar::<Decimal>()
+            .await?;
+            total_base += billed_base.unwrap_or(item.subtotal);
+            if let Some(ex_id) = item.assigned_executor_id {
+                primary_executor = ex_id;
+            }
+        }
+
+        db::query!(
+            "UPDATE treatment_order_items
+             SET status = 'completed',
+                 completed_at = {now}
+             WHERE treatment_order_id = {order_id} AND status <> 'cancelled'"
+        )
+        .update()
+        .await?;
+
+        update!(order { status: "completed" }).await?;
+
+        let all_treatments_paid = db::query!(
+            tx,
+            "SELECT NOT EXISTS (
+                 SELECT 1 FROM treatment_order_items toi
+                 WHERE toi.treatment_order_id = {order_id} AND toi.status <> 'cancelled'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
+                       WHERE ii.source_id = toi.id AND ii.item_type = 'treatment' AND i.status = 'paid'
+                         AND i.visit_id = {order.visit_id} AND i.branch_id = {order.branch_id}
+                   )
+             )"
+        )
+        .scalar::<bool>()
+        .await?
+        .unwrap_or(false);
+        let commission_status = if all_treatments_paid { "earned" } else { "pending" };
+        if total_base > Decimal::from(0) {
+            let rate = Decimal::from(5);
+            let amount = (total_base.clone() * rate.clone() / Decimal::from(100)).round(2);
+
+            create!(Commission {
+                branch_id: order.branch_id,
+                employee_user_id: primary_executor,
+                source_type: "treatment_order",
+                source_id: order.id,
+                reference_number: order.order_number.clone(),
+                base_amount: total_base,
+                commission_rate: rate,
+                commission_amount: amount,
+                status: commission_status,
+                notes: notes.clone(),
+            })
+            .await?;
+        }
+
+        // Optional nurse/therapist product recommendation marker, also settled on payment.
+        if let Some(rec_emp_id) = recommended_by_employee_id {
+            create!(Commission {
+                branch_id: order.branch_id,
+                employee_user_id: rec_emp_id,
+                source_type: "product_recommendation",
+                source_id: order.id,
+                reference_number: order.order_number.clone(),
+                base_amount: Decimal::default(),
+                commission_rate: Decimal::default(),
+                commission_amount: Decimal::default(),
+                status: commission_status,
+                notes: Some(notes.unwrap_or_else(|| "Rekomendasi produk ruang tindakan".to_string())),
+            })
+            .await?;
+        }
+
+        Box::pin(bill_treatment_order(
+            &order,
+            actor_id,
+            TreatmentBillingPrice::CurrentPromotions,
+        ))
+        .await?;
+        crate::actions::pharmacy_pos::complete_visit_if_settled(order.visit_id).await?;
+        Ok((order, previous_status))
+    })
     .await?;
-
-    update!(order { status: "completed" }).await?;
-
-    // Commission is recorded as `pending` here and only becomes `earned` when the related invoice
-    // is paid. This keeps payout from ever preceding collection.
-    if total_base > 0.0 {
-        let rate = 5.0_f64;
-        let comm_amt = ((total_base * rate / 100.0) * 100.0).round() / 100.0;
-        let base_dec = format!("{total_base:.2}").parse::<Decimal>().unwrap_or_default();
-        let rate_dec = format!("{rate:.2}").parse::<Decimal>().unwrap_or_default();
-        let comm_dec = format!("{comm_amt:.2}").parse::<Decimal>().unwrap_or_default();
-
-        create!(Commission {
-            branch_id: order.branch_id,
-            employee_user_id: primary_executor,
-            source_type: "treatment_order",
-            source_id: order.id,
-            reference_number: order.order_number.clone(),
-            base_amount: base_dec,
-            commission_rate: rate_dec,
-            commission_amount: comm_dec,
-            status: "pending",
-            notes: notes.clone(),
-        })
-        .await?;
-    }
-
-    // Optional nurse/therapist product recommendation marker, also settled on payment.
-    if let Some(rec_emp_id) = recommended_by_employee_id {
-        create!(Commission {
-            branch_id: order.branch_id,
-            employee_user_id: rec_emp_id,
-            source_type: "product_recommendation",
-            source_id: order.id,
-            reference_number: order.order_number.clone(),
-            base_amount: Decimal::default(),
-            commission_rate: Decimal::default(),
-            commission_amount: Decimal::default(),
-            status: "pending",
-            notes: Some(notes.unwrap_or_else(|| "Rekomendasi produk ruang tindakan".to_string())),
-        })
-        .await?;
-    }
-
-    crate::actions::pharmacy_pos::bill_completed_treatment_order(order.id, actor_id).await?;
 
     let _ = record_audit_log(AuditEntry {
         company_id: None,
@@ -394,7 +462,7 @@ pub async fn complete_treatment_order(
         resource_type: "treatment_order".to_string(),
         resource_id: Some(order.id),
         request_id: None,
-        before_data: None,
+        before_data: Some(json!({ "status": previous_status })),
         after_data: Some(json!({ "status": "completed", "recommended_by": recommended_by_employee_id })),
         ip_address: None,
         user_agent: None,
@@ -403,6 +471,24 @@ pub async fn complete_treatment_order(
     .await;
 
     Ok(order)
+}
+
+async fn lock_treatment_order(order: &TreatmentOrder) -> laravel::Result<TreatmentOrder> {
+    let visit_id = order.visit_id;
+    crate::actions::clinical::lock_visit(visit_id).await?;
+    let record_is_draft: bool =
+        db::query!("SELECT EXISTS(SELECT 1 FROM medical_records WHERE visit_id = {visit_id} AND status = 'draft')")
+            .scalar()
+            .await?
+            .unwrap_or(false);
+    if record_is_draft {
+        return Err(laravel::abort(409));
+    }
+    TreatmentOrder::query()
+        .filter(TreatmentOrder::id.eq(order.id))
+        .first()
+        .await?
+        .ok_or_else(|| laravel::abort(404))
 }
 
 pub async fn list_master_treatments(
@@ -597,16 +683,57 @@ pub async fn list_commissions_data(
     })
 }
 
-async fn fetch_clinical_executors() -> Vec<ExecutorOption> {
+async fn require_doctor_for_treatments(
+    order: &TreatmentOrder,
+    executor: Option<Uuid>,
+    actor_id: Uuid,
+) -> laravel::Result<()> {
+    let order_id = order.id;
+    let branch_id = order.branch_id;
+    let invalid_executor: bool = db::query!(
+        "SELECT EXISTS (
+            SELECT 1 FROM treatment_order_items item JOIN treatments t ON t.id = item.treatment_id
+            WHERE item.treatment_order_id = {order_id} AND t.requires_doctor
+              AND NOT EXISTS (
+                  SELECT 1 FROM users u
+                  JOIN user_branches ub ON ub.user_id = u.id AND ub.branch_id = {branch_id}
+                  JOIN user_roles ur ON ur.user_id = u.id
+                  JOIN roles r ON r.id = ur.role_id
+                  WHERE u.id = COALESCE({executor}, item.assigned_executor_id, {actor_id})
+                    AND u.is_active AND u.deleted_at IS NULL AND r.code IN ('dokter', 'doctor')
+              )
+        )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if invalid_executor {
+        return Err(laravel::abort(403));
+    }
+    Ok(())
+}
+
+async fn fetch_clinical_executors(branch_id: Option<Uuid>) -> Vec<ExecutorOption> {
     let rows = db::query!(
-        "SELECT DISTINCT u.id::text AS id, u.name, r.name AS role_name
+        "SELECT u.id::text AS id, u.name, STRING_AGG(DISTINCT r.name, ', ' ORDER BY r.name) AS role_name,
+                BOOL_OR(r.code IN ('dokter', 'doctor')) AS is_doctor
          FROM users u
-         INNER JOIN user_roles ur ON ur.user_id = u.id
-         INNER JOIN roles r ON r.id = ur.role_id
-         WHERE u.is_active = TRUE
-           AND u.deleted_at IS NULL
-           AND r.code IN ('dokter', 'doctor', 'perawat', 'beauty_therapist', 'super_admin')
-         ORDER BY u.name ASC"
+         JOIN user_roles ur ON ur.user_id = u.id
+         JOIN roles r ON r.id = ur.role_id
+         WHERE u.is_active AND u.deleted_at IS NULL
+           AND EXISTS (
+               SELECT 1 FROM user_branches ub JOIN branches b ON b.id = ub.branch_id
+               WHERE ub.user_id = u.id AND ({branch_id}::uuid IS NULL OR ub.branch_id = {branch_id})
+                 AND b.is_active AND b.deleted_at IS NULL
+           )
+           AND EXISTS (
+               SELECT 1 FROM user_roles role_assignment
+               JOIN role_permissions rp ON rp.role_id = role_assignment.role_id
+               JOIN permissions p ON p.id = rp.permission_id
+               WHERE role_assignment.user_id = u.id AND p.code = 'treatments.execute'
+           )
+         GROUP BY u.id, u.name
+         ORDER BY u.name, u.id"
     )
     .select()
     .await
@@ -617,6 +744,7 @@ async fn fetch_clinical_executors() -> Vec<ExecutorOption> {
             id: row.try_get("id").unwrap_or_default(),
             name: row.try_get("name").unwrap_or_default(),
             role_label: row.try_get("role_name").unwrap_or_default(),
+            is_doctor: row.try_get("is_doctor").unwrap_or(false),
         })
         .collect()
 }

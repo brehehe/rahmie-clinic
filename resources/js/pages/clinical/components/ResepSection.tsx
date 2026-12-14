@@ -3,6 +3,28 @@ import { Card, CardHeader, CardTitle } from '@/components/cards/card';
 import { SelectSearch } from '@/components/forms/select-search';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
+import { formatRupiah } from '@/lib/formatters';
+import { COMPOUND_FORMS } from '@/lib/prescriptions';
+
+export interface PrescriptionEstimate {
+    amount: number;
+    complete: boolean;
+}
+
+function PrescriptionLineEstimate({ estimate }: { estimate: PrescriptionEstimate }) {
+    return (
+        <p className="mt-2 text-right text-slate-600 tabular-nums">
+            {estimate.complete || estimate.amount > 0 ? (
+                <>
+                    Estimasi <strong className="text-slate-900">{formatRupiah(estimate.amount)}</strong>
+                </>
+            ) : (
+                'Harga katalog belum tersedia'
+            )}
+            {!estimate.complete && estimate.amount > 0 && ' · Sebagian bahan belum memiliki harga'}
+        </p>
+    );
+}
 
 export interface ProductOption {
     id: string;
@@ -10,6 +32,7 @@ export interface ProductOption {
     name: string;
     unit: string;
     sellingPrice: number;
+    availableStock: number;
 }
 
 export interface PrescriptionIngredientDraft {
@@ -43,7 +66,6 @@ export interface RacikanDraft {
 
 const FREQUENCIES = ['1 x sehari', '2 x sehari', '3 x sehari', '4 x sehari', 'Bila perlu (PRN)'] as const;
 const ROUTES = ['Oral', 'Topikal / Oles', 'Injeksi', 'Tetes', 'Inhalasi'] as const;
-const RACIKAN_FORMS = ['Pulvis / Puyer', 'Kapsul Racikan', 'Krim / Salep', 'Sirup / Larutan'] as const;
 
 export function ResepSection({
     isFinalized,
@@ -56,6 +78,9 @@ export function ResepSection({
     doctorName,
     branchName,
     allergiesCount,
+    prescriptionTotal,
+    nonRacikanEstimates,
+    racikanEstimates,
     nonRacikan,
     setNonRacikan,
     racikan,
@@ -73,6 +98,9 @@ export function ResepSection({
     doctorName: string;
     branchName: string;
     allergiesCount: number;
+    prescriptionTotal: number | null;
+    nonRacikanEstimates: PrescriptionEstimate[];
+    racikanEstimates: PrescriptionEstimate[];
     nonRacikan: NonRacikanDraft[];
     setNonRacikan: (next: NonRacikanDraft[]) => void;
     racikan: RacikanDraft[];
@@ -82,12 +110,25 @@ export function ResepSection({
 }) {
     const [catalogSearch, setCatalogSearch] = useState('');
     const [previewOpen, setPreviewOpen] = useState(false);
+    const gender = patientGender?.trim().toLowerCase() ?? '';
+    const genderCode = ['l', 'male', 'laki-laki'].includes(gender)
+        ? 'L'
+        : ['p', 'female', 'perempuan'].includes(gender)
+          ? 'P'
+          : null;
 
     const filteredProducts = useMemo(() => {
         const q = catalogSearch.trim().toLowerCase();
         if (!q) return products;
         return products.filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q));
     }, [products, catalogSearch]);
+
+    function productAvailability(productId: string) {
+        const product = products.find((entry) => entry.id === productId);
+        return product
+            ? `${formatRupiah(product.sellingPrice)} / ${product.unit} · Stok ${product.availableStock}`
+            : null;
+    }
 
     const totalItems = nonRacikan.length + racikan.length;
     const jenisResep =
@@ -140,45 +181,49 @@ export function ResepSection({
     };
 
     return (
-        <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-3.5 text-xs sm:grid-cols-3 lg:grid-cols-6">
-                <div>
-                    <div className="text-slate-400">Pasien</div>
-                    <div className="mt-0.5 font-semibold text-slate-900">{patientName}</div>
-                    <div className="text-[11px] text-slate-500">
-                        {patientCode}
-                        {patientGender ? ` · ${patientGender === 'L' || patientGender === 'male' ? 'L' : 'P'}` : ''}
-                    </div>
+        <div className="@container space-y-4">
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl border border-slate-200 bg-white p-3.5 text-xs @min-[34rem]:grid-cols-3 @min-[55rem]:grid-cols-6">
+                <div className="min-w-0">
+                    <dt className="text-slate-600">Pasien</dt>
+                    <dd className="mt-0.5 grid gap-0.5 wrap-anywhere">
+                        <span className="font-semibold text-slate-900">{patientName}</span>
+                        <span className="text-[11px] text-slate-600">
+                            {patientCode}
+                            {genderCode ? ` · ${genderCode}` : ''}
+                        </span>
+                    </dd>
                 </div>
                 <div>
-                    <div className="text-slate-400">Berat Badan</div>
-                    <div className="mt-0.5 font-semibold text-slate-900">{weightKg ? `${weightKg} kg` : '—'}</div>
+                    <dt className="text-slate-600">Berat badan</dt>
+                    <dd className="mt-0.5 font-semibold text-slate-900">{weightKg ? `${weightKg} kg` : '—'}</dd>
                 </div>
-                <div>
-                    <div className="text-slate-400">Status Alergi</div>
-                    <div className="mt-1">
+                <div className="min-w-0">
+                    <dt className="text-slate-600">Status alergi</dt>
+                    <dd className="mt-1">
                         <StatusBadge
-                            label={allergiesCount > 0 ? `${allergiesCount} Alergi Tercatat` : 'Tidak ada alergi'}
+                            label={allergiesCount > 0 ? `${allergiesCount} alergi tercatat` : 'Tidak ada alergi'}
                             tone={allergiesCount > 0 ? 'danger' : 'success'}
                         />
-                    </div>
+                    </dd>
                 </div>
-                <div>
-                    <div className="text-slate-400">Dokter Penulis</div>
-                    <div className="mt-0.5 font-semibold text-slate-900">{doctorName}</div>
+                <div className="min-w-0">
+                    <dt className="text-slate-600">Dokter penulis</dt>
+                    <dd className="mt-0.5 grid gap-0.5 wrap-anywhere">
+                        <span className="font-semibold text-slate-900">{doctorName}</span>
+                        <span className="text-slate-600">
+                            <span className="sr-only">Lokasi </span>
+                            {branchName}
+                        </span>
+                    </dd>
                 </div>
-                <div>
-                    <div className="text-slate-400">No. Kunjungan</div>
-                    <div className="mt-0.5 font-mono font-semibold text-slate-900">{visitNumber}</div>
+                <div className="col-span-2 min-w-0">
+                    <dt className="text-slate-600">No. kunjungan</dt>
+                    <dd className="mt-0.5 font-mono font-semibold wrap-anywhere text-slate-900">{visitNumber}</dd>
                 </div>
-                <div>
-                    <div className="text-slate-400">Lokasi</div>
-                    <div className="mt-0.5 font-semibold text-slate-900">{branchName}</div>
-                </div>
-            </div>
+            </dl>
 
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-                <div className="space-y-5 lg:col-span-8">
+            <div className="grid grid-cols-1 gap-5 @min-[48rem]:grid-cols-12">
+                <div className="min-w-0 space-y-5 @min-[48rem]:col-span-8">
                     <Card>
                         <CardHeader>
                             <div>
@@ -261,9 +306,14 @@ export function ResepSection({
                                                         options={filteredProducts.map((p) => ({
                                                             value: p.id,
                                                             label: p.name,
-                                                            description: p.sku,
+                                                            description: `${p.sku} · ${formatRupiah(p.sellingPrice)} · Stok ${p.availableStock} ${p.unit}`,
                                                         }))}
                                                     />
+                                                    {row.productId && (
+                                                        <p className="mt-1 text-xs text-slate-600">
+                                                            {productAvailability(row.productId)}
+                                                        </p>
+                                                    )}
                                                 </div>
                                                 <div className="md:col-span-3">
                                                     <label className="mb-1 block font-medium text-slate-700">
@@ -407,6 +457,9 @@ export function ResepSection({
                                                     />
                                                 </div>
                                             </div>
+                                            {!isFinalized && row.productName.trim() && (
+                                                <PrescriptionLineEstimate estimate={nonRacikanEstimates[idx]} />
+                                            )}
                                         </div>
                                     ))}
                                 </div>
@@ -487,7 +540,7 @@ export function ResepSection({
                                                             next[rIdx] = { ...rac, dosageForm: val };
                                                             setRacikan(next);
                                                         }}
-                                                        options={RACIKAN_FORMS.map((f) => ({ value: f, label: f }))}
+                                                        options={COMPOUND_FORMS.map((f) => ({ value: f, label: f }))}
                                                     />
                                                 </div>
                                                 <div className="md:col-span-2">
@@ -592,9 +645,14 @@ export function ResepSection({
                                                                     options={filteredProducts.map((p) => ({
                                                                         value: p.id,
                                                                         label: p.name,
-                                                                        description: p.sku,
+                                                                        description: `${p.sku} · ${formatRupiah(p.sellingPrice)} · Stok ${p.availableStock} ${p.unit}`,
                                                                     }))}
                                                                 />
+                                                                {ing.productId && (
+                                                                    <p className="mt-1 text-xs text-slate-600">
+                                                                        {productAvailability(ing.productId)}
+                                                                    </p>
+                                                                )}
                                                             </div>
                                                             <div className="md:col-span-3">
                                                                 <input
@@ -692,6 +750,9 @@ export function ResepSection({
                                                     className="min-h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
                                                 />
                                             </div>
+                                            {!isFinalized && rac.name.trim() && (
+                                                <PrescriptionLineEstimate estimate={racikanEstimates[rIdx]} />
+                                            )}
                                         </div>
                                     ))}
                                 </div>
@@ -716,53 +777,51 @@ export function ResepSection({
                 </div>
 
                 {/* Right Column: Summary & Safety */}
-                <div className="space-y-4 lg:col-span-4">
+                <div className="min-w-0 space-y-4 @min-[48rem]:col-span-4">
                     <Card>
                         <CardHeader>
                             <CardTitle>Ringkasan Resep</CardTitle>
                         </CardHeader>
-                        <div className="space-y-2 text-xs">
-                            <div className="flex justify-between">
-                                <span className="text-slate-500">Status Resep</span>
+                        <dl className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-center gap-x-3 gap-y-2 text-xs">
+                            <dt className="text-slate-600">Status resep</dt>
+                            <dd className="text-right">
                                 <StatusBadge
                                     label={isFinalized ? 'Terkirim ke Apotek' : 'Draft'}
                                     tone={isFinalized ? 'success' : 'info'}
                                 />
-                            </div>
-                            <div className="flex justify-between">
-                                <span className="text-slate-500">Jumlah Item</span>
-                                <strong className="text-slate-900">{totalItems} item</strong>
-                            </div>
-                            <div className="flex justify-between">
-                                <span className="text-slate-500">Jenis Resep</span>
-                                <strong className="text-slate-900">{jenisResep}</strong>
-                            </div>
-                            <div className="border-t border-slate-100 pt-2.5">
-                                <div className="mb-1.5 font-semibold text-slate-700">Identitas Resep</div>
-                                <div className="space-y-1 text-slate-600">
-                                    <div className="flex justify-between">
-                                        <span>Pasien</span>
-                                        <span className="font-medium text-slate-900">{patientName}</span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                        <span>No. RM</span>
-                                        <span className="font-mono text-slate-900">{patientCode}</span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                        <span>No. Kunjungan</span>
-                                        <span className="font-mono text-slate-900">{visitNumber}</span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                        <span>Dokter</span>
-                                        <span className="font-medium text-slate-900">{doctorName}</span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                        <span>Lokasi</span>
-                                        <span className="font-medium text-slate-900">{branchName}</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+                            </dd>
+                            <dt className="text-slate-600">Jumlah item</dt>
+                            <dd className="text-right font-semibold text-slate-900 tabular-nums">{totalItems} item</dd>
+                            <dt className="text-slate-600">Jenis resep</dt>
+                            <dd className="text-right font-semibold wrap-anywhere text-slate-900">{jenisResep}</dd>
+                            <dt className="text-slate-600">
+                                {isFinalized ? 'Total resep dan obat' : 'Estimasi total resep'}
+                            </dt>
+                            <dd className="text-right font-semibold text-[var(--color-primary)] tabular-nums">
+                                {formatRupiah(prescriptionTotal)}
+                            </dd>
+                        </dl>
+
+                        <section
+                            className="mt-3 space-y-2 border-t border-slate-100 pt-3 text-xs"
+                            aria-label="Identitas resep"
+                        >
+                            <h3 className="font-semibold text-slate-700">Identitas Resep</h3>
+                            <dl className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-3 gap-y-1.5 text-slate-600">
+                                <dt>Pasien</dt>
+                                <dd className="text-right font-medium wrap-anywhere text-slate-900">{patientName}</dd>
+                                <dt>No. RM</dt>
+                                <dd className="text-right font-mono wrap-anywhere text-slate-900">{patientCode}</dd>
+                                <dt>Dokter</dt>
+                                <dd className="text-right font-medium wrap-anywhere text-slate-900">{doctorName}</dd>
+                                <dt>Lokasi</dt>
+                                <dd className="text-right font-medium wrap-anywhere text-slate-900">{branchName}</dd>
+                            </dl>
+                            <dl className="min-w-0 rounded-md bg-slate-50 px-2.5 py-2 text-slate-600">
+                                <dt>No. kunjungan</dt>
+                                <dd className="mt-1 font-mono wrap-anywhere text-slate-900">{visitNumber}</dd>
+                            </dl>
+                        </section>
 
                         <div className="mt-4">
                             <Button
@@ -830,7 +889,7 @@ export function ResepSection({
                             <div>
                                 <strong>Pasien:</strong> {patientName} ({patientCode})
                             </div>
-                            <div>
+                            <div className="wrap-anywhere">
                                 <strong>No. Kunjungan:</strong> {visitNumber}
                             </div>
                         </div>

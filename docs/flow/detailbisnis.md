@@ -5,6 +5,9 @@ Target: Sistem Informasi Manajemen Klinik Kecantikan Multi-Cabang
 Pembaca: Owner, manajemen, tenaga klinis, operasional, business analyst, developer Laravel Rust, UI/UX designer, QA.
 0. Cara menggunakan dokumen ini
 Dokumen ini menggabungkan tiga alur resmi PDF, screenshot existing, naskah detail bisnis terbaru yang diberikan pengguna, dan pendalaman spesifikasi yang telah dibahas. Dokumen ini bukan bukti bahwa fitur telah diimplementasikan atau disetujui client.
+
+> Lihat [audit implementasi Fase 02](../planning/02-new/01-alur-dan-diagram.md) untuk status alur yang berjalan saat ini.
+
 Penanda	Arti
 [PDF]	Alur eksplisit dalam Business Process Klinik.pdf, halaman 1–3
 [OBS]	Tampilan yang teramati pada 20 screenshot awal

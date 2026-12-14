@@ -2,8 +2,9 @@ import { Head } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { ToastViewport } from '@/components/feedback/toast';
 import { Money } from '@/components/shared/money';
-import { Icon, type IconName } from '@/components/ui/icon';
 import { CashierTerminalPanel } from './components/CashierTerminalPanel';
+import { DailyCashierReportPanel } from './components/DailyCashierReportPanel';
+import { DesktopShortcuts } from './components/DesktopShortcuts';
 import { DesktopWindow } from './components/DesktopWindow';
 import { MasterPosPanel, PrinterManagerPanel, ShiftListPanel } from './components/PosDesktopPanels';
 import { PosReceiptModal } from './components/PosReceiptModal';
@@ -22,6 +23,7 @@ interface WindowInstance {
 
 const WINDOW_TITLES: Record<PosWindowKey, string> = {
     cashier: 'Cashier — Billing & Pembayaran POS',
+    'daily-report': 'Laporan Harian Kasir',
     'shift-list': 'List Open Close Cashier',
     'printer-manager': 'Printer Manager',
     'master-pos': 'Master POS — Daftar Produk & Treatment',
@@ -34,15 +36,6 @@ const WINDOW_TITLES: Record<PosWindowKey, string> = {
     'report-commission': 'Komisi',
     'report-commission-recap': 'Komisi (Recap)',
 };
-
-const DESKTOP_SHORTCUTS: Array<{ key: PosWindowKey; label: string; icon: IconName }> = [
-    { key: 'cashier', label: 'Cashier', icon: 'credit-card' },
-    { key: 'shift-list', label: 'List Open Close Cashier', icon: 'clipboard-check' },
-    { key: 'printer-manager', label: 'Printer Manager', icon: 'file-text' },
-    { key: 'master-pos', label: 'Master POS', icon: 'package' },
-    { key: 'report-sales', label: 'Sales Report', icon: 'bar-chart' },
-    { key: 'report-recap', label: 'Sales Recap (SSR)', icon: 'trending-up' },
-];
 
 export default function PosIndex({
     invoices,
@@ -57,11 +50,13 @@ export default function PosIndex({
     branchName,
     cashierName,
     filters,
+    billingPolis,
 }: PosPageProps) {
     const [windows, setWindows] = useState<WindowInstance[]>([]);
     const [activeWindowKey, setActiveWindowKey] = useState<PosWindowKey | null>(null);
     const [topZ, setTopZ] = useState(10);
     const [startMenuOpen, setStartMenuOpen] = useState(false);
+    const [shortcutResetCount, setShortcutResetCount] = useState(0);
 
     const [showOpenShift, setShowOpenShift] = useState(false);
     const [showCloseShift, setShowCloseShift] = useState(false);
@@ -105,12 +100,11 @@ export default function PosIndex({
     };
 
     return (
-        <div className="flex h-screen w-screen flex-col overflow-hidden select-none">
+        <div className="flex h-dvh w-full flex-col overflow-hidden select-none">
             <Head title="Kasir / Web POS — Rahmie Clinic" />
 
-            {/* Classic Windows / ExtJS Blue Desktop Wallpaper */}
             <div
-                className="relative flex-1 overflow-hidden"
+                className="relative min-h-0 flex-1 overflow-hidden"
                 style={{
                     background: 'radial-gradient(circle at 65% 30%, #4b9ae0 0%, #2773ba 45%, #164f8a 100%)',
                 }}
@@ -136,25 +130,7 @@ export default function PosIndex({
                         </linearGradient>
                     </defs>
                 </svg>
-
-                {/* Desktop Shortcut Icons */}
-                <div className="relative z-0 grid w-fit grid-cols-1 gap-2.5 p-3">
-                    {DESKTOP_SHORTCUTS.map((sc) => (
-                        <button
-                            key={sc.key}
-                            type="button"
-                            onClick={() => openOrFocusWindow(sc.key)}
-                            className="flex w-24 flex-col items-center gap-1 rounded-[4px] border border-transparent p-2 text-center text-white transition-colors hover:border-white/40 hover:bg-white/15 focus:border-white/60 focus:bg-white/20 focus:outline-none"
-                        >
-                            <span className="flex h-11 w-11 items-center justify-center rounded-md border border-white/35 bg-gradient-to-b from-white/25 to-white/10 text-white shadow-md backdrop-blur-[2px]">
-                                <Icon name={sc.icon} size={22} />
-                            </span>
-                            <span className="text-[11px] leading-tight font-medium drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
-                                {sc.label}
-                            </span>
-                        </button>
-                    ))}
-                </div>
+                <DesktopShortcuts onOpen={openOrFocusWindow} resetCount={shortcutResetCount} />
 
                 {/* Floating / Maximized Windows */}
                 {windows
@@ -162,6 +138,7 @@ export default function PosIndex({
                     .map((win, idx) => (
                         <DesktopWindow
                             key={win.key}
+                            windowId={win.key}
                             title={win.title}
                             isActive={activeWindowKey === win.key}
                             isMaximized={win.maximized}
@@ -190,12 +167,15 @@ export default function PosIndex({
                                     pagination={pagination}
                                     catalogItems={catalogItems}
                                     patients={patients}
-                                    initialSearch={filters.search}
-                                    initialStatus={filters.status}
+                                    filters={filters}
+                                    billingPolis={billingPolis}
+                                    hasActiveShift={Boolean(activeSession)}
+                                    onOpenShift={() => setShowOpenShift(true)}
                                     onOpenReceipt={(inv) => setReceiptInvoice(inv)}
                                 />
                             )}
                             {win.key === 'printer-manager' && <PrinterManagerPanel />}
+                            {win.key === 'daily-report' && <DailyCashierReportPanel />}
                             {win.key === 'shift-list' && (
                                 <ShiftListPanel
                                     sessions={sessionsHistory}
@@ -279,6 +259,14 @@ export default function PosIndex({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2.5 border-l border-slate-300 pl-2.5 text-[11px]">
+                    <button
+                        type="button"
+                        onClick={() => setShortcutResetCount((count) => count + 1)}
+                        title="Kembalikan ikon menu POS ke susunan awal"
+                        className="shrink-0 rounded border border-slate-300 bg-white/70 px-2 py-0.5 font-semibold text-slate-700 hover:border-slate-400 hover:bg-white"
+                    >
+                        Reset Ikon
+                    </button>
                     {activeSession ? (
                         <button
                             type="button"

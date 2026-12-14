@@ -5,6 +5,8 @@
 > **Baseline kode**: commit `9a73159` + perubahan working tree yang belum di-commit.
 > **Acuan**: [detailbisnis.md](../../flow/detailbisnis.md), [ROADMAP.md](../ROADMAP.md), [DESIGN.md](../../DESIGN.md), [AGENTS_BACKEND.md](../../AGENTS_BACKEND.md).
 
+> **Lanjutan audit 10 Desember 2026** tersedia di [Fase 02](../02-new/README.md).
+
 ## 1. Mengapa dokumen ini ada
 
 `ROADMAP.md` mengukur kemajuan dari "menu selesai". Audit 8 Desember 2026 menunjukkan jarak antara tampilan/dokumen dan penegakan aturan di server:

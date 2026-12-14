@@ -6,7 +6,7 @@
 ## 1. Objek yang Wajib Di-Backup
 
 1. **Database PostgreSQL** (`rahmie`): seluruh data master, rekam medis, transaksi POS, deposit, stok ledger, dan `audit_logs`.
-2. **Private Storage** (`storage/app/private`): foto before-after pasien, dokumen informed consent, dokumen karyawan, dan lampiran keuangan.
+2. **Private Storage** (`storage/app/private`): saat ini menyimpan foto klinis Before, After, dan Progress. Dokumen lain yang memakai storage privat perlu mengikuti prosedur backup yang sama saat fiturnya dibangun.
 3. **Konfigurasi Environment** (disimpan terenkripsi di secret manager terpisah dari repository Git, termasuk `APP_KEY`).
 
 > `storage/app/pos_exports` **tidak** perlu di-backup: isinya PDF hasil export yang bisa dibuat ulang, dan
@@ -53,7 +53,7 @@ Jumlah baris pada tabel yang tidak bisa direkonstruksi dari mana pun:
 `patients`, `visits`, `invoices`, `invoice_items`, `payments`, `payment_allocations`, `deposits`,
 `deposit_transactions`, `stock_movements`, `medical_records`, `medical_record_photos`, `audit_logs`.
 
-Empat pemeriksaan konsistensi internal — ini yang menangkap kerusakan meski jumlah barisnya sama:
+Pemeriksaan konsistensi internal menangkap relasi yang putus meski jumlah barisnya sama.
 
 | Pemeriksaan | Arti bila gagal |
 | :--- | :--- |
@@ -61,6 +61,8 @@ Empat pemeriksaan konsistensi internal — ini yang menangkap kerusakan meski ju
 | Setiap payment `succeeded` punya alokasi | Pembayaran kehilangan tujuan |
 | `deposit.balance = SUM(deposit_transactions.amount)` | Saldo anggota tidak cocok dengan ledger |
 | Setiap `visit` punya `patient` | Relasi terputus |
+| Resep final dengan item terhubung ke order apotek dan invoice | Handoff resep atau billing belum lengkap |
+| Setiap baris tindakan selesai terhubung ke invoice visit | Billing tindakan belum tercatat |
 
 Keempat pemeriksaan ini **diuji deteksinya** oleh `tests/db_verify_detection.rs` (6 test): setiap test
 merusak satu baris lalu memastikan pemeriksaan yang tepat menyala dengan jumlah yang benar, dan satu

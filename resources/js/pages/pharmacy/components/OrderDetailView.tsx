@@ -1,4 +1,4 @@
-import { Head, Link, useForm } from '@inertiajs/react';
+import { Head, Link, router, useForm } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
 import { toast } from '@/components/feedback/toast';
 import { FormActions } from '@/components/forms/form-actions';
@@ -13,6 +13,7 @@ import { Icon } from '@/components/ui/icon';
 import { Modal } from '@/components/ui/modal';
 import { formatDateId } from '@/lib/formatters';
 import type { PharmacyOrderDetailData } from './types';
+import { VisitBillingPanel } from './VisitBillingPanel';
 
 interface OrderDetailViewProps {
     order: PharmacyOrderDetailData;
@@ -59,7 +60,14 @@ export function OrderDetailView({ order, backHref, backLabel, editHref, pageTitl
                 toast.success('Barang diserahkan', 'Penyerahan obat/produk telah dicatat.');
             },
             onError: () => {
-                toast.error('Penyerahan ditolak', 'Pastikan tagihan sudah berstatus Lunas di Kasir.');
+                toast.error('Penyerahan ditolak', 'Periksa data penerima, status pembayaran, dan stok tersedia.');
+            },
+            onHttpException: () => {
+                toast.error(
+                    'Penyerahan belum tercatat',
+                    'Periksa stok tersedia dan status pesanan sebelum mencoba lagi.',
+                );
+                return false;
             },
         });
     };
@@ -128,6 +136,61 @@ export function OrderDetailView({ order, backHref, backLabel, editHref, pageTitl
                                         <tr key={item.id}>
                                             <td className="py-3 pr-4 font-medium text-[var(--color-text-primary)]">
                                                 {item.productName}
+                                                {item.availableStock != null && (
+                                                    <p className="text-xs text-slate-600">
+                                                        Stok tersedia {item.availableStock}
+                                                    </p>
+                                                )}
+                                                {item.preparationDetails && (
+                                                    <dl className="mt-2 grid gap-1 text-xs text-slate-700">
+                                                        <div>
+                                                            <dt className="inline font-semibold">Bentuk penyiapan </dt>
+                                                            <dd className="inline">
+                                                                {item.preparationDetails.dosageForm}
+                                                            </dd>
+                                                        </div>
+                                                        <div>
+                                                            <dt className="inline font-semibold">
+                                                                Aturan pakai Apotek{' '}
+                                                            </dt>
+                                                            <dd className="inline">
+                                                                {item.preparationDetails.dosageInstruction}
+                                                            </dd>
+                                                        </div>
+                                                        {item.preparationDetails.notes && (
+                                                            <div>
+                                                                <dt className="inline font-semibold">
+                                                                    Instruksi racikan{' '}
+                                                                </dt>
+                                                                <dd className="inline">
+                                                                    {item.preparationDetails.notes}
+                                                                </dd>
+                                                            </div>
+                                                        )}
+                                                    </dl>
+                                                )}
+                                                {item.ingredientPlan && (
+                                                    <div className="mt-2 space-y-1 text-xs text-slate-700">
+                                                        <p className="font-semibold">
+                                                            {item.ingredientPlan.approved
+                                                                ? 'Bahan disetujui'
+                                                                : 'Komposisi penyiapan menunggu konfirmasi'}
+                                                        </p>
+                                                        <ul className="list-disc pl-4">
+                                                            {item.ingredientPlan.ingredients.map(
+                                                                (ingredient, index) => (
+                                                                    <li key={`${ingredient.productId}-${index}`}>
+                                                                        {ingredient.name}
+                                                                        {ingredient.strength &&
+                                                                            ` · ${ingredient.strength}`}
+                                                                        {' · '}
+                                                                        {ingredient.qty} unit
+                                                                    </li>
+                                                                ),
+                                                            )}
+                                                        </ul>
+                                                    </div>
+                                                )}
                                             </td>
                                             <td className="px-3 py-3 text-right tabular-nums">{item.qty}</td>
                                             <td className="px-3 py-3 text-right tabular-nums">
@@ -141,6 +204,40 @@ export function OrderDetailView({ order, backHref, backLabel, editHref, pageTitl
                                 </tbody>
                             </table>
                         </div>
+
+                        {order.prescriptionNumber && (
+                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                                <StatusBadge
+                                    label={
+                                        order.prescriptionConfirmed
+                                            ? 'Tagihan dikonfirmasi Apotek'
+                                            : 'Menunggu konfirmasi Apotek'
+                                    }
+                                    tone={order.prescriptionConfirmed ? 'success' : 'warning'}
+                                />
+                                {order.canEdit && !order.prescriptionConfirmed && (
+                                    <PermissionGate permission="prescriptions.verify">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            onClick={() =>
+                                                router.post(
+                                                    `/pharmacy/orders/${order.id}/ingredient-approval`,
+                                                    {},
+                                                    {
+                                                        preserveScroll: true,
+                                                        onSuccess: () =>
+                                                            toast.success('Tagihan resep siap dibayar di Kasir'),
+                                                    },
+                                                )
+                                            }
+                                        >
+                                            Konfirmasi tagihan resep
+                                        </Button>
+                                    </PermissionGate>
+                                )}
+                            </div>
+                        )}
 
                         <div className="mt-4 space-y-1.5 border-t border-[var(--color-border)] pt-4 text-sm">
                             <div className="flex justify-between text-[var(--color-text-secondary)]">
@@ -279,6 +376,19 @@ export function OrderDetailView({ order, backHref, backLabel, editHref, pageTitl
                                                                 <tr key={iIdx}>
                                                                     <td className="px-2.5 py-1.5 font-medium text-slate-800">
                                                                         {ing.name}
+                                                                        {ing.availableStock != null && (
+                                                                            <p className="text-xs text-slate-600">
+                                                                                {ing.catalogPrice != null && (
+                                                                                    <>
+                                                                                        <Money
+                                                                                            amount={ing.catalogPrice}
+                                                                                        />{' '}
+                                                                                        ·{' '}
+                                                                                    </>
+                                                                                )}
+                                                                                Stok {ing.availableStock}
+                                                                            </p>
+                                                                        )}
                                                                     </td>
                                                                     <td className="px-2.5 py-1.5 text-slate-600">
                                                                         {ing.strength || '—'}
@@ -312,46 +422,8 @@ export function OrderDetailView({ order, backHref, backLabel, editHref, pageTitl
                         </div>
                     )}
 
-                    {visitTreatments.length > 0 && (
-                        <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-sm">
-                            <div className="mb-3 flex items-center justify-between">
-                                <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">
-                                    Tindakan Medis Terkait Kunjungan
-                                </h2>
-                                <StatusBadge label={`${visitTreatments.length} Tindakan`} tone="neutral" />
-                            </div>
-                            <div className="overflow-x-auto">
-                                <table className="w-full text-left text-xs">
-                                    <thead>
-                                        <tr className="border-b border-[var(--color-border)] text-[11px] font-medium text-[var(--color-text-secondary)]">
-                                            <th className="py-2 pr-4">Nama Tindakan</th>
-                                            <th className="px-3 py-2 text-right">Qty</th>
-                                            <th className="px-3 py-2">Status</th>
-                                            <th className="py-2 pl-3 text-right">Nilai</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-[var(--color-border)]">
-                                        {visitTreatments.map((trt) => (
-                                            <tr key={trt.id}>
-                                                <td className="py-2.5 pr-4 font-medium text-[var(--color-text-primary)]">
-                                                    {trt.treatmentName}
-                                                </td>
-                                                <td className="px-3 py-2.5 text-right tabular-nums">{trt.qty}</td>
-                                                <td className="px-3 py-2.5">
-                                                    <StatusBadge
-                                                        label={trt.status}
-                                                        tone={trt.status === 'completed' ? 'success' : 'warning'}
-                                                    />
-                                                </td>
-                                                <td className="py-2.5 pl-3 text-right font-semibold tabular-nums">
-                                                    <Money amount={trt.subtotal} />
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
+                    {order.visitBilling && (
+                        <VisitBillingPanel billing={order.visitBilling} treatments={visitTreatments} />
                     )}
                 </div>
 

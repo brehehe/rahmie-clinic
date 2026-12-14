@@ -37,9 +37,9 @@ interface MembershipPageProps {
 
 const MEMBER_POSITION_OPTIONS: SelectSearchOption[] = [
     { value: 'umum', label: 'Umum', description: 'Pasien reguler tanpa diskon posisi anggota' },
-    { value: 'anggota', label: 'Anggota', description: 'Potongan Rp 5.000 per produk' },
-    { value: 'keluarga', label: 'Keluarga', description: 'Potongan Rp 15.000 per produk' },
-    { value: 'reseller', label: 'Reseller', description: 'Diskon berjenjang (tiering) per total order' },
+    { value: 'anggota', label: 'Anggota' },
+    { value: 'keluarga', label: 'Keluarga' },
+    { value: 'reseller', label: 'Reseller' },
 ];
 
 const POSITION_FILTER_OPTIONS: SelectSearchOption[] = [

@@ -165,7 +165,7 @@ export default function EcommerceOrders({
                     tone="info"
                 />
                 <StatCard
-                    label="Omzet Online Lunas"
+                    label="Pembayaran Tercatat Manual"
                     value={`Rp ${formatNumber(summary.totalRevenue)}`}
                     icon="wallet"
                     tone="primary"

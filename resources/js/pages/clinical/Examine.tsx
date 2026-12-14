@@ -11,7 +11,12 @@ import { Button } from '@/components/ui/button';
 import { formatDateId, formatRupiah } from '@/lib/formatters';
 import { ClinicalCameraModal } from './components/ClinicalCameraModal';
 import { ClinicalPhotoViewerModal, type ViewerPhoto } from './components/ClinicalPhotoViewerModal';
-import { type NonRacikanDraft, type RacikanDraft, ResepSection } from './components/ResepSection';
+import {
+    type NonRacikanDraft,
+    type RacikanDraft,
+    type PrescriptionEstimate,
+    ResepSection,
+} from './components/ResepSection';
 
 interface TreatmentOption {
     id: string;
@@ -25,6 +30,7 @@ interface ProductOption {
     name: string;
     unit: string;
     sellingPrice: number;
+    availableStock: number;
 }
 
 interface AllergyItem {
@@ -150,6 +156,15 @@ interface ExamineProps {
     } | null;
     treatments: TreatmentOption[];
     products: ProductOption[];
+    billing?: {
+        hasInvoice: boolean;
+        invoiceTotal: number;
+        billedTreatmentTotal: number;
+        billedPrescriptionTotal: number;
+        otherTotal: number;
+        unbilledTreatmentTotal: number;
+        unbilledTreatmentCount: number;
+    };
     branch_name?: string;
     doctor_name?: string;
     allergies: AllergyItem[];
@@ -158,12 +173,48 @@ interface ExamineProps {
     photos: ClinicalPhotoItem[];
     addenda: AddendumItem[];
     patient_history: PatientHistoryRecord[];
+    patient_deposits?: {
+        id: string;
+        label: string;
+        serviceType: string;
+        balance: number;
+        remainingQty: number;
+        plannedForVisit?: boolean;
+        plannedQty?: number | null;
+    }[];
 }
 
 interface DraftTreatmentRow {
     treatmentId: string;
     qty: number;
     instructions: string;
+}
+
+const emptyVisitBilling = {
+    hasInvoice: false,
+    invoiceTotal: 0,
+    billedTreatmentTotal: 0,
+    billedPrescriptionTotal: 0,
+    otherTotal: 0,
+    unbilledTreatmentTotal: 0,
+    unbilledTreatmentCount: 0,
+};
+
+const treatmentStatusLabels: Record<string, string> = {
+    draft: 'Draft',
+    ordered: 'Dipesan',
+    pending: 'Menunggu',
+    in_progress: 'Sedang dikerjakan',
+    completed: 'Selesai',
+    cancelled: 'Dibatalkan',
+};
+
+function draftTreatmentRows(items: VisitTreatmentItem[]): DraftTreatmentRow[] {
+    return items.map(({ treatmentId, qty, instructions }) => ({
+        treatmentId,
+        qty,
+        instructions: instructions ?? '',
+    }));
 }
 
 interface DraftPhotoRow {
@@ -232,6 +283,7 @@ export default function Examine({
     record,
     treatments,
     products,
+    billing: billingSnapshot,
     branch_name = 'Rahmie Clinic',
     doctor_name = 'Dokter',
     allergies,
@@ -240,7 +292,9 @@ export default function Examine({
     photos,
     addenda,
     patient_history,
+    patient_deposits = [],
 }: ExamineProps) {
+    const billing = billingSnapshot ?? emptyVisitBilling;
     const isPrescriptionDispensed = existing_prescriptions.some(
         (p) => p.prescriptionStatus === 'dispensed' || p.prescriptionStatus === 'handed_over',
     );
@@ -272,15 +326,7 @@ export default function Examine({
         clinical_notes: record?.clinical_notes ?? '',
     });
 
-    const [treatmentRows, setTreatmentRows] = useState<DraftTreatmentRow[]>(() =>
-        existing_treatments.length > 0
-            ? existing_treatments.map((t) => ({
-                  treatmentId: t.treatmentId,
-                  qty: t.qty,
-                  instructions: t.instructions ?? '',
-              }))
-            : [],
-    );
+    const [treatmentRows, setTreatmentRows] = useState(() => draftTreatmentRows(existing_treatments));
 
     const [nonRacikanRows, setNonRacikanRows] = useState<NonRacikanDraft[]>(() =>
         existing_prescriptions
@@ -331,20 +377,124 @@ export default function Examine({
     const [addendumContent, setAddendumContent] = useState('');
 
     const treatmentMap = useMemo(() => new Map(treatments.map((t) => [t.id, t])), [treatments]);
-
-    const treatmentTotal = useMemo(
-        () =>
-            treatmentRows.reduce((sum, row) => {
-                const tr = treatmentMap.get(row.treatmentId);
-                return sum + (tr ? Number(tr.base_price) * Math.max(1, row.qty) : 0);
-            }, 0),
-        [treatmentRows, treatmentMap],
+    const productPrices = useMemo(
+        () => new Map(products.map((product) => [product.id, product.sellingPrice])),
+        [products],
     );
+    const draftTreatmentTotal = treatmentRows.reduce((sum, row) => {
+        const treatment = treatmentMap.get(row.treatmentId);
+        return sum + (treatment ? Number(treatment.base_price) * row.qty : 0);
+    }, 0);
+    const nonRacikanEstimates: PrescriptionEstimate[] = nonRacikanRows.map((row) => {
+        if (!row.productName.trim()) return { amount: 0, complete: true };
+        const price = productPrices.get(row.productId);
+        return { amount: (price ?? 0) * row.qty, complete: price !== undefined };
+    });
+    const racikanEstimates: PrescriptionEstimate[] = racikanRows.map((row) => {
+        if (!row.name.trim()) return { amount: 0, complete: true };
+        const ingredients = row.ingredients.filter((ingredient) => ingredient.name.trim());
+        let complete = ingredients.length > 0;
+        const amount = ingredients.reduce((sum, ingredient) => {
+            const price = productPrices.get(ingredient.productId);
+            if (price === undefined) complete = false;
+            const parsedQty = Number(ingredient.qty);
+            const qty = Number.isFinite(parsedQty) ? Math.max(1, parsedQty) : 1;
+            return sum + (price ?? 0) * qty;
+        }, 0);
+        return { amount: Math.round(amount * 100) / 100, complete };
+    });
+    const prescriptionEstimates = [...nonRacikanEstimates, ...racikanEstimates];
+    const draftPrescriptionTotal = prescriptionEstimates.reduce((sum, estimate) => sum + estimate.amount, 0);
+    const draftPricesIncomplete =
+        treatmentRows.some((row) => !treatmentMap.has(row.treatmentId)) ||
+        prescriptionEstimates.some((estimate) => !estimate.complete);
+    const treatmentTotal = isFinalized
+        ? billing.billedTreatmentTotal + billing.unbilledTreatmentTotal
+        : draftTreatmentTotal;
+    const prescriptionTotal = isFinalized ? billing.billedPrescriptionTotal : draftPrescriptionTotal;
+    const grandTotal = isFinalized
+        ? billing.invoiceTotal + billing.unbilledTreatmentTotal
+        : treatmentTotal + prescriptionTotal + billing.otherTotal;
+    const hasPendingTreatments = isFinalized && billing.unbilledTreatmentCount > 0;
+    const isEstimate = !isFinalized || hasPendingTreatments;
+
+    const depositCoverageItems = useMemo(() => {
+        return patient_deposits
+            .filter((dep) => dep.plannedForVisit)
+            .map((dep) => {
+                const key = dep.label.trim().toLowerCase();
+                if (dep.serviceType === 'treatment') {
+                    const tr = treatments.find((t) => t.name.trim().toLowerCase() === key);
+                    if (!tr) return null;
+                    const matchedQty = isFinalized
+                        ? existing_treatments
+                              .filter((item) => item.treatmentName.trim().toLowerCase() === key)
+                              .reduce((sum, item) => sum + item.qty, 0)
+                        : treatmentRows
+                              .filter((row) => row.treatmentId === tr.id)
+                              .reduce((sum, row) => sum + Math.max(0, Number(row.qty) || 0), 0);
+                    if (matchedQty <= 0) return null;
+                    const unitPrice = Number(tr.base_price) || 0;
+                    const coveredQty = dep.remainingQty > 0 ? Math.min(dep.remainingQty, matchedQty) : matchedQty;
+                    const extraQty = Math.max(0, matchedQty - coveredQty);
+                    const coveredAmount = Math.min(dep.balance, coveredQty * unitPrice);
+                    const extraAmount = Math.max(0, matchedQty * unitPrice - coveredAmount);
+                    return {
+                        id: dep.id,
+                        label: dep.label,
+                        matchedQty,
+                        coveredQty,
+                        extraQty,
+                        coveredAmount,
+                        extraAmount,
+                    };
+                }
+                const prod = products.find((p) => p.name.trim().toLowerCase() === key);
+                if (!prod) return null;
+                const matchedQty = isFinalized
+                    ? existing_prescriptions
+                          .filter((item) => !item.isCompounded && item.productName.trim().toLowerCase() === key)
+                          .reduce((sum, item) => sum + item.qty, 0)
+                    : nonRacikanRows
+                          .filter((row) => row.productId === prod.id)
+                          .reduce((sum, row) => sum + Math.max(0, Number(row.qty) || 0), 0);
+                if (matchedQty <= 0) return null;
+                const unitPrice = prod.sellingPrice || 0;
+                const coveredQty = dep.remainingQty > 0 ? Math.min(dep.remainingQty, matchedQty) : matchedQty;
+                const extraQty = Math.max(0, matchedQty - coveredQty);
+                const coveredAmount = Math.min(dep.balance, coveredQty * unitPrice);
+                const extraAmount = Math.max(0, matchedQty * unitPrice - coveredAmount);
+                return { id: dep.id, label: dep.label, matchedQty, coveredQty, extraQty, coveredAmount, extraAmount };
+            })
+            .filter((item): item is NonNullable<typeof item> => item !== null);
+    }, [
+        patient_deposits,
+        treatments,
+        products,
+        treatmentRows,
+        nonRacikanRows,
+        existing_treatments,
+        existing_prescriptions,
+        isFinalized,
+    ]);
+
+    const estimatedDepositCovered = Math.min(
+        grandTotal,
+        depositCoverageItems.reduce((sum, item) => sum + item.coveredAmount, 0),
+    );
+    const estimatedRemainingAfterDeposit = Math.max(0, grandTotal - estimatedDepositCovered);
 
     const beforePhotos = useMemo(() => photos.filter((p) => p.photoType === 'before'), [photos]);
     const afterPhotos = useMemo(() => photos.filter((p) => p.photoType === 'after'), [photos]);
+    const progressPhotos = useMemo(() => photos.filter((p) => p.photoType === 'progress'), [photos]);
 
     const submitExamination = (finalize: boolean) => {
+        if (treatmentRows.some((row) => !row.treatmentId || !Number.isInteger(row.qty) || row.qty < 1)) {
+            setActiveTab('treatments');
+            toast.error('Tindakan belum lengkap', 'Pilih tindakan dan isi jumlah minimal satu untuk setiap baris.');
+            return;
+        }
+
         router.post(
             `/clinical/visits/${visit.id}`,
             {
@@ -352,13 +502,11 @@ export default function Examine({
                 heart_rate: data.heart_rate ? Number(data.heart_rate) : null,
                 prescription_notes: prescriptionNotes || null,
                 finalize,
-                treatments: treatmentRows
-                    .filter((r) => r.treatmentId && r.qty > 0)
-                    .map((r) => ({
-                        treatment_id: r.treatmentId,
-                        qty: r.qty,
-                        instructions: r.instructions || null,
-                    })),
+                treatments: treatmentRows.map((row) => ({
+                    treatment_id: row.treatmentId,
+                    qty: row.qty,
+                    instructions: row.instructions || null,
+                })),
                 prescriptions: [
                     ...nonRacikanRows
                         .filter((r) => r.productName.trim() && r.qty > 0)
@@ -410,7 +558,9 @@ export default function Examine({
                 })),
             },
             {
-                onSuccess: () => {
+                onSuccess: (page) => {
+                    const savedTreatments = page.props.existing_treatments as VisitTreatmentItem[] | undefined;
+                    if (savedTreatments) setTreatmentRows(draftTreatmentRows(savedTreatments));
                     setDraftPhotos([]);
                     toast.success(
                         finalize ? 'Rekam medis difinalisasi' : 'Draft rekam medis tersimpan',
@@ -516,9 +666,10 @@ export default function Examine({
         );
     };
 
+    const treatmentCount = isFinalized ? existing_treatments.length : treatmentRows.length;
     const tabs = [
         { id: 'soap', label: 'SOAP, Vital & Diagnosa' },
-        { id: 'treatments', label: `Tindakan (${treatmentRows.length})` },
+        { id: 'treatments', label: `Tindakan (${treatmentCount})` },
         { id: 'prescriptions', label: `Resep Obat (${nonRacikanRows.length + racikanRows.length})` },
         { id: 'photos', label: `Foto Before & After (${photos.length + draftPhotos.length})` },
         { id: 'history', label: `History Pasien (${patient_history.length})` },
@@ -545,6 +696,212 @@ export default function Examine({
                     </div>
                 }
             />
+
+            {patient_deposits.length > 0 && (
+                <section
+                    className="mb-4 rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3"
+                    aria-label="Deposit aktif pasien"
+                >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-semibold text-teal-900">
+                            Deposit Aktif Pasien ({patient_deposits.length})
+                        </div>
+                        <span className="text-[11px] text-teal-800">
+                            Resep obat &amp; tindakan di luar paket deposit tetap ditagihkan terpisah di kasir.
+                        </span>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                        {patient_deposits.map((dep) => {
+                            const key = dep.label.trim().toLowerCase();
+                            const matchedTreatment =
+                                dep.serviceType === 'treatment'
+                                    ? treatments.find((t) => t.name.trim().toLowerCase() === key)
+                                    : undefined;
+                            const alreadyInTreatment = matchedTreatment
+                                ? treatmentRows.some((row) => row.treatmentId === matchedTreatment.id)
+                                : false;
+                            const matchedProduct =
+                                dep.serviceType === 'product'
+                                    ? products.find((p) => p.name.trim().toLowerCase() === key)
+                                    : undefined;
+                            const alreadyInRx = matchedProduct
+                                ? nonRacikanRows.some((row) => row.productId === matchedProduct.id)
+                                : false;
+                            const liveMatchedQty = matchedTreatment
+                                ? treatmentRows
+                                      .filter((row) => row.treatmentId === matchedTreatment.id)
+                                      .reduce((sum, row) => sum + Math.max(0, Number(row.qty) || 0), 0)
+                                : matchedProduct
+                                  ? nonRacikanRows
+                                        .filter((row) => row.productId === matchedProduct.id)
+                                        .reduce((sum, row) => sum + Math.max(0, Number(row.qty) || 0), 0)
+                                  : 0;
+                            const displayPlannedQty = liveMatchedQty > 0 ? liveMatchedQty : dep.plannedQty;
+
+                            return (
+                                <span
+                                    key={dep.id}
+                                    className={`inline-flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${
+                                        dep.plannedForVisit
+                                            ? 'border-teal-500 bg-white text-teal-950 ring-1 ring-teal-500/30'
+                                            : 'border-teal-200 bg-white text-teal-900'
+                                    }`}
+                                >
+                                    {dep.plannedForVisit && (
+                                        <span className="rounded bg-teal-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                            Dipilih di Resepsionis
+                                            {displayPlannedQty && displayPlannedQty > 0
+                                                ? ` (${displayPlannedQty}×)`
+                                                : ''}
+                                        </span>
+                                    )}
+                                    <span className="font-semibold">{dep.label}</span>
+                                    {dep.remainingQty > 0 && (
+                                        <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">
+                                            Sisa {dep.remainingQty} sesi
+                                        </span>
+                                    )}
+                                    <span className="font-mono text-[11px] text-slate-600">
+                                        {formatRupiah(dep.balance)}
+                                    </span>
+                                    {!isFinalized && matchedTreatment && !alreadyInTreatment && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setTreatmentRows((prev) => [
+                                                    ...prev,
+                                                    {
+                                                        treatmentId: matchedTreatment.id,
+                                                        qty: dep.plannedQty && dep.plannedQty > 0 ? dep.plannedQty : 1,
+                                                        instructions: 'Pakai Deposit',
+                                                    },
+                                                ]);
+                                                setActiveTab('treatments');
+                                                toast.success(
+                                                    'Tindakan deposit ditambahkan',
+                                                    `${matchedTreatment.name} masuk ke tab Tindakan.`,
+                                                );
+                                            }}
+                                            className="rounded bg-teal-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-teal-800"
+                                        >
+                                            + Masukkan ke Tindakan
+                                        </button>
+                                    )}
+                                    {!isFinalized && matchedProduct && !alreadyInRx && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setNonRacikanRows((prev) => [
+                                                    ...prev,
+                                                    {
+                                                        productId: matchedProduct.id,
+                                                        productName: matchedProduct.name,
+                                                        dosageForm: 'Pcs',
+                                                        dosePerUnit: '1',
+                                                        frequency: 'Sesuai anjuran',
+                                                        route: 'Topikal',
+                                                        durationDays: '1',
+                                                        qty: dep.plannedQty && dep.plannedQty > 0 ? dep.plannedQty : 1,
+                                                        dosageInstruction: 'Pakai Deposit',
+                                                    },
+                                                ]);
+                                                setActiveTab('prescriptions');
+                                                toast.success(
+                                                    'Produk deposit ditambahkan',
+                                                    `${matchedProduct.name} masuk ke tab Resep.`,
+                                                );
+                                            }}
+                                            className="rounded bg-teal-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-teal-800"
+                                        >
+                                            + Masukkan ke Resep
+                                        </button>
+                                    )}
+                                </span>
+                            );
+                        })}
+                    </div>
+                </section>
+            )}
+
+            {(!isFinalized || billingSnapshot) && (
+                <section
+                    className="mb-4 rounded-xl border border-slate-200 bg-white p-4"
+                    aria-label="Ringkasan biaya kunjungan"
+                >
+                    <dl
+                        aria-live="polite"
+                        className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm tabular-nums lg:grid-cols-4 lg:items-center"
+                    >
+                        <div>
+                            <dt className="text-xs text-slate-600">Tindakan</dt>
+                            <dd className="mt-1 font-semibold">{formatRupiah(treatmentTotal)}</dd>
+                        </div>
+                        <div>
+                            <dt className="text-xs text-slate-600">Resep dan obat</dt>
+                            <dd className="mt-1 font-semibold">{formatRupiah(prescriptionTotal)}</dd>
+                        </div>
+                        <div>
+                            <dt className="text-xs text-slate-600">Biaya lain dan penyesuaian</dt>
+                            <dd className="mt-1 font-semibold">{formatRupiah(billing.otherTotal)}</dd>
+                        </div>
+                        <div className="rounded-lg bg-[var(--color-primary-soft)] px-3 py-2 text-[var(--color-primary-active)]">
+                            <dt className="text-xs font-medium">
+                                {isEstimate ? 'Estimasi grand total' : 'Grand total'}
+                            </dt>
+                            <dd className="mt-0.5 text-lg font-bold">{formatRupiah(grandTotal)}</dd>
+                        </div>
+                    </dl>
+                    {estimatedDepositCovered > 0 && (
+                        <div className="mt-3 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2.5 text-xs text-teal-950">
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                <div>
+                                    <span className="text-teal-800">Ditanggung Deposit (Estimasi): </span>
+                                    <strong className="font-semibold text-teal-900">
+                                        −{formatRupiah(estimatedDepositCovered)}
+                                    </strong>
+                                </div>
+                                <div className="sm:text-right">
+                                    <span className="text-teal-800">Estimasi Sisa Bayar di Kasir: </span>
+                                    <strong className="text-sm font-bold text-slate-900">
+                                        {formatRupiah(estimatedRemainingAfterDeposit)}
+                                    </strong>
+                                </div>
+                            </div>
+                            <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-teal-900">
+                                {depositCoverageItems.map((item) => (
+                                    <span key={item.id}>
+                                        <strong>{item.label}:</strong> {item.coveredQty}× pakai deposit (
+                                        {formatRupiah(item.coveredAmount)})
+                                        {item.extraQty > 0 && (
+                                            <span className="font-medium text-amber-800">
+                                                {' '}
+                                                · {item.extraQty}× melebihi sisa deposit → harga normal (+
+                                                {formatRupiah(item.extraAmount)})
+                                            </span>
+                                        )}
+                                    </span>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                    {!isFinalized && (
+                        <p className="mt-3 text-xs text-slate-600">
+                            {draftPricesIncomplete
+                                ? 'Estimasi mencakup item yang sudah memiliki harga katalog.'
+                                : 'Estimasi mengikuti harga katalog sebelum diskon dan penyesuaian kasir.'}
+                        </p>
+                    )}
+                    {hasPendingTreatments && (
+                        <p className="mt-3 text-xs text-slate-600">
+                            Tagihan saat ini {formatRupiah(billing.invoiceTotal)}. Tindakan belum ditagihkan{' '}
+                            {formatRupiah(billing.unbilledTreatmentTotal)}.
+                        </p>
+                    )}
+                    {isFinalized && !isEstimate && !billing.hasInvoice && (
+                        <p className="mt-3 text-xs text-slate-600">Belum ada tagihan aktif untuk kunjungan ini.</p>
+                    )}
+                </section>
+            )}
 
             {allergies.length > 0 && (
                 <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
@@ -847,12 +1204,13 @@ export default function Examine({
                 {activeTab === 'treatments' && (
                     <Card>
                         <CardHeader>
-                            <CardTitle>Daftar Tindakan Medis (Terhubung ke Kasir &amp; Antrean Tindakan)</CardTitle>
+                            <CardTitle>Daftar Tindakan Medis</CardTitle>
                             {!isFinalized && (
                                 <Button
                                     type="button"
                                     size="sm"
                                     variant="secondary"
+                                    disabled={treatments.length === 0}
                                     onClick={() =>
                                         setTreatmentRows((prev) => [
                                             ...prev,
@@ -865,10 +1223,36 @@ export default function Examine({
                             )}
                         </CardHeader>
 
-                        {treatmentRows.length === 0 ? (
-                            <p className="py-6 text-center text-xs text-slate-400">
-                                Belum ada tindakan dipilih. Klik &quot;+ Tambah Tindakan&quot; untuk menambahkan.
+                        {treatmentCount === 0 ? (
+                            <p className="py-6 text-center text-sm text-slate-600">
+                                {isFinalized
+                                    ? 'Tidak ada tindakan pada kunjungan ini.'
+                                    : 'Belum ada tindakan. Pilih Tambah Tindakan untuk mengisi.'}
                             </p>
+                        ) : isFinalized ? (
+                            <ul className="divide-y divide-slate-200">
+                                {existing_treatments.map((item) => (
+                                    <li key={item.id} className="flex flex-wrap justify-between gap-3 py-3">
+                                        <div className="min-w-0 flex-1 wrap-anywhere">
+                                            <p className="font-semibold text-slate-900">{item.treatmentName}</p>
+                                            <p className="mt-1 text-xs text-slate-600">
+                                                {item.qty} × {formatRupiah(item.unitPrice)}
+                                            </p>
+                                            {item.instructions && (
+                                                <p className="mt-1 text-sm whitespace-pre-wrap text-slate-600">
+                                                    {item.instructions}
+                                                </p>
+                                            )}
+                                        </div>
+                                        <div className="grid justify-items-end gap-1">
+                                            <StatusBadge label={treatmentStatusLabels[item.status] ?? item.status} />
+                                            <span className="text-sm font-semibold tabular-nums">
+                                                {formatRupiah(item.subtotal)}
+                                            </span>
+                                        </div>
+                                    </li>
+                                ))}
+                            </ul>
                         ) : (
                             <div className="space-y-3">
                                 {treatmentRows.map((row, idx) => {
@@ -885,7 +1269,6 @@ export default function Examine({
                                                 </label>
                                                 <SelectSearch
                                                     hideLabel
-                                                    disabled={isFinalized}
                                                     value={row.treatmentId}
                                                     onChange={(val) => {
                                                         const next = [...treatmentRows];
@@ -907,7 +1290,6 @@ export default function Examine({
                                                 <input
                                                     type="number"
                                                     min={1}
-                                                    disabled={isFinalized}
                                                     value={row.qty}
                                                     onChange={(e) => {
                                                         const next = [...treatmentRows];
@@ -926,7 +1308,6 @@ export default function Examine({
                                                 </label>
                                                 <input
                                                     type="text"
-                                                    disabled={isFinalized}
                                                     value={row.instructions}
                                                     onChange={(e) => {
                                                         const next = [...treatmentRows];
@@ -941,18 +1322,16 @@ export default function Examine({
                                                 <span className="text-xs font-semibold text-slate-800">
                                                     {formatRupiah(subtotal)}
                                                 </span>
-                                                {!isFinalized && (
-                                                    <Button
-                                                        type="button"
-                                                        size="sm"
-                                                        variant="outline"
-                                                        onClick={() =>
-                                                            setTreatmentRows((prev) => prev.filter((_, i) => i !== idx))
-                                                        }
-                                                    >
-                                                        Hapus
-                                                    </Button>
-                                                )}
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    onClick={() =>
+                                                        setTreatmentRows((prev) => prev.filter((_, i) => i !== idx))
+                                                    }
+                                                >
+                                                    Hapus
+                                                </Button>
                                             </div>
                                         </div>
                                     );
@@ -978,6 +1357,9 @@ export default function Examine({
                         doctorName={doctor_name}
                         branchName={branch_name}
                         allergiesCount={allergies.length}
+                        prescriptionTotal={isFinalized && !billingSnapshot ? null : prescriptionTotal}
+                        nonRacikanEstimates={nonRacikanEstimates}
+                        racikanEstimates={racikanEstimates}
                         nonRacikan={nonRacikanRows}
                         setNonRacikan={setNonRacikanRows}
                         racikan={racikanRows}
@@ -994,109 +1376,67 @@ export default function Examine({
                                 <CardTitle>Perbandingan Foto Before &amp; After</CardTitle>
                             </CardHeader>
                             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                <div className="rounded-xl border border-slate-200 p-3">
-                                    <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                                        Foto Before ({beforePhotos.length})
-                                    </div>
-                                    {beforePhotos.length === 0 ? (
-                                        <div className="flex h-48 items-center justify-center rounded-lg bg-slate-50 text-xs text-slate-400">
-                                            Belum ada foto Before
+                                {[
+                                    { label: 'Before', group: beforePhotos },
+                                    { label: 'After', group: afterPhotos },
+                                    ...(progressPhotos.length > 0
+                                        ? [{ label: 'Progress', group: progressPhotos }]
+                                        : []),
+                                ].map(({ label, group }) => (
+                                    <div key={label} className="rounded-xl border border-slate-200 p-3">
+                                        <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                            Foto {label} ({group.length})
                                         </div>
-                                    ) : (
-                                        <div className="grid grid-cols-2 gap-2.5">
-                                            {beforePhotos.map((ph) => (
-                                                <div
-                                                    key={ph.id}
-                                                    className="overflow-hidden rounded-lg border border-slate-200"
-                                                >
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            const idx = photos.findIndex((item) => item.id === ph.id);
-                                                            setViewerState({ photos, index: idx >= 0 ? idx : 0 });
-                                                        }}
-                                                        className="group relative block w-full overflow-hidden"
+                                        {group.length === 0 ? (
+                                            <div className="flex h-48 items-center justify-center rounded-lg bg-slate-50 text-xs text-slate-400">
+                                                Belum ada foto {label}
+                                            </div>
+                                        ) : (
+                                            <div className="grid grid-cols-2 gap-2.5">
+                                                {group.map((ph) => (
+                                                    <div
+                                                        key={ph.id}
+                                                        className="overflow-hidden rounded-lg border border-slate-200"
                                                     >
-                                                        <img
-                                                            src={ph.imageUrl}
-                                                            alt={ph.caption || 'Foto Before'}
-                                                            className="h-40 w-full object-cover transition duration-300 group-hover:scale-105"
-                                                        />
-                                                        <span className="absolute right-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-0 transition group-hover:opacity-100">
-                                                            Zoom
-                                                        </span>
-                                                    </button>
-                                                    <div className="flex items-center justify-between gap-1 bg-white px-2 py-1.5 text-[11px]">
-                                                        <span className="truncate font-medium text-slate-700">
-                                                            {ph.bodyArea || 'Wajah'}
-                                                        </span>
-                                                        {!isFinalized && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => handleDeleteSavedPhoto(ph.id)}
-                                                                className="font-medium text-rose-600 hover:underline"
-                                                            >
-                                                                Hapus
-                                                            </button>
-                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const idx = photos.findIndex(
+                                                                    (item) => item.id === ph.id,
+                                                                );
+                                                                setViewerState({ photos, index: idx >= 0 ? idx : 0 });
+                                                            }}
+                                                            className="group relative block w-full overflow-hidden"
+                                                        >
+                                                            <img
+                                                                src={ph.imageUrl}
+                                                                alt={ph.caption || `Foto ${label}`}
+                                                                className="h-40 w-full object-cover transition duration-300 group-hover:scale-105"
+                                                            />
+                                                            <span className="absolute right-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-0 transition group-hover:opacity-100">
+                                                                Zoom
+                                                            </span>
+                                                        </button>
+                                                        <div className="flex items-center justify-between gap-1 bg-white px-2 py-1.5 text-[11px]">
+                                                            <span className="truncate font-medium text-slate-700">
+                                                                {ph.bodyArea || 'Wajah'}
+                                                            </span>
+                                                            {!isFinalized && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleDeleteSavedPhoto(ph.id)}
+                                                                    className="font-medium text-rose-600 hover:underline"
+                                                                >
+                                                                    Hapus
+                                                                </button>
+                                                            )}
+                                                        </div>
                                                     </div>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
-
-                                <div className="rounded-xl border border-slate-200 p-3">
-                                    <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-teal-700">
-                                        Foto After ({afterPhotos.length})
+                                                ))}
+                                            </div>
+                                        )}
                                     </div>
-                                    {afterPhotos.length === 0 ? (
-                                        <div className="flex h-48 items-center justify-center rounded-lg bg-slate-50 text-xs text-slate-400">
-                                            Belum ada foto After
-                                        </div>
-                                    ) : (
-                                        <div className="grid grid-cols-2 gap-2.5">
-                                            {afterPhotos.map((ph) => (
-                                                <div
-                                                    key={ph.id}
-                                                    className="overflow-hidden rounded-lg border border-slate-200"
-                                                >
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => {
-                                                            const idx = photos.findIndex((item) => item.id === ph.id);
-                                                            setViewerState({ photos, index: idx >= 0 ? idx : 0 });
-                                                        }}
-                                                        className="group relative block w-full overflow-hidden"
-                                                    >
-                                                        <img
-                                                            src={ph.imageUrl}
-                                                            alt={ph.caption || 'Foto After'}
-                                                            className="h-40 w-full object-cover transition duration-300 group-hover:scale-105"
-                                                        />
-                                                        <span className="absolute right-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-0 transition group-hover:opacity-100">
-                                                            Zoom
-                                                        </span>
-                                                    </button>
-                                                    <div className="flex items-center justify-between gap-1 bg-white px-2 py-1.5 text-[11px]">
-                                                        <span className="truncate font-medium text-slate-700">
-                                                            {ph.bodyArea || 'Wajah'}
-                                                        </span>
-                                                        {!isFinalized && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => handleDeleteSavedPhoto(ph.id)}
-                                                                className="font-medium text-rose-600 hover:underline"
-                                                            >
-                                                                Hapus
-                                                            </button>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
+                                ))}
                             </div>
                         </Card>
 

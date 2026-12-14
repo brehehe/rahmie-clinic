@@ -36,6 +36,7 @@ pub struct DepositTransaction {
     pub qty_delta: i32,
     pub balance_after: Decimal,
     pub payment_id: Option<Uuid>,
+    pub refund_id: Option<Uuid>,
     pub invoice_id: Option<Uuid>,
     pub created_by: Option<Uuid>,
     pub created_at: Timestamp,

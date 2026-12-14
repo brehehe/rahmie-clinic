@@ -55,14 +55,17 @@ pub async fn incomes(
         return Err(laravel::abort(403));
     }
 
-    let branch_id = active_branch_for_user(&session, &user);
-    if let Some(bid) = branch_id
-        && !user_has_branch_access(user.id, bid).await?
-    {
+    let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(403))?;
+    if !user_has_branch_access(user.id, branch_id).await? {
         return Err(laravel::abort(403));
     }
 
-    let data = list_incomes_data(branch_id, filters.search.as_deref(), filters.category_id.as_deref()).await?;
+    let data = list_incomes_data(
+        Some(branch_id),
+        filters.search.as_deref(),
+        filters.category_id.as_deref(),
+    )
+    .await?;
 
     Ok(inertia::render(
         "finance/Incomes",
@@ -120,15 +123,13 @@ pub async fn expenses(
         return Err(laravel::abort(403));
     }
 
-    let branch_id = active_branch_for_user(&session, &user);
-    if let Some(bid) = branch_id
-        && !user_has_branch_access(user.id, bid).await?
-    {
+    let branch_id = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(403))?;
+    if !user_has_branch_access(user.id, branch_id).await? {
         return Err(laravel::abort(403));
     }
 
     let data = list_expenses_data(
-        branch_id,
+        Some(branch_id),
         filters.search.as_deref(),
         filters.status.as_deref(),
         filters.category_id.as_deref(),

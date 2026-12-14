@@ -66,13 +66,13 @@ export default function StockAdjustmentCreate({
                 className="max-w-2xl space-y-4 rounded-xl border border-slate-200 bg-white p-5"
             >
                 <SelectSearch
-                    label="Gudang *"
+                    label="Gudang"
                     value={warehouseId}
                     onChange={setWarehouseId}
                     options={warehouses.map((w) => ({ value: w.id, label: w.name }))}
                 />
                 <SelectSearch
-                    label="Produk *"
+                    label="Produk"
                     value={productId}
                     onChange={setProductId}
                     options={products.map((p) => ({ value: p.id, label: `${p.sku} — ${p.name}` }))}

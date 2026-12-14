@@ -219,13 +219,13 @@ export default function HrSchedules({
             <Modal open={openCreate} onClose={() => setOpenCreate(false)} title="Tambah Jadwal Rutin Dokter" size="md">
                 <form onSubmit={handleCreate} className="space-y-3.5">
                     <SelectSearch
-                        label="Cabang *"
+                        label="Cabang"
                         value={branchId}
                         onChange={setBranchId}
                         options={branches.map((b) => ({ value: b.id, label: b.name }))}
                     />
                     <SelectSearch
-                        label="Dokter *"
+                        label="Dokter"
                         value={doctorId}
                         onChange={setDoctorId}
                         options={doctors.map((d) => ({ value: d.id, label: d.name }))}

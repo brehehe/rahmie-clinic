@@ -1,3 +1,4 @@
+use app::actions::clinical::{RegisterVisitInput, register_visit};
 use app::actions::pos::{PosInvoiceLineInput, create_pos_invoice, open_cashier_session};
 use app::models::{Branch, HandoverStatus, Invoice, InvoiceStatus, Payment, Treatment, User};
 use laravel::numeric::Decimal;
@@ -132,6 +133,21 @@ async fn pos_report_filters_jakarta_dates_and_branch_before_paginating() -> lara
             let company_id = branch.company_id;
             let branch_id = branch.id;
             let other_id = other_branch.id;
+            let visit = register_visit(RegisterVisitInput {
+                company_id,
+                branch,
+                actor_id: cashier.id,
+                patient_id: None,
+                new_patient_name: Some("Pasien Filter Billing".into()),
+                new_patient_phone: None,
+                new_patient_gender: None,
+                purpose: "doctor".into(),
+                poli_name: Some("Poli Uji Billing".into()),
+                source: "offline".into(),
+                consultant_id: None,
+                appointment_id: None,
+            })
+            .await?;
             laravel::db::query!(
                 "INSERT INTO invoices (id, company_id, branch_id, invoice_number, status,
                                        issued_at, created_at, grand_total, discount_total)
@@ -144,6 +160,15 @@ async fn pos_report_filters_jakarta_dates_and_branch_before_paginating() -> lara
                     ({branch_id}, 'POS-DATE-AFTER', 'issued', '2040-01-01 17:00:00', 10),
                     ({other_id}, 'POS-DATE-OTHER', 'voided', '2040-01-01 10:00:00', 10)
                  ) AS fixture(branch_id, number, status, issued_at, discount)"
+            )
+            .update()
+            .await?;
+            let visit_id = visit.id;
+            let patient_id = visit.patient_id;
+            laravel::db::query!(
+                "UPDATE invoices SET visit_id = {visit_id}, patient_id = {patient_id}
+                 WHERE branch_id = {branch_id} AND invoice_number LIKE 'POS-DATE-%'
+                   AND invoice_number <> 'POS-DATE-LAST'"
             )
             .update()
             .await?;
@@ -176,6 +201,34 @@ async fn pos_report_filters_jakarta_dates_and_branch_before_paginating() -> lara
         .assert_inertia()
         .has_count("invoices", 1)
         .equals("invoices.0.invoiceNumber", "POS-DATE-FIRST");
+
+    let billing_url = "/pos?start_date=2040-01-01&end_date=2040-01-01";
+    let visit_url = format!("{billing_url}&search=pasien+filter&status=issued&poli=Poli+Uji+Billing&source=visit");
+    app.get(&visit_url)
+        .acting_as(&cashier)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("invoices", 1)
+        .equals("invoices.0.invoiceNumber", "POS-DATE-FIRST")
+        .equals("invoices.0.poliName", "Poli Uji Billing")
+        .equals("filters.start_date", "2040-01-01");
+
+    app.get(format!("{visit_url}&page=2"))
+        .acting_as(&cashier)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("invoices", 0)
+        .equals("pagination.page", 2);
+
+    app.get(format!("{billing_url}&source=no_visit"))
+        .acting_as(&cashier)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("invoices", 1)
+        .equals("invoices.0.invoiceNumber", "POS-DATE-LAST");
 
     app.get("/pos/reports/data?start=2040-02-30")
         .acting_as(&cashier)

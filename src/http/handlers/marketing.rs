@@ -262,7 +262,10 @@ pub async fn member_discounts(Authenticated(user): Authenticated<User>) -> larav
 
     let company_id = resolve_company_id(&user).await?;
     let discounts = list_member_discounts_data(company_id).await?;
-    Ok(inertia::render("marketing/MemberDiscounts", props! { discounts }))
+    Ok(inertia::render(
+        "marketing/MemberDiscounts",
+        props! { discounts, checkoutEnabled => crate::support::promotions::member_discounts_enabled() },
+    ))
 }
 
 pub async fn store_member_discount(

@@ -10,7 +10,9 @@ import { Money } from '@/components/shared/money';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { formatRupiah, formatThousandsId, parseDigitsId } from '@/lib/formatters';
+import { CompoundFulfillmentForm } from './CompoundFulfillmentForm';
 import type { DirectSaleCatalogData, PharmacyOrderDetailData } from './types';
+import { VisitBillingPanel } from './VisitBillingPanel';
 
 interface EditableLine {
     product_id: string;
@@ -29,8 +31,15 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
     const [customerName, setCustomerName] = useState(order.customerName);
     const [customerPhone, setCustomerPhone] = useState(order.customerPhone ?? '');
     const [recommenderId, setRecommenderId] = useState(order.recommendedByEmployeeId ?? '');
+    const fixedItems = order.items.filter((item) => !item.productId);
+    const compounds = fixedItems.flatMap((item) => {
+        const prescription = order.prescriptionItems?.find((entry) => entry.id === item.prescriptionItemId);
+        return prescription?.isCompounded ? [{ item, prescription }] : [];
+    });
     const [lines, setLines] = useState<EditableLine[]>(
-        order.items.map((i) => ({ product_id: i.productId, unit_price: i.unitPrice, qty: i.qty })),
+        order.items
+            .filter((item) => item.productId)
+            .map((i) => ({ product_id: i.productId, unit_price: i.unitPrice, qty: i.qty })),
     );
     const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -38,7 +47,8 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
         () =>
             catalog.products.map((p) => ({
                 value: p.id,
-                label: `${p.name} — ${formatRupiah(p.sellPrice)}`,
+                label: p.name,
+                description: `${formatRupiah(p.sellPrice)} · Stok ${p.availableStock} ${p.unit}`,
                 keywords: `${p.sku} ${p.name}`,
             })),
         [catalog.products],
@@ -76,7 +86,7 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
     };
 
     const removeLine = (index: number) => {
-        if (lines.length <= 1) {
+        if (lines.length <= 1 && fixedItems.length === 0) {
             toast.error('Minimal 1 item', 'Order apotek harus memiliki minimal 1 item produk.');
             return;
         }
@@ -86,7 +96,10 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
     const handleSubmit = (e: FormEvent) => {
         e.preventDefault();
         if (!order.canEdit) {
-            toast.error('Tidak dapat diubah', 'Order yang sudah dibayar atau diserahkan tidak dapat diedit.');
+            toast.error(
+                'Tidak dapat diubah',
+                'Edit tersedia saat order menunggu pembayaran dan tagihan belum menerima pembayaran.',
+            );
             return;
         }
         if (!customerName.trim()) {
@@ -135,9 +148,15 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                 }
             />
 
+            {order.visitBilling && (
+                <div className="mb-6">
+                    <VisitBillingPanel billing={order.visitBilling} treatments={order.visitTreatments ?? []} />
+                </div>
+            )}
+
             {!order.canEdit ? (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">
-                    Order ini sudah berstatus <strong>{order.handoverStatus}</strong> sehingga tidak dapat diedit lagi.
+                    Edit tersedia saat order menunggu pembayaran dan tagihan belum menerima pembayaran.
                 </div>
             ) : (
                 <form onSubmit={handleSubmit} className="space-y-6">
@@ -171,7 +190,7 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
 
                     <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-sm">
                         <div className="mb-4 flex items-center justify-between">
-                            <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">Daftar Item</h2>
+                            <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">Item Apotek</h2>
                             <Button type="button" variant="secondary" size="sm" onClick={addLine}>
                                 <Icon name="plus" size={14} />
                                 Tambah Item
@@ -179,6 +198,20 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                         </div>
 
                         <div className="space-y-3">
+                            {fixedItems.map((item) => (
+                                <div
+                                    key={item.id}
+                                    className="flex flex-wrap justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                                >
+                                    <div>
+                                        <p className="font-medium">{item.productName}</p>
+                                        <p className="text-xs text-slate-600">Jumlah ditagihkan {item.qty}</p>
+                                    </div>
+                                    <span className="tabular-nums">
+                                        <Money amount={item.subtotal} />
+                                    </span>
+                                </div>
+                            ))}
                             {lines.map((line, index) => {
                                 return (
                                     <div
@@ -261,14 +294,14 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                         <div className="mt-5 flex items-center justify-between border-t border-[var(--color-border)] pt-4">
                             <div>
                                 <span className="text-sm font-medium text-[var(--color-text-secondary)]">
-                                    Estimasi Subtotal Baru
+                                    Estimasi Subtotal Apotek
                                 </span>
                                 <p className="text-xs text-[var(--color-text-secondary)]">
                                     Promo produk aktif dihitung ulang saat disimpan.
                                 </p>
                             </div>
                             <span className="text-lg font-bold tabular-nums text-[var(--color-primary)]">
-                                <Money amount={subtotal} />
+                                <Money amount={subtotal + fixedItems.reduce((sum, item) => sum + item.subtotal, 0)} />
                             </span>
                         </div>
                     </div>
@@ -279,6 +312,22 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                         submitting={isSubmitting}
                     />
                 </form>
+            )}
+            {order.canEdit && compounds.length > 0 && (
+                <section className="mt-6 space-y-3" aria-labelledby="compound-preparation-heading">
+                    <h2 id="compound-preparation-heading" className="text-sm font-semibold text-teal-800">
+                        Obat racikan ({compounds.length})
+                    </h2>
+                    {compounds.map(({ item, prescription }) => (
+                        <CompoundFulfillmentForm
+                            key={JSON.stringify([item.id, item.qty, item.ingredientPlan, item.preparationDetails])}
+                            orderId={order.id}
+                            item={item}
+                            prescription={prescription}
+                            options={productOptions}
+                        />
+                    ))}
+                </section>
             )}
         </AppShell>
     );

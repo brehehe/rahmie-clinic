@@ -134,3 +134,92 @@ pub fn resolve_discount(
         _ => (manual, None),
     }
 }
+
+pub struct MemberDiscountRule {
+    id: Uuid,
+    tier: String,
+    target_type: String,
+    discount_type: String,
+    value: Decimal,
+}
+
+pub fn member_discounts_enabled() -> bool {
+    laravel::config()
+        .section::<crate::config::features::Features>()
+        .member_discounts
+}
+
+pub async fn active_member_discount_rules(
+    company_id: Uuid,
+    patient_id: Option<Uuid>,
+    subtotal: &Decimal,
+) -> laravel::Result<Vec<MemberDiscountRule>> {
+    let Some(patient_id) = patient_id.filter(|_| member_discounts_enabled()) else {
+        return Ok(Vec::new());
+    };
+
+    db::query!(
+        "SELECT d.id, d.membership_tier, d.target_type, d.discount_type, d.discount_value
+         FROM patients p
+         JOIN member_tier_discounts d
+           ON d.company_id = p.company_id AND d.membership_tier = p.member_position
+         WHERE p.id = {patient_id} AND p.company_id = {company_id} AND p.deleted_at IS NULL
+           AND p.member_position IN ('anggota', 'keluarga', 'reseller')
+           AND d.is_active AND d.min_spend >= 0 AND d.min_spend <= {subtotal}
+           AND d.target_type IN ('all', 'product', 'treatment')
+           AND d.discount_value > 0
+           AND (d.discount_type = 'nominal' OR (d.discount_type = 'percent' AND d.discount_value <= 100))
+         ORDER BY d.id"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .map(|row| {
+        Ok(MemberDiscountRule {
+            id: row.try_get("id")?,
+            tier: row.try_get("membership_tier")?,
+            target_type: row.try_get("target_type")?,
+            discount_type: row.try_get("discount_type")?,
+            value: row.try_get("discount_value")?,
+        })
+    })
+    .collect()
+}
+
+pub fn resolve_member_discount<'a>(
+    rules: &'a [MemberDiscountRule],
+    item_type: &str,
+    qty: i32,
+    line_total: &Decimal,
+    existing_discount: &Decimal,
+) -> Option<(&'a MemberDiscountRule, Decimal)> {
+    let target = if item_type == "treatment" {
+        "treatment"
+    } else {
+        "product"
+    };
+    rules
+        .iter()
+        .filter(|rule| rule.target_type == "all" || rule.target_type == target)
+        .map(|rule| {
+            let amount = if rule.discount_type == "percent" {
+                (line_total.clone() * rule.value.clone() / Decimal::from(100)).round(2)
+            } else {
+                rule.value.clone() * Decimal::from(qty)
+            };
+            (rule, amount.min(line_total.clone()))
+        })
+        .filter(|(_, amount)| amount > existing_discount)
+        .max_by(|(_, left), (_, right)| left.cmp(right))
+}
+
+impl MemberDiscountRule {
+    pub fn snapshot(&self) -> (Uuid, String) {
+        let tier = match self.tier.as_str() {
+            "anggota" => "Anggota",
+            "keluarga" => "Keluarga",
+            _ => "Reseller",
+        };
+        (self.id, format!("Diskon {tier}"))
+    }
+}

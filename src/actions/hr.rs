@@ -110,7 +110,6 @@ pub struct UpdateEmployeeInput {
     pub department_id: Option<Uuid>,
     pub position_id: Option<Uuid>,
     pub is_active: bool,
-    pub role_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -180,12 +179,12 @@ pub struct SchedulesPageData {
     pub doctors: Vec<HrOption>,
 }
 
-pub async fn get_employee_catalog() -> laravel::Result<EmployeeCatalogData> {
+pub async fn get_employee_catalog(company_id: Uuid) -> laravel::Result<EmployeeCatalogData> {
     let (branch_rows, dept_rows, pos_rows, role_rows) = tokio::join!(
         async {
             db::query!(
                 "SELECT id::text AS id, name, code AS extra
-                 FROM branches WHERE is_active = TRUE AND deleted_at IS NULL ORDER BY code ASC, name ASC"
+                 FROM branches WHERE company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL ORDER BY code ASC, name ASC"
             )
             .select()
             .await
@@ -194,7 +193,7 @@ pub async fn get_employee_catalog() -> laravel::Result<EmployeeCatalogData> {
         async {
             db::query!(
                 "SELECT id::text AS id, name, NULL::text AS extra
-                 FROM departments WHERE is_active = TRUE AND deleted_at IS NULL ORDER BY name ASC"
+                 FROM departments WHERE company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL ORDER BY name ASC"
             )
             .select()
             .await
@@ -203,14 +202,14 @@ pub async fn get_employee_catalog() -> laravel::Result<EmployeeCatalogData> {
         async {
             db::query!(
                 "SELECT id::text AS id, name, department_id::text AS extra
-                 FROM positions WHERE is_active = TRUE AND deleted_at IS NULL ORDER BY name ASC"
+                 FROM positions WHERE company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL ORDER BY name ASC"
             )
             .select()
             .await
             .unwrap_or_default()
         },
         async {
-            db::query!("SELECT id::text AS id, name, code AS extra FROM roles ORDER BY name ASC")
+            db::query!("SELECT id::text AS id, name, code AS extra FROM roles WHERE company_id = {company_id} ORDER BY name ASC")
                 .select()
                 .await
                 .unwrap_or_default()
@@ -239,6 +238,7 @@ pub async fn get_employee_catalog() -> laravel::Result<EmployeeCatalogData> {
 }
 
 pub async fn list_employees_data(
+    company_id: Uuid,
     branch_id: Option<Uuid>,
     department_id: Option<Uuid>,
     status: Option<&str>,
@@ -272,7 +272,7 @@ pub async fn list_employees_data(
                  LEFT JOIN departments d ON d.id = e.department_id
                  LEFT JOIN positions pos ON pos.id = e.position_id
                  LEFT JOIN users u ON u.id = e.user_id
-                 WHERE e.deleted_at IS NULL
+                 WHERE e.company_id = {company_id} AND e.deleted_at IS NULL
                    AND ({branch_id}::uuid IS NULL OR e.branch_id = {branch_id})
                    AND ({department_id}::uuid IS NULL OR e.department_id = {department_id})
                    AND ({active_filter}::bool IS NULL OR e.is_active = {active_filter})
@@ -297,7 +297,7 @@ pub async fn list_employees_data(
                         COUNT(*) FILTER (WHERE user_id IS NOT NULL)::bigint AS with_account_count,
                         COUNT(*) FILTER (WHERE is_active = FALSE)::bigint AS inactive_count
                  FROM employees
-                 WHERE deleted_at IS NULL"
+                 WHERE company_id = {company_id} AND deleted_at IS NULL"
             )
             .select()
             .await
@@ -309,13 +309,14 @@ pub async fn list_employees_data(
                 "SELECT ur.user_id::text AS user_id, r.name AS role_name
                  FROM user_roles ur
                  INNER JOIN roles r ON r.id = ur.role_id
+                 WHERE r.company_id = {company_id}
                  ORDER BY r.name ASC"
             )
             .select()
             .await
             .unwrap_or_default()
         },
-        get_employee_catalog(),
+        get_employee_catalog(company_id),
     );
 
     let mut roles_by_user: HashMap<String, Vec<String>> = HashMap::new();
@@ -637,25 +638,12 @@ pub async fn update_employee_full(employee_id: Uuid, input: UpdateEmployeeInput)
                 tx,
                 "UPDATE users
                  SET name = {name},
-                     default_branch_id = {branch_id},
                      is_active = {is_active},
                      updated_at = {now}
                  WHERE id = {uid}"
             )
             .update()
             .await?;
-
-            if let Some(rid) = input.role_id {
-                db::query!(tx, "DELETE FROM user_roles WHERE user_id = {uid}")
-                    .update()
-                    .await?;
-                create!(UserRole {
-                    user_id: uid,
-                    role_id: rid,
-                    created_at: now.clone(),
-                })
-                .await?;
-            }
         }
 
         Ok(())
@@ -694,7 +682,7 @@ pub async fn toggle_employee_status(employee_id: Uuid) -> laravel::Result<()> {
     .await
 }
 
-pub async fn list_roles_and_users_data() -> laravel::Result<RolesPageData> {
+pub async fn list_roles_and_users_data(company_id: Uuid) -> laravel::Result<RolesPageData> {
     let (user_rows, ur_rows, ub_rows, role_rows, branch_rows) = tokio::join!(
         async {
             db::query!(
@@ -703,8 +691,8 @@ pub async fn list_roles_and_users_data() -> laravel::Result<RolesPageData> {
                         COALESCE(b.name, '-') AS default_branch_name,
                         u.is_active
                  FROM users u
-                 LEFT JOIN branches b ON b.id = u.default_branch_id
-                 WHERE u.deleted_at IS NULL
+                 LEFT JOIN branches b ON b.id = u.default_branch_id AND b.company_id = {company_id}
+                 WHERE u.company_id = {company_id} AND u.deleted_at IS NULL
                  ORDER BY u.name ASC
                  LIMIT 100"
             )
@@ -717,6 +705,8 @@ pub async fn list_roles_and_users_data() -> laravel::Result<RolesPageData> {
                 "SELECT ur.user_id::text AS user_id, r.id::text AS role_id, r.name AS role_name
                  FROM user_roles ur
                  INNER JOIN roles r ON r.id = ur.role_id
+                 JOIN users u ON u.id = ur.user_id AND u.company_id = r.company_id
+                 WHERE r.company_id = {company_id}
                  ORDER BY r.name ASC"
             )
             .select()
@@ -728,7 +718,8 @@ pub async fn list_roles_and_users_data() -> laravel::Result<RolesPageData> {
                 "SELECT ub.user_id::text AS user_id, b.id::text AS branch_id, b.name AS branch_name
                  FROM user_branches ub
                  INNER JOIN branches b ON b.id = ub.branch_id
-                 WHERE b.deleted_at IS NULL
+                 JOIN users u ON u.id = ub.user_id AND u.company_id = b.company_id
+                 WHERE b.company_id = {company_id} AND b.deleted_at IS NULL
                  ORDER BY ub.is_default DESC, b.name ASC"
             )
             .select()
@@ -741,6 +732,7 @@ pub async fn list_roles_and_users_data() -> laravel::Result<RolesPageData> {
                         (SELECT COUNT(*)::bigint FROM role_permissions rp WHERE rp.role_id = r.id) AS permission_count,
                         (SELECT COUNT(*)::bigint FROM user_roles ur WHERE ur.role_id = r.id) AS user_count
                  FROM roles r
+                 WHERE r.company_id = {company_id}
                  ORDER BY r.name ASC"
             )
             .select()
@@ -750,7 +742,7 @@ pub async fn list_roles_and_users_data() -> laravel::Result<RolesPageData> {
         async {
             db::query!(
                 "SELECT id::text AS id, name, code AS extra
-                 FROM branches WHERE is_active = TRUE AND deleted_at IS NULL ORDER BY code ASC, name ASC"
+                 FROM branches WHERE company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL ORDER BY code ASC, name ASC"
             )
             .select()
             .await
@@ -825,6 +817,7 @@ pub async fn list_roles_and_users_data() -> laravel::Result<RolesPageData> {
 }
 
 pub async fn update_user_access(
+    company_id: Uuid,
     target_user_id: Uuid,
     role_ids: Vec<Uuid>,
     branch_ids: Vec<Uuid>,
@@ -832,8 +825,27 @@ pub async fn update_user_access(
 ) -> laravel::Result<()> {
     let now = laravel::now();
     let effective_default = default_branch_id.or_else(|| branch_ids.first().copied());
+    if effective_default.is_some_and(|id| !branch_ids.contains(&id)) {
+        return Err(laravel::abort(422));
+    }
 
     db::transaction(async |tx| {
+        db::query!(tx, "SELECT id FROM users WHERE id = {target_user_id} AND company_id = {company_id} AND deleted_at IS NULL FOR UPDATE")
+            .scalar::<Uuid>().await?.ok_or_else(|| laravel::abort(404))?;
+        if !role_ids.is_empty() {
+            let count = db::query!(tx, "SELECT COUNT(*)::bigint FROM roles WHERE company_id = {company_id} AND id IN ({...role_ids})")
+                .scalar::<i64>().await?.unwrap_or_default();
+            if usize::try_from(count).ok() != Some(role_ids.len()) {
+                return Err(laravel::abort(422));
+            }
+        }
+        if !branch_ids.is_empty() {
+            let count = db::query!(tx, "SELECT COUNT(*)::bigint FROM branches WHERE company_id = {company_id} AND id IN ({...branch_ids}) AND is_active AND deleted_at IS NULL")
+                .scalar::<i64>().await?.unwrap_or_default();
+            if usize::try_from(count).ok() != Some(branch_ids.len()) {
+                return Err(laravel::abort(422));
+            }
+        }
         db::query!(tx, "DELETE FROM user_roles WHERE user_id = {target_user_id}")
             .update()
             .await?;
@@ -1148,9 +1160,9 @@ pub async fn toggle_branch_status(branch_id: Uuid) -> laravel::Result<()> {
     Ok(())
 }
 
-pub async fn list_role_permissions_matrix() -> laravel::Result<PermissionsMatrixData> {
+pub async fn list_role_permissions_matrix(company_id: Uuid) -> laravel::Result<PermissionsMatrixData> {
     let (roles_data, perm_rows, rp_rows) = tokio::join!(
-        list_roles_and_users_data(),
+        list_roles_and_users_data(company_id),
         async {
             db::query!(
                 "SELECT id::text AS id, code, module, description
@@ -1162,10 +1174,13 @@ pub async fn list_role_permissions_matrix() -> laravel::Result<PermissionsMatrix
             .unwrap_or_default()
         },
         async {
-            db::query!("SELECT role_id::text AS role_id, permission_id::text AS permission_id FROM role_permissions")
-                .select()
-                .await
-                .unwrap_or_default()
+            db::query!(
+                "SELECT rp.role_id::text AS role_id, rp.permission_id::text AS permission_id
+                 FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.company_id = {company_id}"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
         },
     );
 
@@ -1194,25 +1209,32 @@ pub async fn list_role_permissions_matrix() -> laravel::Result<PermissionsMatrix
     })
 }
 
-pub async fn toggle_role_permission(role_id: Uuid, permission_id: Uuid) -> laravel::Result<()> {
-    let exists: bool = db::query!(
-        "SELECT EXISTS(SELECT 1 FROM role_permissions WHERE role_id = {role_id} AND permission_id = {permission_id})"
-    )
-    .scalar()
-    .await?
-    .unwrap_or(false);
+pub async fn toggle_role_permission(company_id: Uuid, role_id: Uuid, permission_id: Uuid) -> laravel::Result<()> {
+    db::transaction(async |tx| {
+        db::query!(
+            tx,
+            "SELECT id FROM roles WHERE id = {role_id} AND company_id = {company_id} FOR UPDATE"
+        )
+        .scalar::<Uuid>()
+        .await?
+        .ok_or_else(|| laravel::abort(404))?;
 
-    if exists {
-        db::query!("DELETE FROM role_permissions WHERE role_id = {role_id} AND permission_id = {permission_id}")
+        let removed = db::query!(
+            tx,
+            "DELETE FROM role_permissions WHERE role_id = {role_id} AND permission_id = {permission_id} RETURNING id"
+        )
+        .delete_returning_as::<Uuid>()
+        .await?;
+        if removed.is_none() {
+            let id = laravel::str::uuid7();
+            db::query!(
+                tx,
+                "INSERT INTO role_permissions (id, role_id, permission_id) VALUES ({id}, {role_id}, {permission_id})"
+            )
             .update()
             .await?;
-    } else {
-        let id = laravel::str::uuid7();
-        db::query!(
-            "INSERT INTO role_permissions (id, role_id, permission_id) VALUES ({id}, {role_id}, {permission_id})"
-        )
-        .update()
-        .await?;
-    }
-    Ok(())
+        }
+        Ok(())
+    })
+    .await
 }

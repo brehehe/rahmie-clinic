@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::str::FromStr;
 
 use laravel::db;
 use laravel::model::create;
@@ -9,23 +8,47 @@ use laravel::time::{Timestamp, civil::Date, tz::Offset};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
+use crate::actions::clinical::{VisitBillingSummary, list_visit_billing_summaries};
 use crate::actions::document_sequences::next_document_number;
-use crate::models::{Branch, CashierSession, Deposit, Invoice, InvoiceItem, InvoiceStatus, Patient, ProductStock};
+use crate::models::{Branch, CashierSession, Deposit, Invoice, InvoiceItem, InvoiceStatus, Patient};
 use crate::support::document_number::DocumentType;
-use crate::support::promotions::{active_promotion_rules, resolve_discount};
+use crate::support::promotions::{
+    active_member_discount_rules, active_promotion_rules, resolve_discount, resolve_member_discount,
+};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PosInvoiceItemRow {
     pub id: String,
+    pub source_id: Uuid,
+    pub compound_quantity_limit: Option<i32>,
+    pub prescribed_quantity: Option<i32>,
+    pub invoice_number: String,
+    pub pharmacy_order_id: Option<Uuid>,
+    pub catalog_product_id: Option<Uuid>,
+    pub requires_prescription: bool,
     pub item_type: String,
     pub description: String,
     pub qty: i32,
     pub unit_price: f64,
     pub discount_amount: f64,
+    pub discount_label: Option<String>,
     pub line_total: f64,
     pub is_compounded: bool,
     pub detail_subtitle: Option<String>,
+    pub billing_note: Option<String>,
+    pub prescription_item: Option<PosPrescriptionItemSummary>,
+    pub ingredient_plan: Option<crate::actions::pharmacy::CompoundIngredientPlan>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PosPharmacyOrderEdit {
+    pub id: Uuid,
+    pub bill_number: String,
+    pub sale_type: String,
+    pub editable: bool,
+    pub prescription_confirmed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -48,6 +71,9 @@ pub struct PosDepositOption {
     pub label: String,
     pub service_type: String,
     pub balance: f64,
+    pub remaining_qty: i32,
+    pub planned_for_visit: bool,
+    pub planned_qty: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,12 +123,21 @@ pub struct PosTreatmentSummary {
     pub executor_name: Option<String>,
     pub instructions: Option<String>,
     pub subtotal: f64,
+    pub unit_price: f64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PosRewardOption {
+    pub balance: f64,
+    pub max_amount: f64,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PosInvoiceRow {
     pub id: String,
+    pub poli_name: Option<String>,
     pub invoice_number: String,
     pub patient_id: Option<String>,
     pub patient_name: String,
@@ -116,11 +151,16 @@ pub struct PosInvoiceRow {
     pub grand_total: f64,
     pub paid_amount: f64,
     pub remaining_amount: f64,
+    pub items_editable: bool,
     pub status: String,
     pub issued_at: String,
     pub items: Vec<PosInvoiceItemRow>,
+    pub related_invoice_items: Vec<PosInvoiceItemRow>,
+    pub pharmacy_orders: Vec<PosPharmacyOrderEdit>,
+    pub visit_billing: Option<VisitBillingSummary>,
     pub payments: Vec<PosPaymentRow>,
     pub deposits: Vec<PosDepositOption>,
+    pub reward: Option<PosRewardOption>,
     pub prescription: Option<PosPrescriptionSummary>,
     pub visit_treatments: Vec<PosTreatmentSummary>,
 }
@@ -132,6 +172,7 @@ pub struct PosSessionInfo {
     pub opened_at: String,
     pub opening_cash: f64,
     pub cash_collected: f64,
+    pub cash_refunded: f64,
     pub non_cash_collected: f64,
     pub expected_cash: f64,
 }
@@ -214,7 +255,6 @@ pub struct PosPagination {
     pub page: i64,
     pub per_page: i64,
     pub has_more: bool,
-    pub estimated_total: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -226,6 +266,7 @@ pub struct PosWorkspaceData {
     pub sessions_history: Vec<PosSessionHistoryRow>,
     pub catalog_items: Vec<PosCatalogItem>,
     pub patients: Vec<PosPatientOption>,
+    pub billing_polis: Vec<String>,
     pub method_recap: Vec<PosMethodRecapRow>,
     pub product_sales: Vec<PosProductSalesRow>,
     pub commissions: Vec<PosCommissionRow>,
@@ -252,6 +293,9 @@ pub async fn get_active_cashier_session(branch_id: Uuid, cashier_id: Uuid) -> la
 #[derive(db::FromRow)]
 struct PosWorkspaceInvoice {
     id: Uuid,
+    branch_id: Uuid,
+    poli_name: Option<String>,
+    company_id: Uuid,
     invoice_number: String,
     patient_id: Option<Uuid>,
     visit_id: Option<Uuid>,
@@ -265,88 +309,153 @@ struct PosWorkspaceInvoice {
     issued_at: Timestamp,
 }
 
+#[laravel::query]
+#[derive(Default)]
+pub struct PosFilters {
+    #[validate(max_length(255))]
+    pub search: Option<String>,
+    pub status: Option<String>,
+    pub start_date: Option<Date>,
+    pub end_date: Option<Date>,
+    #[validate(max_length(255))]
+    pub poli: Option<String>,
+    pub source: Option<String>,
+    pub page: Option<i64>,
+}
+
+fn billing_poli() -> db::Expr {
+    use crate::actions::visits_queue::default_poli_for_purpose;
+
+    let doctor = default_poli_for_purpose("doctor");
+    let treatment = default_poli_for_purpose("treatment");
+    let pharmacy = default_poli_for_purpose("pharmacy");
+    let general = default_poli_for_purpose("");
+    db::raw!(
+        "CASE WHEN visits.id IS NOT NULL THEN COALESCE(NULLIF(BTRIM(visits.poli_name), ''),
+            CASE visits.purpose WHEN 'doctor' THEN {doctor} WHEN 'treatment' THEN {treatment}
+                WHEN 'pharmacy' THEN {pharmacy} ELSE {general} END)
+         END"
+    )
+    .into()
+}
+
+fn pos_utc_midnight(date: Date) -> laravel::Result<laravel::time::civil::DateTime> {
+    date.in_tz("Asia/Jakarta")
+        .map(|zoned| Offset::UTC.to_datetime(zoned.timestamp()))
+        .map_err(|_| laravel::abort(422))
+}
+
 pub async fn get_pos_workspace_data(
     branch_id: Option<Uuid>,
     cashier_id: Uuid,
-    search: Option<&str>,
-    status_filter: Option<&str>,
-    page: i64,
+    filters: &PosFilters,
 ) -> laravel::Result<PosWorkspaceData> {
-    let page = page.max(1);
+    let page = filters.page.unwrap_or(1).max(1);
     let per_page: i64 = 25;
     let offset = (page - 1).saturating_mul(per_page);
     let fetch_limit = per_page + 1;
 
-    let branch_name = if let Some(bid) = branch_id {
-        Branch::query()
+    let (company_id, branch_name) = if let Some(bid) = branch_id {
+        let branch = Branch::query()
             .filter(Branch::id.eq(bid) & Branch::deleted_at.is_null())
             .first()
             .await?
-            .map(|b| format!("{} — {}", b.code, b.name))
-            .unwrap_or_else(|| "-".to_string())
+            .ok_or_else(|| laravel::abort(404))?;
+        (branch.company_id, format!("{} — {}", branch.code, branch.name))
     } else {
-        "Semua Cabang".to_string()
+        let company_id = crate::models::User::find_or_fail(cashier_id)
+            .await?
+            .company_id
+            .ok_or_else(|| laravel::abort(403))?;
+        (company_id, "Semua Cabang".to_string())
     };
 
-    let mut query = db::table("invoices").select([
-        "id",
-        "invoice_number",
-        "patient_id",
-        "visit_id",
-        "subtotal",
-        "discount_total",
-        "discount_reason",
-        "tax_total",
-        "grand_total",
-        "paid_amount",
-        "status",
-        "issued_at",
-    ]);
+    let mut query = db::table("invoices")
+        .left_join(
+            "visits",
+            db::col("visits.id").eq(db::col("invoices.visit_id"))
+                & db::col("visits.company_id").eq(db::col("invoices.company_id"))
+                & db::col("visits.branch_id").eq(db::col("invoices.branch_id")),
+        )
+        .select([
+            "invoices.id",
+            "invoices.company_id",
+            "invoices.branch_id",
+            "invoices.invoice_number",
+            "invoices.patient_id",
+            "invoices.visit_id",
+            "invoices.subtotal",
+            "invoices.discount_total",
+            "invoices.discount_reason",
+            "invoices.tax_total",
+            "invoices.grand_total",
+            "invoices.paid_amount",
+            "invoices.status",
+            "invoices.issued_at",
+        ])
+        .add_select([billing_poli().alias("poli_name")])
+        .filter(db::col("invoices.company_id").eq(company_id));
+    let mut poli_options = db::table("visits").filter(db::col("visits.company_id").eq(company_id));
     if let Some(bid) = branch_id {
-        query = query.filter(Invoice::branch_id.eq(bid));
+        query = query.filter(db::col("invoices.branch_id").eq(bid));
+        poli_options = poli_options.filter(db::col("visits.branch_id").eq(bid));
     }
-    if let Some(status) = status_filter
+
+    if let Some(status) = filters
+        .status
+        .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty() && *value != "all")
+        .filter(|s| !s.is_empty() && *s != "all")
     {
-        query = query.filter(Invoice::status.eq(status));
+        query = query.filter(db::col("invoices.status").eq(status));
     }
-    if let Some(search) = search.map(str::trim).filter(|value| !value.is_empty()) {
-        let pattern = format!("%{search}%");
-        let matching_patient_ids = db::table("patients")
-            .select(["id"])
-            .filter(
-                Patient::deleted_at.is_null() & (Patient::name.like(&pattern) | Patient::patient_code.like(&pattern)),
-            )
-            .limit(40)
-            .get::<Uuid>()
-            .await?;
-        let mut search_filter = Invoice::invoice_number.like(&pattern);
-        if !matching_patient_ids.is_empty() {
-            search_filter |= Invoice::patient_id.is_in(matching_patient_ids);
-        }
-        query = query.filter(search_filter);
+    if let Some(start) = filters.start_date {
+        query = query.filter(db::col("invoices.issued_at").ge(pos_utc_midnight(start)?));
+    }
+    if let Some(end) = filters.end_date {
+        let following_day = end.tomorrow().map_err(|_| laravel::abort(422))?;
+        query = query.filter(db::col("invoices.issued_at").lt(pos_utc_midnight(following_day)?));
+    }
+    if let Some(poli) = filters.poli.as_deref().map(str::trim).filter(|poli| !poli.is_empty()) {
+        query = query.filter(billing_poli().eq(poli));
+    }
+    query = match filters.source.as_deref() {
+        Some("visit") => query.filter(db::col("invoices.visit_id").is_not_null()),
+        Some("no_visit") => query.filter(db::col("invoices.visit_id").is_null()),
+        _ => query,
+    };
+    if let Some(search) = filters
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let patients = db::table("patients").select(["id"]).filter(
+            Patient::company_id.eq(company_id)
+                & Patient::deleted_at.is_null()
+                & (db::col("name").contains(search) | db::col("patient_code").contains(search)),
+        );
+        query = query.filter(
+            db::col("invoices.invoice_number").contains(search) | db::col("invoices.patient_id").is_in(patients),
+        );
     }
 
-    let mut all_invoices = query
-        .order_by(Invoice::created_at.desc())
-        .limit(fetch_limit as u64)
-        .offset(offset as u64)
-        .get::<PosWorkspaceInvoice>()
-        .await?;
-
+    let (all_invoices, billing_polis) = tokio::try_join!(
+        query
+            .order_by(db::col("invoices.created_at").desc())
+            .order_by(db::col("invoices.id").desc())
+            .limit(fetch_limit as u64)
+            .offset(offset as u64)
+            .get::<PosWorkspaceInvoice>(),
+        poli_options
+            .select([billing_poli().alias("poli_name")])
+            .distinct()
+            .order_by(db::col("poli_name").asc())
+            .get::<String>(),
+    )?;
+    let mut all_invoices = all_invoices;
     let has_more = all_invoices.len() as i64 > per_page;
-    if has_more {
-        all_invoices.truncate(per_page as usize);
-    }
-
-    let estimated_total: i64 =
-        db::query!("SELECT GREATEST(COALESCE(reltuples::bigint, 0), 0) FROM pg_class WHERE relname = 'invoices'")
-            .scalar()
-            .await
-            .unwrap_or(Some(0))
-            .unwrap_or(0)
-            .max(all_invoices.len() as i64);
+    all_invoices.truncate(per_page as usize);
 
     let mut waiting_count = 0usize;
     let mut partial_count = 0usize;
@@ -382,12 +491,14 @@ pub async fn get_pos_workspace_data(
         commissions,
         prescriptions_by_visit,
         treatments_by_visit,
+        billing_by_visit_res,
+        planned_deposits_by_visit,
     ) = tokio::join!(
         async {
             let mut map: HashMap<Uuid, Patient> = HashMap::new();
             if !patient_ids.is_empty() {
                 for p in Patient::query()
-                    .filter(Patient::id.is_in(patient_ids.clone()))
+                    .filter(Patient::company_id.eq(company_id) & Patient::id.is_in(patient_ids.clone()))
                     .get()
                     .await?
                 {
@@ -398,19 +509,33 @@ pub async fn get_pos_workspace_data(
         },
         async {
             let mut map: HashMap<Uuid, Vec<PosInvoiceItemRow>> = HashMap::new();
+            let mut visit_items: HashMap<Uuid, Vec<(Uuid, PosInvoiceItemRow)>> = HashMap::new();
+            let mut pharmacy_orders: HashMap<Uuid, Vec<PosPharmacyOrderEdit>> = HashMap::new();
             if !invoice_ids.is_empty() {
                 let rows = db::query!(
-                    "SELECT ii.id::text AS id,
+                    "SELECT ii.id::text AS id, ii.source_id, ii.billing_note,
+                            poi.ingredient_plan::text AS ingredient_plan, poi.ingredient_approved_by IS NOT NULL AS ingredient_approved,
+                            CASE WHEN poi.prescription_item_id IS NOT NULL THEN pri.qty END AS compound_quantity_limit,
+                            CASE WHEN poi.product_id IS NOT NULL THEN pri.qty END AS prescribed_quantity,
                             ii.invoice_id,
+                            inv.invoice_number, inv.visit_id, inv.status AS invoice_status,
+                            po.id AS pharmacy_order_id, po.bill_number AS pharmacy_bill_number, po.sale_type,
+                            (po.prescription_id IS NULL OR po.prescription_verified_by IS NOT NULL) AS prescription_confirmed,
+                            COALESCE(poi.product_id, catalog.id) AS catalog_product_id,
+                            COALESCE(catalog.requires_prescription, FALSE) AS requires_prescription,
+                            COALESCE(po.handover_status = 'waiting_payment' AND inv.status = 'issued'
+                                AND inv.paid_amount = 0, FALSE) AS pharmacy_order_editable,
                             ii.item_type,
                             ii.description,
                             ii.qty,
                             COALESCE(ii.unit_price, 0)::float8 AS unit_price,
-                            COALESCE(ii.discount_amount, 0)::float8 AS discount_amount,
+                            COALESCE(ii.discount_amount, 0)::float8 AS discount_amount, ii.promotion_name AS discount_label,
                             COALESCE(ii.line_total, 0)::float8 AS line_total,
                             tord.order_number AS trt_order_number,
                             toi.instructions AS trt_instructions,
                             exec_u.name AS trt_executor_name,
+                            pri.id::text AS rx_id, pri.product_name_snapshot AS rx_product_name,
+                            pri.qty AS rx_qty, pri.notes AS rx_item_notes,
                             COALESCE(pri.is_compounded, FALSE) AS rx_is_compounded,
                             pri.racikan_group AS rx_racikan_group,
                             pri.dosage_form AS rx_dosage_form,
@@ -421,6 +546,7 @@ pub async fn get_pos_workspace_data(
                             pri.dosage_instruction AS rx_dosage_instruction,
                             pri.ingredients_json::text AS rx_ingredients_json
                      FROM invoice_items ii
+                     JOIN invoices inv ON inv.id = ii.invoice_id
                      LEFT JOIN treatment_order_items toi
                             ON ii.item_type = 'treatment' AND toi.id = ii.source_id
                      LEFT JOIN treatment_orders tord
@@ -430,21 +556,34 @@ pub async fn get_pos_workspace_data(
                      LEFT JOIN pharmacy_order_items poi
                             ON ii.item_type = 'pharmacy' AND poi.id = ii.source_id
                      LEFT JOIN pharmacy_orders po
-                            ON po.id = poi.pharmacy_order_id
+                            ON po.id = poi.pharmacy_order_id AND po.branch_id = inv.branch_id
+                     LEFT JOIN products catalog ON catalog.id = CASE
+                        WHEN poi.id IS NOT NULL THEN poi.product_id
+                        WHEN ii.item_type IN ('product', 'pharmacy') THEN ii.source_id
+                     END AND catalog.company_id = inv.company_id
                      LEFT JOIN LATERAL (
-                         SELECT pi.*
-                         FROM prescription_items pi
-                         WHERE po.prescription_id IS NOT NULL
-                           AND pi.prescription_id = po.prescription_id
-                           AND (
-                               (poi.product_id IS NOT NULL AND pi.product_id = poi.product_id)
-                               OR pi.product_name_snapshot = poi.product_name_snapshot
-                               OR ii.description LIKE ('%' || pi.product_name_snapshot || '%')
-                           )
-                         ORDER BY CASE WHEN poi.product_id IS NOT NULL AND pi.product_id = poi.product_id THEN 0 ELSE 1 END ASC
-                         LIMIT 1
+                         SELECT matched.*
+                         FROM (
+                             SELECT pi.*, COUNT(*) OVER () AS match_count
+                             FROM prescription_items pi
+                             WHERE pi.prescription_id = po.prescription_id
+                               AND (
+                                   pi.id = poi.prescription_item_id
+                                   OR (poi.product_id IS NOT NULL AND NOT pi.is_compounded AND pi.product_id = poi.product_id)
+                               )
+                         ) matched
+                         WHERE matched.match_count = 1
                      ) pri ON TRUE
                      WHERE ii.invoice_id IN ({...invoice_ids})
+                        OR (
+                            inv.status IN ('issued', 'partially_paid', 'paid') AND EXISTS (
+                                SELECT 1 FROM invoices current_invoice
+                                WHERE current_invoice.id IN ({...invoice_ids})
+                                  AND current_invoice.visit_id = inv.visit_id
+                                  AND current_invoice.company_id = inv.company_id
+                                  AND current_invoice.branch_id = inv.branch_id
+                            )
+                        )
                      ORDER BY CASE
                                 WHEN ii.item_type = 'treatment' THEN 0
                                 WHEN ii.item_type = 'pharmacy' AND COALESCE(pri.is_compounded, FALSE) = FALSE THEN 1
@@ -454,13 +593,24 @@ pub async fn get_pos_workspace_data(
                               ii.id ASC"
                 )
                 .select()
-                .await
-                .unwrap_or_default();
+                .await?;
 
                 for row in rows {
                     let Ok(inv_id) = row.try_get::<Uuid>("invoice_id") else {
                         continue;
                     };
+                    if let Some(id) = row.try_get::<Option<Uuid>>("pharmacy_order_id")? {
+                        let orders = pharmacy_orders.entry(inv_id).or_default();
+                        if !orders.iter().any(|order| order.id == id) {
+                            orders.push(PosPharmacyOrderEdit {
+                                id,
+                                bill_number: row.try_get("pharmacy_bill_number")?,
+                                sale_type: row.try_get("sale_type")?,
+                                editable: row.try_get("pharmacy_order_editable")?,
+                                prescription_confirmed: row.try_get("prescription_confirmed")?,
+                            });
+                        }
+                    }
                     let item_type: String = row.try_get("item_type").unwrap_or_default();
                     let is_compounded: bool = row.try_get("rx_is_compounded").unwrap_or(false);
 
@@ -583,20 +733,73 @@ pub async fn get_pos_workspace_data(
                         None
                     };
 
-                    map.entry(inv_id).or_default().push(PosInvoiceItemRow {
+                    let prescription_item = if let Some(id) = row.try_get::<Option<String>>("rx_id")? {
+                        let raw_ingredients: Option<String> = row.try_get("rx_ingredients_json")?;
+                        Some(PosPrescriptionItemSummary {
+                            id,
+                            product_name: row.try_get("rx_product_name")?,
+                            qty: row.try_get("rx_qty")?,
+                            dosage_instruction: row
+                                .try_get::<Option<String>>("rx_dosage_instruction")?
+                                .unwrap_or_default(),
+                            notes: row.try_get("rx_item_notes")?,
+                            is_compounded,
+                            racikan_group: row.try_get("rx_racikan_group")?,
+                            dosage_form: row.try_get("rx_dosage_form")?,
+                            dose_per_unit: row.try_get("rx_dose_per_unit")?,
+                            frequency: row.try_get("rx_frequency")?,
+                            route: row.try_get("rx_route")?,
+                            duration_days: row.try_get("rx_duration_days")?,
+                            ingredients: raw_ingredients
+                                .as_deref()
+                                .and_then(|json| serde_json::from_str(json).ok())
+                                .unwrap_or_default(),
+                        })
+                    } else {
+                        None
+                    };
+
+                    let ingredient_plan = if let Some(plan) = row.try_get::<Option<String>>("ingredient_plan")? {
+                        Some(crate::actions::pharmacy::CompoundIngredientPlan {
+                            ingredients: serde_json::from_str(&plan)
+                                .map_err(|err| laravel::Error::msg(err.to_string()))?,
+                            approved: row.try_get("ingredient_approved")?,
+                        })
+                    } else {
+                        None
+                    };
+                    let item = PosInvoiceItemRow {
                         id: row.try_get("id").unwrap_or_default(),
+                        source_id: row.try_get("source_id")?,
+                        compound_quantity_limit: row.try_get("compound_quantity_limit")?,
+                        prescribed_quantity: row.try_get("prescribed_quantity")?,
+                        invoice_number: row.try_get("invoice_number")?,
+                        pharmacy_order_id: row.try_get("pharmacy_order_id")?,
+                        catalog_product_id: row.try_get("catalog_product_id")?,
+                        requires_prescription: row.try_get("requires_prescription")?,
                         item_type,
                         description: row.try_get("description").unwrap_or_default(),
                         qty: row.try_get("qty").unwrap_or(1),
                         unit_price: row.try_get("unit_price").unwrap_or(0.0),
                         discount_amount: row.try_get("discount_amount").unwrap_or(0.0),
+                        discount_label: row.try_get("discount_label").ok().flatten(),
                         line_total: row.try_get("line_total").unwrap_or(0.0),
                         is_compounded,
                         detail_subtitle,
-                    });
+                        billing_note: row.try_get("billing_note")?,
+                        prescription_item,
+                        ingredient_plan,
+                    };
+                    let status: String = row.try_get("invoice_status")?;
+                    if let Some(visit_id) = row.try_get::<Option<Uuid>>("visit_id")?
+                        && matches!(status.as_str(), "issued" | "partially_paid" | "paid")
+                    {
+                        visit_items.entry(visit_id).or_default().push((inv_id, item.clone()));
+                    }
+                    map.entry(inv_id).or_default().push(item);
                 }
             }
-            Ok::<_, laravel::Error>(map)
+            Ok::<_, laravel::Error>((map, visit_items, pharmacy_orders))
         },
         async {
             let mut map: HashMap<Uuid, Vec<PosPaymentRow>> = HashMap::new();
@@ -635,22 +838,34 @@ pub async fn get_pos_workspace_data(
             map
         },
         async {
-            let mut map: HashMap<Uuid, Vec<PosDepositOption>> = HashMap::new();
+            let mut map: HashMap<(Uuid, Uuid), Vec<PosDepositOption>> = HashMap::new();
             if !patient_ids.is_empty() {
-                for dep in Deposit::query()
-                    .filter(Deposit::patient_id.is_in(patient_ids.clone()))
+                let mut query = Deposit::query().filter(
+                    Deposit::company_id.eq(company_id)
+                        & Deposit::patient_id.is_in(patient_ids.clone())
+                        & Deposit::balance.gt(Decimal::from(0)),
+                );
+                if let Some(branch_id) = branch_id {
+                    query = query.filter(Deposit::branch_id.eq(branch_id));
+                }
+
+                for deposit in query
+                    .order_by(Deposit::label.asc())
+                    .order_by(Deposit::id.asc())
                     .get()
                     .await?
                 {
-                    let bal = d2f(&dep.balance);
-                    if bal > 0.0 {
-                        map.entry(dep.patient_id).or_default().push(PosDepositOption {
-                            id: dep.id.to_string(),
-                            label: dep.label,
-                            service_type: dep.service_type,
-                            balance: bal,
+                    map.entry((deposit.branch_id, deposit.patient_id))
+                        .or_default()
+                        .push(PosDepositOption {
+                            id: deposit.id.to_string(),
+                            label: deposit.label,
+                            service_type: deposit.service_type,
+                            balance: d2f(&deposit.balance),
+                            remaining_qty: deposit.remaining_qty,
+                            planned_for_visit: false,
+                            planned_qty: None,
                         });
-                    }
                 }
             }
             Ok::<_, laravel::Error>(map)
@@ -659,34 +874,15 @@ pub async fn get_pos_workspace_data(
             if let Some(bid) = branch_id
                 && let Some(sess) = get_active_cashier_session(bid, cashier_id).await?
             {
-                let sid = sess.id;
-                let totals = db::query!(
-                        "SELECT
-                            COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN amount ELSE 0 END), 0)::float8 AS cash_collected,
-                            COALESCE(SUM(CASE WHEN payment_method <> 'cash' THEN amount ELSE 0 END), 0)::float8 AS non_cash_collected
-                         FROM payments
-                         WHERE cashier_session_id = {sid}"
-                    )
-                    .select()
-                    .await
-                    .ok()
-                    .and_then(|rows| rows.into_iter().next());
-
-                let (cash_collected, non_cash_collected) = match totals {
-                    Some(r) => (
-                        r.try_get("cash_collected").unwrap_or(0.0),
-                        r.try_get("non_cash_collected").unwrap_or(0.0),
-                    ),
-                    None => (0.0, 0.0),
-                };
-                let opening_cash = d2f(&sess.opening_cash);
+                let totals = cashier_session_totals(sess.id).await?;
                 return Ok::<_, laravel::Error>(Some(PosSessionInfo {
                     id: sess.id.to_string(),
                     opened_at: sess.opened_at.to_string(),
-                    opening_cash,
-                    cash_collected,
-                    non_cash_collected,
-                    expected_cash: opening_cash + cash_collected,
+                    opening_cash: d2f(&sess.opening_cash),
+                    cash_collected: d2f(&totals.cash_collected),
+                    cash_refunded: d2f(&totals.cash_refunded),
+                    non_cash_collected: d2f(&totals.non_cash_collected),
+                    expected_cash: d2f(totals.expected_cash(sess.opening_cash)),
                 }));
             }
             Ok::<_, laravel::Error>(None)
@@ -732,12 +928,17 @@ pub async fn get_pos_workspace_data(
                         COALESCE(ps.total_stock, 0)::int4 AS stock
                  FROM products p
                  LEFT JOIN (
-                     SELECT product_id,
-                            SUM(GREATEST(on_hand_qty - reserved_qty - quarantined_qty, 0))::int4 AS total_stock
-                     FROM product_stocks
-                     GROUP BY product_id
+                     SELECT ps.product_id,
+                            SUM(GREATEST(ps.on_hand_qty - ps.reserved_qty - ps.quarantined_qty, 0))::int4 AS total_stock
+                     FROM product_stocks ps
+                     JOIN warehouses w ON w.id = ps.warehouse_id
+                     LEFT JOIN product_batches pb ON pb.id = ps.product_batch_id
+                     WHERE w.company_id = {company_id} AND w.is_active AND w.deleted_at IS NULL
+                       AND ({branch_id}::uuid IS NULL OR w.branch_id = {branch_id})
+                       AND (pb.expired_date IS NULL OR pb.expired_date >= CURRENT_DATE)
+                     GROUP BY ps.product_id
                  ) ps ON ps.product_id = p.id
-                 WHERE p.is_active = TRUE AND p.deleted_at IS NULL
+                 WHERE p.company_id = {company_id} AND p.is_active = TRUE AND p.deleted_at IS NULL
                  ORDER BY p.name ASC
                  LIMIT 100"
             )
@@ -749,7 +950,7 @@ pub async fn get_pos_workspace_data(
             db::query!(
                 "SELECT id::text AS id, code, name, COALESCE(base_price, 0)::float8 AS base_price
                  FROM treatments
-                 WHERE is_active = TRUE AND deleted_at IS NULL
+                 WHERE company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL
                  ORDER BY name ASC
                  LIMIT 100"
             )
@@ -759,7 +960,7 @@ pub async fn get_pos_workspace_data(
         },
         async {
             Patient::query()
-                .filter(Patient::deleted_at.is_null())
+                .filter(Patient::company_id.eq(company_id) & Patient::deleted_at.is_null())
                 .order_by(Patient::name.asc())
                 .limit(100)
                 .get()
@@ -820,7 +1021,7 @@ pub async fn get_pos_workspace_data(
                      FROM prescriptions pr
                      LEFT JOIN users u ON u.id = pr.doctor_id
                      INNER JOIN prescription_items pi ON pi.prescription_id = pr.id
-                     WHERE pr.visit_id IN ({...visit_ids})
+                     WHERE pr.visit_id IN ({...visit_ids}) AND pr.status NOT IN ('draft', 'cancelled')
                      ORDER BY pr.submitted_at DESC, pi.is_compounded ASC, pi.racikan_group ASC NULLS LAST, pi.id ASC"
                 )
                 .select()
@@ -872,17 +1073,24 @@ pub async fn get_pos_workspace_data(
                     "SELECT tord.visit_id, tord.order_number, toi.id::text AS item_id,
                             t.name AS treatment_name, toi.qty, toi.status,
                             exec_u.name AS executor_name, toi.instructions,
+                            toi.unit_price_snapshot::float8 AS unit_price,
                             COALESCE(toi.subtotal, 0)::float8 AS subtotal
                      FROM treatment_orders tord
                      INNER JOIN treatment_order_items toi ON toi.treatment_order_id = tord.id
                      INNER JOIN treatments t ON t.id = toi.treatment_id
                      LEFT JOIN users exec_u ON exec_u.id = toi.assigned_executor_id
                      WHERE tord.visit_id IN ({...visit_ids})
+                       AND tord.status NOT IN ('draft', 'cancelled') AND toi.status <> 'cancelled'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
+                           WHERE ii.item_type = 'treatment' AND ii.source_id = toi.id
+                             AND i.visit_id = tord.visit_id AND i.branch_id = tord.branch_id
+                             AND i.company_id = {company_id} AND i.status NOT IN ('draft', 'voided')
+                       )
                      ORDER BY tord.created_at ASC, toi.id ASC"
                 )
                 .select()
-                .await
-                .unwrap_or_default();
+                .await?;
 
                 for row in trt_rows {
                     let Ok(vid) = row.try_get::<Uuid>("visit_id") else {
@@ -897,18 +1105,65 @@ pub async fn get_pos_workspace_data(
                         executor_name: row.try_get::<Option<String>>("executor_name").ok().flatten(),
                         instructions: row.try_get::<Option<String>>("instructions").ok().flatten(),
                         subtotal: row.try_get("subtotal").unwrap_or(0.0),
+                        unit_price: row.try_get("unit_price")?,
                     });
                 }
             }
-            trt_map
+            Ok::<_, laravel::Error>(trt_map)
+        },
+        list_visit_billing_summaries(company_id, branch_id, &visit_ids),
+        async {
+            let mut map: HashMap<Uuid, HashMap<String, i32>> = HashMap::new();
+            if !visit_ids.is_empty() {
+                let rows = db::query!(
+                    "SELECT visit_id, deposit_id::text AS deposit_id, planned_qty
+                     FROM visit_planned_deposits
+                     WHERE visit_id IN ({...visit_ids})"
+                )
+                .select()
+                .await
+                .unwrap_or_default();
+                for row in rows {
+                    if let (Ok(vid), Ok(did)) = (row.try_get::<Uuid>("visit_id"), row.try_get::<String>("deposit_id")) {
+                        let qty = row.try_get::<i32>("planned_qty").unwrap_or(1).max(1);
+                        map.entry(vid).or_default().insert(did, qty);
+                    }
+                }
+            }
+            map
         },
     );
 
     let patient_map = patient_map_res?;
-    let mut items_by_invoice = items_by_invoice_res?;
+    let (mut items_by_invoice, items_by_visit, mut pharmacy_orders_by_invoice) = items_by_invoice_res?;
+    let billing_by_visit = billing_by_visit_res?;
+    let treatments_by_visit = treatments_by_visit?;
     let mut payments_by_invoice = payments_by_invoice_res;
     let deposits_by_patient = deposits_by_patient_res?;
     let active_session = active_session_res?;
+
+    let reward_percent = crate::actions::patients::member_reward_redemption_percent();
+    let mut reward_used = HashMap::new();
+    if reward_percent.is_some() && !invoice_ids.is_empty() {
+        let rows = db::query!(
+            "SELECT i.id, COALESCE(SUM(a.allocated_amount) FILTER (
+                 WHERE p.payment_method = 'reward' AND p.status = 'succeeded'
+             ), 0) AS used
+             FROM invoices i
+             LEFT JOIN payment_allocations a ON a.invoice_id = i.id
+             LEFT JOIN payments p ON p.id = a.payment_id
+             WHERE i.id IN ({...invoice_ids}) AND i.status IN ('issued', 'partially_paid')
+               AND NOT EXISTS (
+                   SELECT 1 FROM refunds r WHERE r.invoice_id = i.id AND r.status IN ('approved', 'processing', 'completed')
+               )
+             GROUP BY i.id"
+        )
+        .select()
+        .await?;
+        for row in rows {
+            reward_used.insert(row.try_get::<Uuid>("id")?, row.try_get::<Decimal>("used")?);
+        }
+    }
 
     let mut invoices = Vec::with_capacity(all_invoices.len());
     for inv in all_invoices {
@@ -921,16 +1176,40 @@ pub async fn get_pos_workspace_data(
 
         let grand_total = d2f(&inv.grand_total);
         let paid_amount = d2f(&inv.paid_amount);
-        let remaining_amount = (grand_total - paid_amount).max(0.0);
+        let remaining_amount = d2f(&(inv.grand_total.clone() - inv.paid_amount.clone()).max(Decimal::from(0)));
+        let reward = reward_percent
+            .as_ref()
+            .zip(reward_used.remove(&inv.id))
+            .zip(patient.filter(|p| p.company_id == inv.company_id && p.deleted_at.is_none()))
+            .map(|((percent, used), patient)| PosRewardOption {
+                balance: d2f(&patient.reward_balance),
+                max_amount: d2f(&crate::actions::patients::reward_redemption_available(
+                    &inv.grand_total,
+                    &inv.paid_amount,
+                    percent,
+                    patient.reward_balance.clone(),
+                    used,
+                )),
+            });
         let prescription = inv.visit_id.and_then(|vid| prescriptions_by_visit.get(&vid).cloned());
         let visit_treatments = inv
             .visit_id
             .and_then(|vid| treatments_by_visit.get(&vid).cloned())
             .unwrap_or_default();
+        let related_invoice_items = inv
+            .visit_id
+            .and_then(|vid| items_by_visit.get(&vid))
+            .into_iter()
+            .flatten()
+            .filter(|(invoice_id, _)| *invoice_id != inv.id)
+            .map(|(_, item)| item.clone())
+            .collect();
 
+        let pharmacy_orders = pharmacy_orders_by_invoice.remove(&inv.id).unwrap_or_default();
         invoices.push(PosInvoiceRow {
             id: inv.id.to_string(),
             invoice_number: inv.invoice_number,
+            poli_name: inv.poli_name,
             patient_id: inv.patient_id.map(|id| id.to_string()),
             patient_name,
             patient_code,
@@ -942,14 +1221,35 @@ pub async fn get_pos_workspace_data(
             grand_total,
             paid_amount,
             remaining_amount,
+            items_editable: inv.visit_id.is_none()
+                && pharmacy_orders.is_empty()
+                && matches!(inv.status.as_str(), "draft" | "issued")
+                && inv.paid_amount == Decimal::from(0),
             status: inv.status,
             issued_at: inv.issued_at.to_string(),
             items: items_by_invoice.remove(&inv.id).unwrap_or_default(),
+            related_invoice_items,
+            pharmacy_orders,
+            visit_billing: inv.visit_id.and_then(|vid| billing_by_visit.get(&vid).cloned()),
             payments: payments_by_invoice.remove(&inv.id).unwrap_or_default(),
-            deposits: inv
-                .patient_id
-                .and_then(|pid| deposits_by_patient.get(&pid).cloned())
-                .unwrap_or_default(),
+            deposits: {
+                let planned_ids = inv.visit_id.and_then(|vid| planned_deposits_by_visit.get(&vid));
+                let mut list = inv
+                    .patient_id
+                    .and_then(|pid| deposits_by_patient.get(&(inv.branch_id, pid)).cloned())
+                    .unwrap_or_default();
+                if let Some(planned_map) = planned_ids {
+                    for d in &mut list {
+                        if let Some(&qty) = planned_map.get(&d.id) {
+                            d.planned_for_visit = true;
+                            d.planned_qty = Some(qty);
+                        }
+                    }
+                    list.sort_by_key(|d| !d.planned_for_visit);
+                }
+                list
+            },
+            reward,
             prescription,
             visit_treatments,
         });
@@ -1029,12 +1329,12 @@ pub async fn get_pos_workspace_data(
             page,
             per_page,
             has_more,
-            estimated_total,
         },
         active_session,
         sessions_history,
         catalog_items,
         patients,
+        billing_polis,
         method_recap,
         product_sales,
         commissions,
@@ -1088,6 +1388,44 @@ pub async fn open_cashier_session(
     Ok(sess)
 }
 
+struct CashierSessionTotals {
+    cash_collected: Decimal,
+    non_cash_collected: Decimal,
+    cash_refunded: Decimal,
+}
+
+impl CashierSessionTotals {
+    fn expected_cash(&self, opening_cash: Decimal) -> Decimal {
+        opening_cash + self.cash_collected.clone() - self.cash_refunded.clone()
+    }
+}
+
+async fn cashier_session_totals(session_id: Uuid) -> laravel::Result<CashierSessionTotals> {
+    let row = db::query!(
+        "SELECT
+             COALESCE(SUM(amount) FILTER (WHERE payment_method = 'cash'), 0) AS cash_collected,
+             COALESCE(SUM(amount) FILTER (WHERE payment_method NOT IN ('cash', 'reward', 'deposit')), 0) AS non_cash_collected,
+             (SELECT COALESCE(SUM(amount), 0)
+              FROM refunds
+              WHERE cashier_session_id = {session_id}
+                AND payment_method = 'cash'
+                AND status IN ('approved', 'processing', 'completed')) AS cash_refunded
+         FROM payments
+         WHERE cashier_session_id = {session_id}"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| laravel::abort(500))?;
+
+    Ok(CashierSessionTotals {
+        cash_collected: row.try_get("cash_collected")?,
+        non_cash_collected: row.try_get("non_cash_collected")?,
+        cash_refunded: row.try_get("cash_refunded")?,
+    })
+}
+
 pub async fn close_cashier_session(
     session_id: Uuid,
     branch_id: Uuid,
@@ -1109,39 +1447,9 @@ pub async fn close_cashier_session(
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
-    let cash_collected: f64 = db::query!(
-        "SELECT COALESCE(SUM(amount), 0)::float8
-         FROM payments
-         WHERE cashier_session_id = {session_id}
-           AND payment_method = 'cash'"
-    )
-    .scalar::<f64>()
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or(0.0);
-
-    // Cash handed back to customers during this shift leaves the drawer, so it must reduce the
-    // expected amount. Without this every shift with a refund closes with a fake shortfall.
-    let cash_refunded: f64 = db::query!(
-        "SELECT COALESCE(SUM(amount), 0)::float8
-         FROM refunds
-         WHERE cashier_session_id = {session_id}
-           AND payment_method = 'cash'
-           AND status IN ('approved', 'processing', 'completed')"
-    )
-    .scalar::<f64>()
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or(0.0);
-
-    let expected_f = d2f(&sess.opening_cash) + cash_collected - cash_refunded;
-    let actual_f = d2f(&actual_cash);
-    let variance_f = actual_f - expected_f;
-
-    let expected_dec = Decimal::from_str(&format!("{expected_f:.2}")).unwrap_or_else(|_| Decimal::from(0));
-    let variance_dec = Decimal::from_str(&format!("{variance_f:.2}")).unwrap_or_else(|_| Decimal::from(0));
+    let totals = cashier_session_totals(session_id).await?;
+    let expected_dec = totals.expected_cash(sess.opening_cash);
+    let variance_dec = actual_cash.clone() - expected_dec.clone();
     let now = Timestamp::now();
     let clean_reason = variance_reason.filter(|r| !r.trim().is_empty());
 
@@ -1204,6 +1512,7 @@ struct PricedLine {
     net_total: Decimal,
     /// The promotion that produced the discount, when it beat the cashier's manual discount.
     promotion_item_id: Option<Uuid>,
+    member_discount_id: Option<Uuid>,
     promotion_name: Option<String>,
     /// The cashier's stated reason, kept only when the manual discount was the one applied. A
     /// promotion explains itself; a reason typed next to a promotion that won would be misleading.
@@ -1247,15 +1556,16 @@ fn qty_decimal(qty: i32) -> Decimal {
 /// Unknown sources are rejected instead of trusting a client-supplied price.
 async fn resolve_priced_lines(
     company_id: Uuid,
-    branch_id: Uuid,
+    patient_id: Option<Uuid>,
     items: &[PosInvoiceLineInput],
+    unit_prices: &[Decimal],
 ) -> laravel::Result<Vec<PricedLine>> {
     let mut resolved = Vec::with_capacity(items.len());
     // Loaded once per checkout, not per line: a cart of 20 items should not run 20 identical
     // promotion queries.
     let promotions = active_promotion_rules(company_id).await?;
 
-    for line in items {
+    for (index, line) in items.iter().enumerate() {
         if line.qty <= 0 {
             return Err(laravel::abort(422));
         }
@@ -1288,7 +1598,10 @@ async fn resolve_priced_lines(
             _ => return Err(laravel::abort(422)),
         };
 
-        let _ = branch_id;
+        let unit_price = unit_prices.get(index).map_or(unit_price, |price| price.round(2));
+        if unit_price < Decimal::from(0) {
+            return Err(laravel::abort(422));
+        }
         let line_total = unit_price.clone() * qty_decimal(line.qty);
         // A discount can never turn a line negative.
         let manual_discount = line
@@ -1327,43 +1640,47 @@ async fn resolve_priced_lines(
                 None
             },
             promotion_item_id: promotion.as_ref().map(|p| p.promotion_item_id),
+            member_discount_id: None,
             promotion_name: promotion.map(|p| p.promotion_name),
         });
+    }
+
+    let subtotal: Decimal = resolved.iter().map(|line| line.line_total.clone()).sum();
+    let rules = active_member_discount_rules(company_id, patient_id, &subtotal).await?;
+    for line in &mut resolved {
+        if let Some((rule, discount)) = resolve_member_discount(
+            &rules,
+            &line.item_type,
+            line.qty,
+            &line.line_total,
+            &line.discount_amount,
+        ) {
+            let (id, label) = rule.snapshot();
+            line.member_discount_id = Some(id);
+            line.promotion_item_id = None;
+            line.promotion_name = Some(label);
+            line.discount_reason = None;
+            line.net_total = line.line_total.clone() - discount.clone();
+            line.discount_amount = discount;
+        }
+    }
+    if resolved.iter().any(|line| line.member_discount_id.is_some())
+        && resolved.iter().all(|line| line.net_total == Decimal::from(0))
+    {
+        return Err(laravel::abort(422));
     }
 
     Ok(resolved)
 }
 
-async fn validate_pos_invoice_stock(items: &[PosInvoiceLineInput]) -> laravel::Result<()> {
-    let mut requested_by_product: HashMap<Uuid, i32> = HashMap::new();
+async fn validate_pos_invoice_stock(branch_id: Uuid, items: &[PosInvoiceLineInput]) -> laravel::Result<()> {
+    let mut requested_by_product = HashMap::new();
     for line in items {
-        if line.item_type == "pharmacy" {
+        if matches!(line.item_type.as_str(), "pharmacy" | "product") && line.qty > 0 {
             *requested_by_product.entry(line.source_id).or_insert(0) += line.qty;
         }
     }
-    if requested_by_product.is_empty() {
-        return Ok(());
-    }
-
-    let product_ids: Vec<Uuid> = requested_by_product.keys().copied().collect();
-    let stocks = ProductStock::query()
-        .filter(ProductStock::product_id.is_in(product_ids))
-        .get()
-        .await?;
-
-    let mut avail_by_product: HashMap<Uuid, i32> = HashMap::new();
-    for st in stocks {
-        let avail = (st.on_hand_qty - st.reserved_qty - st.quarantined_qty).max(0);
-        *avail_by_product.entry(st.product_id).or_insert(0) += avail;
-    }
-
-    for (pid, req_qty) in requested_by_product {
-        let avail = *avail_by_product.get(&pid).unwrap_or(&0);
-        if req_qty > avail {
-            return Err(laravel::abort(422));
-        }
-    }
-    Ok(())
+    crate::actions::pharmacy_pos::validate_branch_sale_stock(branch_id, requested_by_product).await
 }
 
 pub async fn create_pos_invoice(
@@ -1375,7 +1692,7 @@ pub async fn create_pos_invoice(
     if items.is_empty() {
         return Err(laravel::abort(422));
     }
-    validate_pos_invoice_stock(&items).await?;
+    validate_pos_invoice_stock(branch_id, &items).await?;
 
     let branch = Branch::query()
         .filter(Branch::id.eq(branch_id) & Branch::deleted_at.is_null())
@@ -1383,7 +1700,11 @@ pub async fn create_pos_invoice(
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
-    let priced = resolve_priced_lines(branch.company_id, branch.id, &items).await?;
+    if let Some(patient_id) = patient_id {
+        crate::actions::patients::require_company_patient(branch.company_id, patient_id).await?;
+    }
+
+    let priced = resolve_priced_lines(branch.company_id, patient_id, &items, &[]).await?;
     let (period_year, period_month) =
         crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
 
@@ -1438,6 +1759,7 @@ pub async fn create_pos_invoice(
                 discount_amount: line.discount_amount,
                 line_total: line.net_total,
                 promotion_item_id: line.promotion_item_id,
+                member_discount_id: line.member_discount_id,
                 promotion_name: line.promotion_name,
             })
             .await?;
@@ -1466,23 +1788,442 @@ pub async fn create_pos_invoice(
     Ok(invoice)
 }
 
+pub async fn include_visit_treatments(invoice: &Invoice, actor_id: Uuid) -> laravel::Result<()> {
+    let visit_id = invoice.visit_id.ok_or_else(|| laravel::abort(404))?;
+    let invoice_id = invoice.id;
+    let branch_id = invoice.branch_id;
+    let source_ids = db::transaction(async |tx| {
+        crate::actions::clinical::lock_visit(visit_id).await?;
+        db::query!(tx, "SELECT id FROM invoices WHERE id = {invoice_id} FOR UPDATE")
+            .scalar::<Uuid>()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+        let mut invoice = Invoice::find_or_fail(invoice_id).await?;
+        if invoice.status != InvoiceStatus::Issued.as_str() || invoice.paid_amount != Decimal::from(0) {
+            return Err(laravel::abort(409));
+        }
+        let source_ids = db::query!(
+            tx,
+            "SELECT toi.id FROM treatment_order_items toi
+             JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
+             WHERE tord.visit_id = {visit_id} AND tord.branch_id = {branch_id}
+               AND tord.status NOT IN ('draft', 'cancelled') AND toi.status <> 'cancelled'
+               AND NOT EXISTS (
+                   SELECT 1 FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
+                   WHERE ii.item_type = 'treatment' AND ii.source_id = toi.id
+                     AND i.visit_id = {visit_id} AND i.branch_id = {branch_id}
+                     AND i.status NOT IN ('draft', 'voided')
+               ) ORDER BY toi.id"
+        )
+        .select()
+        .await?
+        .into_iter()
+        .map(|row| row.try_get::<Uuid>("id"))
+        .collect::<Result<Vec<_>, _>>()?;
+        if !source_ids.is_empty() {
+            let items = crate::models::TreatmentOrderItem::query()
+                .filter(crate::models::TreatmentOrderItem::id.is_in(source_ids.clone()))
+                .get()
+                .await?;
+            Box::pin(crate::actions::pharmacy_pos::append_visit_treatments(
+                &mut invoice,
+                items,
+                crate::actions::pharmacy_pos::TreatmentBillingPrice::CurrentPromotions,
+            ))
+            .await?;
+        }
+        Ok(source_ids)
+    })
+    .await?;
+    if !source_ids.is_empty() {
+        let _ = record_audit_log(AuditEntry {
+            company_id: Some(invoice.company_id),
+            branch_id: Some(branch_id),
+            actor_id: Some(actor_id),
+            action: "pos.invoice.visit_treatments_included".into(),
+            resource_type: "invoice".into(),
+            resource_id: Some(invoice_id),
+            request_id: None,
+            before_data: None,
+            after_data: Some(serde_json::json!({ "treatment_item_ids": source_ids })),
+            ip_address: None,
+            user_agent: None,
+            reason: None,
+        })
+        .await;
+    }
+    Ok(())
+}
+
+pub async fn revise_invoice_line(
+    invoice: &Invoice,
+    item_id: Option<Uuid>,
+    product_id: Option<Uuid>,
+    qty: i32,
+    unit_price: Decimal,
+    description_override: Option<String>,
+    billing_detail: Option<Option<String>>,
+    preparation: Option<crate::actions::pharmacy::CompoundPreparationChange>,
+    actor_id: Uuid,
+) -> laravel::Result<()> {
+    if qty <= 0 || unit_price < Decimal::from(0) {
+        return Err(laravel::abort(422));
+    }
+    let invoice_id = invoice.id;
+    let visit_id = invoice.visit_id;
+    let branch_id = invoice.branch_id;
+    db::transaction(async |tx| {
+        if let Some(visit_id) = visit_id {
+            crate::actions::clinical::lock_visit(visit_id).await?;
+        }
+        db::query!(tx, "SELECT id FROM invoices WHERE id = {invoice_id} FOR UPDATE")
+            .scalar::<Uuid>().await?.ok_or_else(|| laravel::abort(404))?;
+        let mut invoice = Invoice::find_or_fail(invoice_id).await?;
+        if !matches!(invoice.status.as_str(), "issued" | "draft") || invoice.paid_amount != Decimal::from(0) {
+            return Err(laravel::abort(409));
+        }
+
+        let adding_product = item_id.is_none();
+        let existing = if let Some(id) = item_id {
+            Some(InvoiceItem::query()
+                .filter(InvoiceItem::id.eq(id) & InvoiceItem::invoice_id.eq(invoice_id))
+                .first().await?.ok_or_else(|| laravel::abort(404))?)
+        } else if let Some(product_id) = product_id {
+            InvoiceItem::query()
+                .filter(InvoiceItem::invoice_id.eq(invoice_id) & InvoiceItem::source_id.eq(product_id)
+                    & InvoiceItem::item_type.eq("product"))
+                .first().await?
+        } else {
+            None
+        };
+        let qty = if let Some(line) = existing.as_ref().filter(|_| adding_product) {
+            if line.unit_price != unit_price {
+                return Err(laravel::abort(409));
+            }
+            line.qty.checked_add(qty).ok_or_else(|| laravel::abort(422))?
+        } else {
+            qty
+        };
+        let item_id = existing.as_ref().map(|line| line.id);
+        let fixed_pharmacy_item = if let Some(item) = existing.as_ref().filter(|item| item.item_type == "pharmacy") {
+            db::query!(
+                tx,
+                "SELECT pi.id IS NOT NULL AS can_change_qty,
+                        poi.ingredient_plan IS NOT NULL AS has_plan, poi.product_id, po.id AS order_id
+                 FROM pharmacy_order_items poi
+                 JOIN pharmacy_orders po ON po.id = poi.pharmacy_order_id
+                 LEFT JOIN prescription_items pi ON pi.id = poi.prescription_item_id
+                     AND pi.prescription_id = po.prescription_id AND pi.is_compounded
+                 WHERE poi.id = {item.source_id}
+                   AND po.branch_id = {branch_id} AND po.handover_status = 'waiting_payment'
+                 FOR UPDATE OF po"
+            ).select().await?.into_iter().next()
+        } else {
+            None
+        };
+        if preparation.is_some() && existing.as_ref().is_none_or(|line| line.unit_price != unit_price) {
+            return Err(laravel::abort(409));
+        }
+        if preparation.is_none() && fixed_pharmacy_item.is_some()
+            && existing.as_ref().is_some_and(|line| line.qty != qty) {
+            return Err(laravel::abort(403));
+        }
+        let unit_price = unit_price.clone().round(2);
+        let (source_id, item_type, description, treatment_order_id) =
+            if let Some(item) = existing.as_ref().filter(|item| item.item_type == "treatment") {
+                if product_id.is_some() {
+                    return Err(laravel::abort(422));
+                }
+                let order_item = db::query!(
+                    tx,
+                    "SELECT toi.treatment_order_id, toi.qty, toi.status, tord.status AS order_status
+                     FROM treatment_order_items toi JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
+                     WHERE toi.id = {item.source_id} AND tord.visit_id = {visit_id}::uuid AND tord.branch_id = {branch_id}"
+                ).select().await?.into_iter().next();
+                let treatment_order_id = if let Some(row) = order_item {
+                    let status: String = row.try_get("status")?;
+                    let order_status: String = row.try_get("order_status")?;
+                    if matches!(status.as_str(), "ordered" | "pending") && matches!(order_status.as_str(), "ordered" | "pending") {
+                        let current_qty: i32 = row.try_get("qty")?;
+                        if qty > current_qty && !crate::actions::rbac::user_has_permission(actor_id, "treatments.order").await? {
+                            return Err(laravel::abort(403));
+                        }
+                        let subtotal = unit_price.clone() * Decimal::from(qty);
+                        db::query!(
+                            tx,
+                            "UPDATE treatment_order_items SET qty = {qty}, unit_price_snapshot = {unit_price}, subtotal = {subtotal}
+                             WHERE id = {item.source_id}"
+                        ).update().await?;
+                    } else if status != "completed" && qty != item.qty {
+                        return Err(laravel::abort(409));
+                    }
+                    Some(row.try_get::<Uuid>("treatment_order_id")?)
+                } else {
+                    None
+                };
+                (item.source_id, "treatment", item.description.clone(), treatment_order_id)
+            } else if let Some(item) = existing.as_ref().filter(|item| {
+                fixed_pharmacy_item.is_some() || item.item_type == "consultation"
+            }) {
+                if product_id.is_some() {
+                    return Err(laravel::abort(422));
+                }
+                (
+                    item.source_id,
+                    if fixed_pharmacy_item.is_some() { "pharmacy" } else { "consultation" },
+                    item.description.clone(),
+                    None,
+                )
+            } else {
+                if let Some(item) = &existing {
+                    let attached: bool = db::query!(
+                        tx,
+                        "SELECT EXISTS (SELECT 1 FROM pharmacy_order_items WHERE id = {item.source_id})"
+                    ).scalar().await?.unwrap_or(false);
+                    if attached || !matches!(item.item_type.as_str(), "product" | "pharmacy") {
+                        return Err(laravel::abort(409));
+                    }
+                }
+                let product = crate::models::Product::query()
+                    .filter(
+                        crate::models::Product::id.eq(product_id.ok_or_else(|| laravel::abort(422))?)
+                            & crate::models::Product::company_id.eq(invoice.company_id)
+                            & crate::models::Product::requires_prescription.eq(false)
+                            & crate::models::Product::is_active.eq(true)
+                            & crate::models::Product::deleted_at.is_null()
+                    )
+                    .first().await?.ok_or_else(|| laravel::abort(422))?;
+                let existing_qty: i64 = db::query!(
+                    tx,
+                    "SELECT COALESCE(SUM(ii.qty), 0)::bigint FROM invoice_items ii
+                     LEFT JOIN pharmacy_order_items poi ON ii.item_type = 'pharmacy' AND poi.id = ii.source_id
+                     WHERE ii.invoice_id = {invoice_id} AND ii.item_type IN ('product','pharmacy')
+                       AND COALESCE(poi.product_id, ii.source_id) = {product.id}
+                       AND ({item_id}::uuid IS NULL OR ii.id <> {item_id})"
+                ).scalar().await?.unwrap_or(0);
+                let requested = i32::try_from(existing_qty + i64::from(qty)).map_err(|_| laravel::abort(422))?;
+                crate::actions::pharmacy_pos::validate_branch_sale_stock(branch_id, HashMap::from([(product.id, requested)])).await?;
+                let name = existing.as_ref().filter(|line| line.source_id == product.id)
+                    .map(|line| line.description.clone()).unwrap_or(product.name);
+                (product.id, "product", name, None)
+            };
+
+        if let Some(row) = &fixed_pharmacy_item {
+            let has_plan: bool = row.try_get("has_plan")?;
+            let can_change_qty: bool = row.try_get("can_change_qty")?;
+            if !can_change_qty && preparation.is_some() {
+                return Err(laravel::abort(422));
+            }
+            let quantity_changed = existing.as_ref().is_some_and(|item| qty != item.qty);
+            let ingredients = preparation.as_ref().and_then(|change| change.ingredients.as_ref());
+            if quantity_changed && has_plan && ingredients.is_none() {
+                return Err(laravel::abort(422));
+            }
+            if let Some(plan) = ingredients {
+                crate::actions::pharmacy::save_compound_ingredient_plan(tx, source_id, invoice.company_id, plan.clone()).await?;
+            }
+            let details_changed = if let Some(details) = preparation.as_ref().and_then(|change| change.details.as_ref()) {
+                let json = serde_json::to_string(details).map_err(|error| laravel::Error::msg(error.to_string()))?;
+                db::query!(
+                    tx, "UPDATE pharmacy_order_items SET preparation_details = {json}::jsonb
+                         WHERE id = {source_id} AND preparation_details IS DISTINCT FROM {json}::jsonb"
+                ).update().await? > 0
+            } else {
+                false
+            };
+            if quantity_changed || ingredients.is_some() || details_changed {
+                let order_id: Uuid = row.try_get("order_id")?;
+                db::query!(
+                    tx, "UPDATE pharmacy_orders SET prescription_verified_by = NULL WHERE id = {order_id}"
+                ).update().await?;
+            }
+            if quantity_changed && has_plan {
+                db::query!(
+                    tx, "UPDATE pharmacy_order_items SET ingredient_approved_by = NULL WHERE id = {source_id}"
+                ).update().await?;
+            }
+        } else if preparation.is_some() {
+            return Err(laravel::abort(422));
+        }
+
+        let description = description_override.as_deref().map(str::trim)
+            .filter(|name| !name.is_empty()).unwrap_or(&description).to_string();
+        let gross = unit_price.clone() * Decimal::from(qty);
+        let promotions = active_promotion_rules(invoice.company_id).await?;
+        let promotion_source = if item_type == "treatment" {
+            db::query!(tx, "SELECT treatment_id FROM treatment_order_items WHERE id = {source_id}")
+                .scalar::<Uuid>().await?.unwrap_or(source_id)
+        } else if let Some(row) = &fixed_pharmacy_item {
+            row.try_get::<Option<Uuid>>("product_id")?.unwrap_or(source_id)
+        } else {
+            source_id
+        };
+        let manual_discount = if let Some(item) = existing.as_ref().filter(|item| item.source_id == source_id) {
+            db::query!(tx, "SELECT COALESCE(base_discount_amount,
+                      CASE WHEN member_discount_id IS NULL THEN discount_amount ELSE 0 END)
+                    FROM invoice_items WHERE id = {item.id}
+                      AND COALESCE(base_promotion_item_id, promotion_item_id) IS NULL")
+                .scalar::<Decimal>().await?.unwrap_or_else(|| Decimal::from(0))
+        } else {
+            Decimal::from(0)
+        };
+        let (discount, promotion) = resolve_discount(&promotions, item_type, promotion_source, &gross, &manual_discount);
+        let line_total = gross - discount.clone();
+        let promotion_item_id = promotion.as_ref().map(|rule| rule.promotion_item_id);
+        let promotion_name = promotion.map(|rule| rule.promotion_name);
+        let id = if let Some(item) = existing {
+            let id = item.id;
+            db::query!(
+                tx,
+                "UPDATE invoice_items SET source_id = {source_id}, item_type = {item_type}, description = {description},
+                 qty = {qty}, unit_price = {unit_price}, discount_amount = {discount}, line_total = {line_total},
+                 promotion_item_id = {promotion_item_id}, promotion_name = {promotion_name}, member_discount_id = NULL
+                 WHERE id = {id}"
+            ).update().await?;
+            id
+        } else {
+            create!(InvoiceItem {
+                invoice_id, source_id, item_type, description, qty, unit_price: unit_price.clone(),
+                discount_amount: discount.clone(), line_total,
+                promotion_item_id, promotion_name: promotion_name.clone(),
+            }).await?.id
+        };
+        db::query!(
+            tx,
+            "UPDATE invoice_items SET base_discount_amount = {discount},
+             base_promotion_item_id = {promotion_item_id}, base_promotion_name = {promotion_name}
+             WHERE id = {id}"
+        ).update().await?;
+        if let Some(note) = &billing_detail {
+            let note = note.as_deref().map(str::trim).filter(|note| !note.is_empty());
+            db::query!(tx, "UPDATE invoice_items SET billing_note = {note} WHERE id = {id}").update().await?;
+        }
+        if fixed_pharmacy_item.is_some() {
+            db::query!(
+                tx,
+                "UPDATE pharmacy_order_items SET qty = {qty}, unit_price_snapshot = {unit_price} WHERE id = {source_id}"
+            ).update().await?;
+        }
+        if let Some(order_id) = treatment_order_id {
+            db::query!(
+                tx,
+                "UPDATE commissions c SET base_amount = totals.base,
+                 commission_amount = ROUND(totals.base * c.commission_rate / 100, 2), updated_at = NOW()
+                 FROM (
+                     SELECT COALESCE(SUM(ii.qty * ii.unit_price), 0) AS base
+                     FROM invoice_items ii JOIN treatment_order_items toi ON toi.id = ii.source_id
+                     WHERE toi.treatment_order_id = {order_id} AND ii.invoice_id = {invoice_id} AND ii.item_type = 'treatment'
+                 ) totals
+                 WHERE c.source_type = 'treatment_order' AND c.source_id = {order_id} AND c.status = 'pending'"
+            ).update().await?;
+        }
+        Box::pin(crate::actions::pharmacy_pos::price_visit_invoice(&mut invoice, true)).await?;
+        Ok(())
+    }).await?;
+    let _ = record_audit_log(AuditEntry {
+        company_id: Some(invoice.company_id), branch_id: Some(branch_id), actor_id: Some(actor_id),
+        action: if preparation.is_some() { "pharmacy.compound_preparation.revised" } else { "pos.invoice_line.revised" }.into(),
+        resource_type: "invoice".into(), resource_id: Some(invoice_id),
+        request_id: None, before_data: None,
+        after_data: Some(serde_json::json!({ "item_id": item_id, "product_id": product_id, "qty": qty, "unit_price": unit_price.to_string(), "description": description_override, "billing_detail_edited": billing_detail.is_some(), "preparation_edited": preparation.is_some() })),
+        ip_address: None, user_agent: None, reason: None,
+    }).await;
+    Ok(())
+}
+
+pub async fn revise_pending_visit_treatment(
+    invoice: &Invoice,
+    treatment_item: Uuid,
+    qty: i32,
+    unit_price: Decimal,
+    can_change_qty: bool,
+    actor_id: Uuid,
+) -> laravel::Result<()> {
+    if qty <= 0 || unit_price < Decimal::from(0) {
+        return Err(laravel::abort(422));
+    }
+    let visit_id = invoice.visit_id.ok_or_else(|| laravel::abort(404))?;
+    let invoice_id = invoice.id;
+    let branch_id = invoice.branch_id;
+    let unit_price = unit_price.round(2);
+    let subtotal = unit_price.clone() * Decimal::from(qty);
+    let old_qty = db::transaction(async |tx| {
+        crate::actions::clinical::lock_visit(visit_id).await?;
+        db::query!(tx, "SELECT id FROM invoices WHERE id = {invoice_id} FOR UPDATE")
+            .scalar::<Uuid>()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+        let invoice = Invoice::find_or_fail(invoice_id).await?;
+        if !matches!(invoice.status.as_str(), "issued" | "draft") || invoice.paid_amount != Decimal::from(0) {
+            return Err(laravel::abort(409));
+        }
+        let old_qty = db::query!(
+            tx,
+            "SELECT i.qty FROM treatment_order_items i JOIN treatment_orders o ON o.id = i.treatment_order_id
+             WHERE i.id = {treatment_item} AND o.visit_id = {visit_id} AND o.branch_id = {branch_id}
+               AND o.status IN ('ordered','pending') AND i.status IN ('ordered','pending')
+               AND NOT EXISTS (
+                   SELECT 1 FROM invoice_items ii JOIN invoices inv ON inv.id = ii.invoice_id
+                   WHERE ii.item_type = 'treatment' AND ii.source_id = i.id
+                     AND inv.visit_id = {visit_id} AND inv.branch_id = {branch_id}
+                     AND inv.status NOT IN ('draft', 'voided')
+               )
+             FOR UPDATE OF i"
+        )
+        .scalar::<i32>()
+        .await?
+        .ok_or_else(|| laravel::abort(409))?;
+        if qty > old_qty && !can_change_qty {
+            return Err(laravel::abort(403));
+        }
+        db::query!(
+            tx,
+            "UPDATE treatment_order_items SET qty = {qty}, unit_price_snapshot = {unit_price},
+                   subtotal = {subtotal} WHERE id = {treatment_item}"
+        )
+        .update()
+        .await?;
+        Ok(old_qty)
+    })
+    .await?;
+    let _ = record_audit_log(AuditEntry {
+        company_id: Some(invoice.company_id),
+        branch_id: Some(branch_id),
+        actor_id: Some(actor_id),
+        action: "pos.pending_treatment.revised".into(),
+        resource_type: "treatment_order_item".into(),
+        resource_id: Some(treatment_item),
+        request_id: None,
+        before_data: Some(serde_json::json!({ "qty": old_qty })),
+        after_data: Some(serde_json::json!({ "qty": qty, "unit_price": unit_price.to_string() })),
+        ip_address: None,
+        user_agent: None,
+        reason: None,
+    })
+    .await;
+    Ok(())
+}
+
 pub async fn update_pos_invoice(
     invoice_id: Uuid,
     branch_id: Uuid,
     actor_id: Uuid,
     items: Vec<PosInvoiceLineInput>,
 ) -> laravel::Result<Invoice> {
+    update_pos_invoice_with_prices(invoice_id, branch_id, actor_id, items, &[]).await
+}
+
+pub async fn update_pos_invoice_with_prices(
+    invoice_id: Uuid,
+    branch_id: Uuid,
+    actor_id: Uuid,
+    items: Vec<PosInvoiceLineInput>,
+    unit_prices: &[Decimal],
+) -> laravel::Result<Invoice> {
     if items.is_empty() {
         return Err(laravel::abort(422));
     }
-    validate_pos_invoice_stock(&items).await?;
-
-    let company_id: Option<Uuid> =
-        db::query!("SELECT company_id FROM invoices WHERE id = {invoice_id} AND branch_id = {branch_id} LIMIT 1")
-            .scalar()
-            .await?;
-    let company_id = company_id.ok_or_else(|| laravel::abort(404))?;
-    let priced = resolve_priced_lines(company_id, branch_id, &items).await?;
+    validate_pos_invoice_stock(branch_id, &items).await?;
 
     let updated = db::transaction(async |tx| {
         let _locked: Option<Uuid> = db::query!(tx, "SELECT id FROM invoices WHERE id = {invoice_id} FOR UPDATE")
@@ -1498,10 +2239,35 @@ pub async fn update_pos_invoice(
         // An invoice may only be repriced while nothing has been collected against it. Stating the
         // allowed statuses positively keeps this correct even if `paid_amount` handling changes
         // later: a refunded or voided invoice can never become editable again.
-        let editable = matches!(inv.status.as_str(), "draft" | "issued") && inv.paid_amount == Decimal::from(0);
+        let editable = inv.visit_id.is_none()
+            && matches!(inv.status.as_str(), "draft" | "issued")
+            && inv.paid_amount == Decimal::from(0);
         if !editable {
             return Err(laravel::abort(409));
         }
+
+        let has_pharmacy_order: bool = db::query!(
+            tx,
+            "SELECT EXISTS (
+                SELECT 1 FROM invoice_items ii
+                JOIN pharmacy_order_items poi ON poi.id = ii.source_id
+                WHERE ii.invoice_id = {invoice_id} AND ii.item_type = 'pharmacy'
+            )"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if has_pharmacy_order {
+            return Err(laravel::abort(409));
+        }
+
+        let priced = Box::pin(resolve_priced_lines(
+            inv.company_id,
+            inv.patient_id,
+            &items,
+            unit_prices,
+        ))
+        .await?;
 
         db::query!(tx, "DELETE FROM invoice_items WHERE invoice_id = {invoice_id}")
             .update()
@@ -1522,6 +2288,7 @@ pub async fn update_pos_invoice(
                 discount_amount: line.discount_amount.clone(),
                 line_total: line.net_total.clone(),
                 promotion_item_id: line.promotion_item_id,
+                member_discount_id: line.member_discount_id,
                 promotion_name: line.promotion_name.clone(),
             })
             .await?;
@@ -1583,13 +2350,20 @@ pub async fn void_pos_invoice(invoice_id: Uuid, branch_id: Uuid, actor_id: Uuid)
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
-    if inv.status == InvoiceStatus::Paid.as_str() || inv.paid_amount > Decimal::from(0) {
-        return Err(laravel::abort(409));
-    }
-
     let voided = InvoiceStatus::Voided.as_str();
     let now = Timestamp::now();
     db::transaction(async |tx| {
+        if let Some(visit_id) = inv.visit_id {
+            crate::actions::clinical::lock_visit(visit_id).await?;
+        }
+        db::query!(tx, "SELECT id FROM invoices WHERE id = {invoice_id} FOR UPDATE")
+            .scalar::<Uuid>()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+        let current = Invoice::find_or_fail(invoice_id).await?;
+        if current.status == InvoiceStatus::Paid.as_str() || current.paid_amount > Decimal::from(0) {
+            return Err(laravel::abort(409));
+        }
         db::query!(
             tx,
             "UPDATE invoices SET status = {voided}, updated_at = {now} WHERE id = {invoice_id}"
@@ -1678,19 +2452,14 @@ pub(crate) fn pos_report_rows(
         _ => query,
     };
 
-    let midnight = |date: Date| {
-        date.in_tz("Asia/Jakarta")
-            .map(|zoned| Offset::UTC.to_datetime(zoned.timestamp()))
-            .map_err(|_| laravel::abort(422))
-    };
     if let Some(start) = start_date.map(str::trim).filter(|value| !value.is_empty()) {
         let date = start.parse::<Date>().map_err(|_| laravel::abort(422))?;
-        query = query.filter(db::col("invoices.issued_at").ge(midnight(date)?));
+        query = query.filter(db::col("invoices.issued_at").ge(pos_utc_midnight(date)?));
     }
     if let Some(end) = end_date.map(str::trim).filter(|value| !value.is_empty()) {
         let date = end.parse::<Date>().map_err(|_| laravel::abort(422))?;
         let next_day = date.tomorrow().map_err(|_| laravel::abort(422))?;
-        query = query.filter(db::col("invoices.issued_at").lt(midnight(next_day)?));
+        query = query.filter(db::col("invoices.issued_at").lt(pos_utc_midnight(next_day)?));
     }
     Ok(query)
 }

@@ -378,7 +378,7 @@ async fn the_pos_discount_report_carries_the_reason() -> laravel::Result<()> {
 
         // The POS "Laporan Diskon" is the cashier's own view of the same invoices. It reads the
         // workspace payload, not the manager report, so the field has to travel there too.
-        let workspace = get_pos_workspace_data(Some(cx.branch.id), cx.cashier.id, None, None, 1).await?;
+        let workspace = get_pos_workspace_data(Some(cx.branch.id), cx.cashier.id, &Default::default()).await?;
         let row = workspace
             .invoices
             .iter()

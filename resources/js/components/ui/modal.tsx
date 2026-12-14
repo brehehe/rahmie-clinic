@@ -8,7 +8,7 @@ interface ModalProps {
     title: string;
     description?: string;
     children: ReactNode;
-    size?: 'md' | 'lg' | 'xl' | '2xl';
+    size?: 'md' | 'lg' | 'xl' | '2xl' | 'full';
 }
 
 const sizeClasses: Record<NonNullable<ModalProps['size']>, string> = {
@@ -16,6 +16,7 @@ const sizeClasses: Record<NonNullable<ModalProps['size']>, string> = {
     lg: 'max-w-2xl',
     xl: 'max-w-4xl',
     '2xl': 'max-w-7xl',
+    full: 'h-dvh max-h-dvh max-w-none rounded-none sm:rounded-none',
 };
 
 export function Modal({ open, onClose, title, description, children, size = 'lg' }: ModalProps) {
@@ -32,7 +33,10 @@ export function Modal({ open, onClose, title, description, children, size = 'lg'
 
     return (
         <div
-            className="fixed inset-0 z-[var(--z-dialog)] flex items-end justify-center p-0 sm:items-center sm:p-4"
+            className={cn(
+                'fixed inset-0 z-[var(--z-dialog)] flex items-end justify-center p-0 sm:items-center',
+                size === 'full' ? 'sm:p-0' : 'sm:p-4',
+            )}
             role="dialog"
             aria-modal="true"
             aria-labelledby="modal-title"

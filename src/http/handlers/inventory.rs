@@ -448,7 +448,7 @@ pub async fn show_receipt(
     Authenticated(user): Authenticated<User>,
     Params(receipt): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    require_permission(user.id, "inventory.receive").await?;
+    require_permission(user.id, "inventory.view").await?;
     let detail = get_receipt_detail(receipt).await?;
     let warehouse_id = detail
         .receipt
@@ -749,7 +749,7 @@ pub async fn show_purchase(
     Authenticated(user): Authenticated<User>,
     Params(purchase_order): Params<Uuid>,
 ) -> laravel::Result<Page> {
-    require_permission(user.id, "inventory.manage").await?;
+    require_permission(user.id, "inventory.view").await?;
 
     let purchase = get_purchase_detail(purchase_order).await?;
     let warehouse_id = purchase.warehouse_id.parse::<Uuid>().map_err(|_| laravel::abort(404))?;

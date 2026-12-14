@@ -93,6 +93,8 @@ pub struct MemberRewardLedger {
     pub id: Uuid,
     pub patient_id: Uuid,
     pub source_invoice_id: Option<Uuid>,
+    pub source_payment_id: Option<Uuid>,
+    pub source_refund_id: Option<Uuid>,
     pub entry_type: String,
     pub amount: Decimal,
     pub balance_after: Decimal,

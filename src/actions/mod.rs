@@ -12,6 +12,7 @@ pub mod patients;
 pub mod pharmacy;
 pub mod pharmacy_pos;
 pub mod pos;
+pub mod pos_daily_report;
 pub mod rbac;
 pub mod refunds;
 pub mod registrations;

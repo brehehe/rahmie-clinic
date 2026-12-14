@@ -10,8 +10,8 @@
 ## 1. Tujuan & Posisi di Alur Bisnis
 Menu **Data Pasien** mengelola master identitas pasien lintas cabang Rahmie Clinic serta skema keanggotaan & saldo rekomendasi:
 1. **Identifikasi & Master Pasien**: Mencegah duplikasi data melalui pencarian ID (`PL-xxxxxx`), Nama, atau No. HP.
-2. **Posisi Anggota (`member_position`)**: Menetapkan posisi anggota pasien (`Umum`, `Anggota`, `Keluarga`, `Reseller`) serta **Perekomendasi (`referred_by_patient_id`)** untuk keperluan diskon di Kasir dan perolehan saldo rekomendasi.
-3. **Saldo Anggota (`reward_balance` & `member_reward_ledger`)**: Menampilkan saldo reward aktif tiap anggota beserta riwayat kredit/pemakaian saldo saat transaksi lunas di Kasir.
+2. **Posisi Anggota (`member_position`)**: Menetapkan posisi anggota pasien (`Umum`, `Anggota`, `Keluarga`, `Reseller`) serta **Perekomendasi (`referred_by_patient_id`)** sebagai data master. Posisi Anggota, Keluarga, atau Reseller dapat memengaruhi checkout mandiri ketika fitur diskon anggota diaktifkan.
+3. **Saldo Anggota (`reward_balance` & `member_reward_ledger`)**: Menampilkan saldo dan riwayat reward yang tercatat. Kredit otomatis bergantung pada flag reward dan koreksi refund, persentase, dan batas kredit per invoice. Secara default keduanya nonaktif. Pemakaian saldo di kasir memakai flag dan batas persentase terpisah. Refund yang disetujui ditambahkan ke saldo pemilik pembayaran asal dengan referensi transaksi di ledger.
 
 ---
 
@@ -48,8 +48,10 @@ Menu **Data Pasien** mengelola master identitas pasien lintas cabang Rahmie Clin
 | `Nomor HP` | Tel | Opsional | Nomor WhatsApp/HP untuk pencarian & struk |
 | `Jenis Kelamin` | `SelectSearch` (`Perempuan`, `Laki-laki`) | Opsional | — |
 | `Email` | Email | Opsional | — |
-| `Posisi Anggota` | `SelectSearch` (`umum`, `anggota`, `keluarga`, `reseller`) | Wajib | Menentukan skema potongan (`detailbisnis.md` Bab 5) |
+| `Posisi Anggota` | `SelectSearch` (`umum`, `anggota`, `keluarga`, `reseller`) | Wajib | Menyimpan klasifikasi anggota. Penerapan tier mengikuti F02-09. |
 | `Direkomendasikan Oleh` | `SelectSearch` (Pasien terdaftar) | Opsional | Mengisi `referred_by_patient_id` |
+
+Tujuan pasien bersifat opsional. Bila dipilih, server memeriksa `visits.create` dan membuat pasien serta kunjungan awal dalam satu transaksi. Gunakan [alur BP-01](../02-new/01-alur-dan-diagram.md) untuk melihat handoff ke antrean.
 
 ### 4.3 Tabel Per Tab
 1. **Tab Master Data Pasien**: `ID Pasien`, `Nama Pasien`, `Posisi Anggota`, `No. HP`, `Total Kunjungan`, `Terakhir Kunjungan`, `Aksi` (`Atur Anggota`).

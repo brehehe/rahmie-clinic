@@ -79,7 +79,7 @@ export default function OpnameCreate({
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <SelectSearch
-                        label="Gudang *"
+                        label="Gudang"
                         value={warehouseId}
                         onChange={setWarehouseId}
                         options={warehouses.map((w) => ({ value: w.id, label: w.name }))}

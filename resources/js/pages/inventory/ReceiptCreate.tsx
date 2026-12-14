@@ -138,7 +138,7 @@ export default function ReceiptCreate({ pendingPos = [] }: { pendingPos?: Receiv
                     <div className="rounded-xl border border-slate-200 bg-white p-5">
                         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                             <SelectSearch
-                                label="Pilih Nomor Pembelian (PO) *"
+                                label="Pilih Nomor Pembelian (PO)"
                                 value={selectedPoId}
                                 onChange={setSelectedPoId}
                                 options={pendingPos.map((po) => ({

@@ -27,4 +27,5 @@
 
 ## 4. Docker & Deployment Files
 - `docker-compose.yml`: Menyediakan `postgres:17-alpine` (bound ke `127.0.0.1:5432`) dan `redis:7-alpine` (`127.0.0.1:6379`) dengan healthcheck & persistent volume.
+- Deployment aplikasi dengan Docker memerlukan volume persisten pada `/app/storage` untuk foto klinis privat. Jalankan [migrasi foto lama](SECURITY.md#foto-klinis) sebelum mengganti direktori publik deployment lama.
 - `Dockerfile`: Multi-stage build (`frontend-builder` -> `rust-builder` -> `runtime` non-root user `rahmie` dengan `HEALTHCHECK /up`).

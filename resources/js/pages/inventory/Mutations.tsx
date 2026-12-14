@@ -192,13 +192,13 @@ export default function InventoryMutations({
                 <form onSubmit={handleSubmit} className="space-y-4">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <SelectSearch
-                            label="Gudang Asal *"
+                            label="Gudang Asal"
                             value={sourceId}
                             onChange={setSourceId}
                             options={warehouses.map((w) => ({ value: w.id, label: w.name }))}
                         />
                         <SelectSearch
-                            label="Gudang Tujuan *"
+                            label="Gudang Tujuan"
                             value={destId}
                             onChange={setDestId}
                             options={warehouses.map((w) => ({ value: w.id, label: w.name }))}

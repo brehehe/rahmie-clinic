@@ -32,13 +32,11 @@ export default function EmployeeEdit({
     branches,
     departments,
     positions,
-    roles,
 }: {
     employee: EmployeeDetail;
     branches: HrOption[];
     departments: HrOption[];
     positions: HrOption[];
-    roles: HrOption[];
 }) {
     const [name, setName] = useState(employee.name);
     const [phone, setPhone] = useState(employee.phone ?? '');
@@ -47,7 +45,6 @@ export default function EmployeeEdit({
     const [departmentId, setDepartmentId] = useState(employee.departmentId ?? '');
     const [positionId, setPositionId] = useState(employee.positionId ?? '');
     const [isActive, setIsActive] = useState(employee.isActive);
-    const [roleId, setRoleId] = useState(employee.roleIds[0] ?? '');
     const [submitting, setSubmitting] = useState(false);
 
     const filteredPositions = useMemo(() => {
@@ -72,7 +69,6 @@ export default function EmployeeEdit({
                 department_id: departmentId || null,
                 position_id: positionId || null,
                 is_active: isActive,
-                role_id: employee.userId ? roleId || null : null,
             },
             {
                 onSuccess: () => toast.success('Data karyawan berhasil diperbarui.'),
@@ -129,7 +125,7 @@ export default function EmployeeEdit({
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <SelectSearch
-                        label="Cabang Utama *"
+                        label="Cabang Utama"
                         value={branchId}
                         onChange={setBranchId}
                         options={branches.map((b) => ({ value: b.id, label: b.name }))}
@@ -152,18 +148,6 @@ export default function EmployeeEdit({
                         emptyOptionLabel="— Pilih Jabatan —"
                     />
                 </div>
-
-                {employee.userId && (
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-                        <SelectSearch
-                            label="Role Akun Login"
-                            value={roleId}
-                            onChange={setRoleId}
-                            options={roles.map((r) => ({ value: r.id, label: r.name }))}
-                            emptyOptionLabel="— Pilih Role —"
-                        />
-                    </div>
-                )}
 
                 <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
                     <Link href={`/hr/employees/${employee.id}`}>

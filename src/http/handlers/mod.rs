@@ -8,6 +8,7 @@ pub mod finance;
 pub mod hr;
 pub mod inventory;
 pub mod marketing;
+pub mod patient_visits;
 pub mod patients;
 pub mod pharmacy;
 pub mod pos;

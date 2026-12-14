@@ -69,7 +69,7 @@ async fn seed_visit(branch: &Branch, patient: &Patient) -> laravel::Result<Visit
         company_id: branch.company_id,
         branch_id: branch.id,
         patient_id: patient.id,
-        visit_number: format!("VST-TEST-{}", &laravel::str::uuid7().to_string()[..8]),
+        visit_number: format!("VST-TEST-{}", laravel::str::uuid7().simple()),
         purpose: "doctor".to_string(),
         queue_number: 901,
         status: "waiting".to_string(),
@@ -417,6 +417,64 @@ async fn super_admin_cannot_read_medical_records_by_default() -> laravel::Result
 }
 
 #[laravel::test]
+async fn admins_can_read_patient_visit_history_for_their_assigned_branches() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+
+    let (admin, super_admin, doctor, owner, patient, visit, hidden_visit) = app
+        .scope(async || -> laravel::Result<_> {
+            let admin = user_with_role("uji-riwayat-admin", "admin_cabang").await?;
+            let super_admin = user_with_role("uji-riwayat-super-admin", "super_admin").await?;
+            let doctor = user_with_role("uji-riwayat-dokter", "dokter").await?;
+            let owner = user_with_role("uji-riwayat-owner", "owner").await?;
+            let branch = Branch::find_or_fail(admin.default_branch_id.unwrap()).await?;
+            let other_branch = Branch::query().filter(Branch::code.eq("02")).first().await?.unwrap();
+            let patient = seed_patient(&branch).await?;
+            let visit = seed_visit(&branch, &patient).await?;
+            let hidden_visit = seed_visit(&other_branch, &patient).await?;
+            Ok((admin, super_admin, doctor, owner, patient, visit, hidden_visit))
+        })
+        .await?;
+
+    let history = format!("/patients/history?patient={}", patient.patient_code);
+    let legacy = format!("/clinical/history?patient={}", patient.patient_code);
+    let clinical_visit = format!("/clinical/visits/{}", visit.id);
+
+    for user in [&admin, &super_admin] {
+        for url in [&history, &legacy] {
+            app.get(url.as_str())
+                .acting_as(user)
+                .await
+                .assert_ok()
+                .assert_dont_see(&hidden_visit.visit_number)
+                .assert_inertia()
+                .component("patients/VisitHistory")
+                .equals("patientCode", &patient.patient_code)
+                .equals("visits.0.visitNumber", &visit.visit_number)
+                .missing("visits.1")
+                .missing("visits.0.cancelReason")
+                .missing("history");
+        }
+        app.get(&clinical_visit).acting_as(user).await.assert_forbidden();
+        app.get("/clinical/history").acting_as(user).await.assert_forbidden();
+    }
+
+    app.get(&legacy)
+        .acting_as(&doctor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("clinical/Queue");
+    app.get(&history).acting_as(&owner).await.assert_forbidden();
+    app.get("/patients/history?patient=PL-TIDAK-ADA")
+        .acting_as(&admin)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn enforced_permissions_exist_in_the_catalogue() -> laravel::Result<()> {
     let app = app::testing::create();
     app.seed(app::seeders::database).await;
@@ -466,5 +524,643 @@ async fn bulk_synthetic_commands_are_limited_to_local_and_testing() -> laravel::
     assert!(!allows_bulk_writes(&Environment::Production));
     assert!(!allows_bulk_writes(&Environment::Other("preview".to_string())));
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn clinical_photo_upload_and_legacy_references_use_private_storage() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+
+    let (doctor, other_doctor, cashier, visit, disk, public_disk) = app
+        .scope(async || -> laravel::Result<_> {
+            let doctor = user_with_role("uji-foto-dokter", "dokter").await?;
+            let other_doctor = user_with_role("uji-foto-luar-cabang", "dokter").await?;
+            let other_id = other_doctor.id;
+            laravel::db::query!("DELETE FROM user_branches WHERE user_id = {other_id}")
+                .update()
+                .await?;
+            let cashier = user_with_role("uji-foto-kasir", "kasir").await?;
+            let branch = Branch::query().filter(Branch::code.eq("01")).first().await?.unwrap();
+            let patient = seed_patient(&branch).await?;
+            let visit = seed_visit(&branch, &patient).await?;
+            let disk = laravel::storage::fake("local")?;
+            let public_disk = laravel::storage::fake("public")?;
+            Ok((doctor, other_doctor, cashier, visit, disk, public_disk))
+        })
+        .await?;
+    let visit_url = format!("/clinical/visits/{}", visit.id);
+    let upload_url = format!("{visit_url}/photos");
+    let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
+
+    app.get(&visit_url).acting_as(&cashier).await.assert_forbidden();
+    app.get("/clinical/history")
+        .acting_as(&cashier)
+        .await
+        .assert_forbidden();
+    app.get("/clinical/queue?tab=prescriptions")
+        .acting_as(&cashier)
+        .await
+        .assert_forbidden();
+    app.post(&visit_url)
+        .acting_as(&doctor)
+        .json(json!({}))
+        .await
+        .assert_redirect();
+    for invalid in ["clinical/server-file.png", "data:image/png;base64,SGVsbG8="] {
+        app.post(&upload_url)
+            .acting_as(&doctor)
+            .json(json!({ "photo_type": "progress", "image_data": invalid }))
+            .await
+            .assert_status(422);
+    }
+    app.assert_database_count("medical_record_photos", 0).await;
+
+    app.post(&upload_url)
+        .acting_as(&doctor)
+        .json(json!({ "photo_type": "progress", "image_data": image }))
+        .await
+        .assert_redirect();
+
+    let (photo_id, stored) = app
+        .scope(async || -> laravel::Result<(laravel::str::Uuid, String)> {
+            let row = laravel::db::query!("SELECT id, image_url FROM medical_record_photos")
+                .select()
+                .await?
+                .pop()
+                .unwrap();
+            Ok((row.try_get("id")?, row.try_get("image_url")?))
+        })
+        .await?;
+    assert_eq!(stored, format!("clinical/{photo_id}.png"));
+    app.scope(async || {
+        disk.assert_exists(&stored).await;
+        public_disk.assert_missing(&stored).await;
+    })
+    .await;
+
+    let photo_url = format!("/clinical/photos/{photo_id}");
+    app.get(&photo_url).await.assert_redirect();
+    app.get(&photo_url).acting_as(&other_doctor).await.assert_not_found();
+    app.get(&photo_url)
+        .acting_as(&doctor)
+        .await
+        .assert_ok()
+        .assert_header("content-type", "image/png")
+        .assert_header("cache-control", "private, no-store");
+
+    let legacy = format!("/uploads/{stored}");
+    app.scope(async || {
+        laravel::db::query!("UPDATE medical_record_photos SET image_url = {legacy} WHERE id = {photo_id}")
+            .update()
+            .await
+    })
+    .await?;
+    app.get(&legacy).await.assert_not_found();
+    app.get(&photo_url).acting_as(&doctor).await.assert_ok();
+    app.assert_database_has("medical_record_photos", json!({ "id": photo_id, "image_url": legacy }))
+        .await;
+
+    app.post(&visit_url)
+        .acting_as(&doctor)
+        .json(json!({ "finalize": true }))
+        .await
+        .assert_redirect();
+    app.post(format!("{upload_url}/delete"))
+        .acting_as(&doctor)
+        .json(json!({ "photo_id": photo_id }))
+        .await
+        .assert_status(409);
+    app.scope(async || disk.assert_exists(&stored).await).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn booking_creates_one_visit_and_invalid_time_creates_no_patient() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    let front_desk = app
+        .scope(async || user_with_role("uji-booking", "resepsionis").await)
+        .await?;
+
+    app.post("/registrations/bookings")
+        .acting_as(&front_desk)
+        .json(json!({ "new_patient_name": "Uji Jam Salah", "purpose": "doctor", "source": "booking", "scheduled_at": "jam salah" }))
+        .await
+        .assert_status(422);
+    app.assert_database_missing("patients", json!({ "name": "Uji Jam Salah" }))
+        .await;
+
+    app.post("/registrations/bookings")
+        .acting_as(&front_desk)
+        .json(json!({ "new_patient_name": "Uji Pasien Booking", "purpose": "doctor", "source": "booking", "scheduled_at": "2026-12-10T13:30" }))
+        .await
+        .assert_redirect();
+
+    let appointment_id = app
+        .scope(async || {
+            laravel::db::query!(
+                "SELECT a.id FROM appointments a JOIN patients p ON p.id = a.patient_id WHERE p.name = 'Uji Pasien Booking'"
+            )
+            .scalar::<laravel::str::Uuid>()
+            .await
+        })
+        .await?
+        .unwrap();
+    let check_in = format!("/registrations/bookings/{appointment_id}/check-in");
+    app.post(&check_in).acting_as(&front_desk).await.assert_redirect();
+    app.post(&check_in).acting_as(&front_desk).await.assert_status(422);
+    app.post(format!("/registrations/bookings/{appointment_id}/cancel"))
+        .acting_as(&front_desk)
+        .await
+        .assert_status(422);
+    app.assert_database_has("appointments", json!({ "id": appointment_id, "status": "checked_in" }))
+        .await;
+    app.assert_database_has(
+        "visits",
+        json!({ "appointment_id": appointment_id, "source": "booking" }),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn first_visit_and_patient_creation_succeed_or_roll_back_together() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    let front_desk = app
+        .scope(async || user_with_role("uji-visit-pertama", "resepsionis").await)
+        .await?;
+
+    app.post("/patients")
+        .acting_as(&front_desk)
+        .json(json!({ "name": "Uji Pasien Gagal Kunjungan", "visit_purpose": "doctor", "consultant_id": laravel::str::uuid7() }))
+        .await
+        .assert_status(500);
+    app.assert_database_missing("patients", json!({ "name": "Uji Pasien Gagal Kunjungan" }))
+        .await;
+
+    app.post("/patients")
+        .acting_as(&front_desk)
+        .json(json!({ "name": "Uji Pasien Visit Pertama", "visit_purpose": "doctor" }))
+        .await
+        .assert_redirect();
+    let patient = app
+        .scope(async || {
+            Patient::query()
+                .filter(Patient::name.eq("Uji Pasien Visit Pertama"))
+                .first()
+                .await
+        })
+        .await?
+        .unwrap();
+    app.assert_database_has("visits", json!({ "patient_id": patient.id, "status": "waiting" }))
+        .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn doctor_only_treatments_reject_non_doctor_execution() -> laravel::Result<()> {
+    use app::models::{Treatment, TreatmentOrderItem};
+    use laravel::model::update;
+
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    let (doctor, nurse, order_id, item_id) = app
+        .scope(async || -> laravel::Result<_> {
+            let doctor = user_by_username("dokter.cerme").await?;
+            let nurse = user_with_role("uji-pelaksana-wajib-dokter", "perawat").await?;
+            let branch = Branch::query().filter(Branch::code.eq("01")).first().await?.unwrap();
+            let patient = seed_patient(&branch).await?;
+            let visit = seed_visit(&branch, &patient).await?;
+            let order = seed_treatment_order(&branch, &visit, &patient, &doctor).await?;
+            let mut treatment = Treatment::query()
+                .filter(Treatment::code.eq("TRT-FAC-01"))
+                .first()
+                .await?
+                .unwrap();
+            update!(treatment { requires_doctor: true }).await?;
+            let item = create!(TreatmentOrderItem {
+                treatment_order_id: order.id,
+                treatment_id: treatment.id,
+                qty: 1,
+                unit_price_snapshot: treatment.base_price.clone(),
+                subtotal: treatment.base_price,
+                status: "ordered",
+            })
+            .await?;
+            Ok((doctor, nurse, order.id, item.id))
+        })
+        .await?;
+
+    let start = format!("/treatments/orders/{order_id}/start");
+    let complete = format!("/treatments/orders/{order_id}/complete");
+    app.post(&start)
+        .acting_as(&doctor)
+        .json(json!({ "executor_id": nurse.id }))
+        .await
+        .assert_forbidden();
+    app.post(&complete)
+        .acting_as(&nurse)
+        .json(json!({}))
+        .await
+        .assert_forbidden();
+    app.assert_database_has("treatment_orders", json!({ "id": order_id, "status": "ordered" }))
+        .await;
+
+    app.post(&start)
+        .acting_as(&nurse)
+        .json(json!({ "executor_id": doctor.id }))
+        .await
+        .assert_redirect();
+    app.assert_database_has(
+        "treatment_order_items",
+        json!({ "id": item_id, "assigned_executor_id": doctor.id }),
+    )
+    .await;
+    app.post(&complete)
+        .acting_as(&doctor)
+        .json(json!({}))
+        .await
+        .assert_redirect();
+    app.assert_database_has("treatment_orders", json!({ "id": order_id, "status": "completed" }))
+        .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn patient_master_and_checkout_stay_within_the_staff_company() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    let (cashier, receptionist, foreign_patient, treatment_id) = app
+        .scope(async || -> laravel::Result<_> {
+            let cashier = user_by_username("kasir.cerme").await?;
+            let receptionist = user_with_role("scope.resepsionis", "resepsionis").await?;
+            let local_branch = Branch::find_or_fail(cashier.default_branch_id.unwrap()).await?;
+            create!(Patient {
+                company_id: local_branch.company_id,
+                origin_branch_id: local_branch.id,
+                patient_code: "PL-PERUSAHAAN-SENDIRI".to_string(),
+                name: "PasienPerusahaanSendiri".to_string(),
+            })
+            .await?;
+            let company = create!(app::models::Company {
+                code: "PAT-LUAR".to_string(),
+                name: "Klinik Lain".to_string(),
+            })
+            .await?;
+            let branch = create!(Branch {
+                company_id: company.id,
+                code: "PAT-X".to_string(),
+                name: "Cabang Lain".to_string(),
+            })
+            .await?;
+            let foreign_patient = create!(Patient {
+                company_id: company.id,
+                origin_branch_id: branch.id,
+                patient_code: "PL-PERUSAHAAN-LAIN".to_string(),
+                name: "PasienPerusahaanLain".to_string(),
+                member_position: "anggota".to_string(),
+            })
+            .await?;
+            let treatment_id = app::models::Treatment::query()
+                .filter(app::models::Treatment::company_id.eq(cashier.company_id.unwrap()))
+                .first()
+                .await?
+                .unwrap()
+                .id;
+            Ok((cashier, receptionist, foreign_patient, treatment_id))
+        })
+        .await?;
+
+    app.get("/patients")
+        .acting_as(&cashier)
+        .await
+        .assert_ok()
+        .assert_see("PasienPerusahaanSendiri");
+    for route in [
+        "/patients",
+        "/patients/membership",
+        "/patients/rewards",
+        "/pos",
+        "/finance/deposits",
+    ] {
+        app.get(route)
+            .acting_as(&cashier)
+            .await
+            .assert_ok()
+            .assert_dont_see("PasienPerusahaanLain");
+    }
+    for route in ["/registrations", "/registrations/bookings"] {
+        app.get(route)
+            .acting_as(&receptionist)
+            .await
+            .assert_ok()
+            .assert_dont_see("PasienPerusahaanLain");
+    }
+
+    app.post(format!("/patients/{}/membership", foreign_patient.id))
+        .acting_as(&receptionist)
+        .json(json!({"member_position": "reseller"}))
+        .await
+        .assert_not_found();
+    app.post("/pos/invoices")
+        .acting_as(&cashier)
+        .json(json!({
+            "patient_id": foreign_patient.id,
+            "items": [{"item_type": "treatment", "source_id": treatment_id, "description": "Tindakan", "qty": 1, "unit_price": "100000"}],
+        }))
+        .await
+        .assert_not_found();
+    Ok(())
+}
+
+#[laravel::test]
+async fn managing_employees_does_not_grant_role_administration() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    let (operator, hr, foreign_role, admin, role, branch, permission) = app
+        .scope(async || -> laravel::Result<_> {
+            let operator = user_with_role("scope.operator", "operator").await?;
+            let hr = user_with_role("scope.hr", "hr").await?;
+            let admin = user_by_username("admin.cerme").await?;
+            let company_id = hr.company_id.unwrap();
+            let branch = Branch::find_or_fail(hr.default_branch_id.unwrap()).await?;
+            let role = Role::query()
+                .filter(Role::company_id.eq(company_id) & Role::code.eq("kasir"))
+                .first()
+                .await?
+                .unwrap();
+            let operator_role = Role::query()
+                .filter(Role::company_id.eq(company_id) & Role::code.eq("operator"))
+                .first()
+                .await?
+                .unwrap();
+            let manage_users = Permission::query()
+                .filter(Permission::code.eq("users.manage"))
+                .first()
+                .await?
+                .unwrap();
+            create!(app::models::RolePermission {
+                role_id: operator_role.id,
+                permission_id: manage_users.id
+            })
+            .await?;
+            let company = create!(app::models::Company {
+                code: "ROLE-LUAR".to_string(),
+                name: "Perusahaan Lain".to_string(),
+            })
+            .await?;
+            let foreign_role = create!(Role {
+                company_id: company.id,
+                code: "role_luar".to_string(),
+                name: "RolePerusahaanLain".to_string(),
+            })
+            .await?;
+            Ok((operator, hr, foreign_role, admin, role, branch, manage_users))
+        })
+        .await?;
+
+    app.get("/hr/employees").acting_as(&operator).await.assert_ok();
+    app.get("/hr/roles").acting_as(&operator).await.assert_forbidden();
+    app.get("/branches/permissions")
+        .acting_as(&operator)
+        .await
+        .assert_forbidden();
+    app.get("/hr/roles")
+        .acting_as(&hr)
+        .await
+        .assert_ok()
+        .assert_dont_see("RolePerusahaanLain");
+    let access_url = format!("/hr/roles/users/{}", admin.id);
+    app.post(&access_url)
+        .acting_as(&operator)
+        .json(json!({
+            "role_ids": [role.id], "branch_ids": [branch.id], "default_branch_id": branch.id,
+        }))
+        .await
+        .assert_forbidden();
+    app.post(&access_url)
+        .acting_as(&hr)
+        .json(json!({
+            "role_ids": [foreign_role.id], "branch_ids": [branch.id], "default_branch_id": branch.id,
+        }))
+        .await
+        .assert_status(422);
+    app.post("/branches/permissions/toggle")
+        .acting_as(&hr)
+        .json(json!({
+            "role_id": foreign_role.id, "permission_id": permission.id,
+        }))
+        .await
+        .assert_not_found();
+
+    let payload = json!({ "role_id": role.id, "permission_id": permission.id });
+    app.post("/branches/permissions/toggle")
+        .acting_as(&hr)
+        .json(payload.clone())
+        .await
+        .assert_redirect();
+    app.assert_database_has("role_permissions", payload.clone()).await;
+    app.post("/branches/permissions/toggle")
+        .acting_as(&hr)
+        .json(payload)
+        .await
+        .assert_redirect();
+    Ok(())
+}
+
+#[laravel::test]
+async fn tv_queue_only_exposes_the_first_name_of_patients_actually_called() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+
+    let receptionist = app
+        .scope(async || -> laravel::Result<_> {
+            let receptionist = user_with_role("tv.uji", "resepsionis").await?;
+            let branch = Branch::find_or_fail(receptionist.default_branch_id.unwrap()).await?;
+            let mut patient = seed_patient(&branch).await?;
+            laravel::model::update!(patient {
+                name: "  Nadia NamaLengkapRahasia  "
+            })
+            .await?;
+            let today = app::support::business_date::clinic_date_now();
+            let mut calling = seed_visit(&branch, &patient).await?;
+            laravel::model::update!(calling {
+                status: "in_examination",
+                business_date: Some(today),
+                poli_name: Some("PoliMonitorTV".to_string()),
+                called_at: Some(laravel::now()),
+                queue_number: 902,
+            })
+            .await?;
+            let previous_day = seed_visit(&branch, &patient).await?;
+            let previous_id = previous_day.id;
+            let today_text = today.to_string();
+            laravel::db::query!(
+                "UPDATE visits SET business_date = {today_text}::date - 1, poli_name = 'PoliKemarinTV'
+                 WHERE id = {previous_id}"
+            )
+            .update()
+            .await?;
+            let waiting_patient = create!(Patient {
+                company_id: branch.company_id,
+                origin_branch_id: branch.id,
+                patient_code: "PL-TEST-TV-WAIT",
+                name: "NamaPasienMenunggu",
+            })
+            .await?;
+            let mut waiting = seed_visit(&branch, &waiting_patient).await?;
+            laravel::model::update!(waiting {
+                business_date: Some(today),
+                poli_name: Some("PoliMenungguTV".to_string()),
+                queue_number: 903,
+            })
+            .await?;
+            Ok(receptionist)
+        })
+        .await?;
+
+    app.get("/queue-display")
+        .acting_as(&receptionist)
+        .await
+        .assert_ok()
+        .assert_see("PoliMonitorTV")
+        .assert_see("PoliMenungguTV")
+        .assert_dont_see("PoliKemarinTV")
+        .assert_see("patientFirstName")
+        .assert_see("Nadia")
+        .assert_dont_see("NamaLengkapRahasia")
+        .assert_dont_see("NamaPasienMenunggu")
+        .assert_dont_see("PL-TEST-")
+        .assert_dont_see("maskedName");
+    Ok(())
+}
+
+#[laravel::test]
+async fn doctor_queue_calls_broadcast_privately_and_numbers_restart_at_midnight_wib() -> laravel::Result<()> {
+    use app::actions::clinical::{RegisterVisitInput, register_visit};
+    use app::events::clinical::QueuePatientCalled;
+    use laravel::config::broadcasting::Reverb;
+    use laravel::time::Timestamp;
+
+    let app = app::testing::configure()
+        .with_config(|config, _| {
+            config.broadcasting.default = "reverb".into();
+            config
+                .broadcasting
+                .add_connection("reverb", Reverb::new("test", "test-key", "test-secret"));
+        })
+        .create();
+    app.seed(app::seeders::database).await;
+    let (doctor, pharmacist, branch, other_branch, patient) = app
+        .scope(async || -> laravel::Result<_> {
+            let doctor = user_with_role("dokter.antrean.uji", "dokter").await?;
+            let pharmacist = user_with_role("apotek.antrean.uji", "apoteker").await?;
+            let branch = Branch::find_or_fail(doctor.default_branch_id.unwrap()).await?;
+            let other_branch = Branch::query().filter(Branch::code.eq("02")).first().await?.unwrap();
+            let patient = seed_patient(&branch).await?;
+            Ok((doctor, pharmacist, branch, other_branch, patient))
+        })
+        .await?;
+    let branch_id = branch.id;
+    let channel = format!("private-branches.{branch_id}.queue-display");
+    let subscribe = json!({ "socket_id": "1.42", "channel_name": channel });
+    app.post("/broadcasting/auth")
+        .form(subscribe.clone())
+        .await
+        .assert_forbidden();
+    app.post("/broadcasting/auth")
+        .acting_as(&pharmacist)
+        .form(subscribe.clone())
+        .await
+        .assert_forbidden();
+    app.post("/broadcasting/auth")
+        .acting_as(&doctor)
+        .form(subscribe)
+        .await
+        .assert_ok();
+    app.post("/broadcasting/auth")
+        .acting_as(&doctor)
+        .form(json!({
+            "socket_id": "1.42",
+            "channel_name": format!("private-branches.{}.queue-display", other_branch.id),
+        }))
+        .await
+        .assert_forbidden();
+
+    let broadcasts = app.scope(async || laravel::broadcast::fake()).await;
+    let register = || async {
+        register_visit(RegisterVisitInput {
+            company_id: branch.company_id,
+            branch: branch.clone(),
+            actor_id: doctor.id,
+            patient_id: Some(patient.id),
+            new_patient_name: None,
+            new_patient_phone: None,
+            new_patient_gender: None,
+            purpose: "doctor".to_string(),
+            poli_name: Some("Poli Umum".to_string()),
+            source: "offline".to_string(),
+            consultant_id: Some(doctor.id),
+            appointment_id: None,
+        })
+        .await
+    };
+
+    app.travel_to("2027-01-11T16:59:58Z".parse::<Timestamp>().unwrap());
+    let (visit, next) = app
+        .scope(async || -> laravel::Result<_> { Ok((register().await?, register().await?)) })
+        .await?;
+    assert_eq!((visit.queue_number, next.queue_number), (1, 2));
+
+    let call_path = format!("/registrations/{}/call", visit.id);
+    app.get("/clinical/queue")
+        .acting_as(&doctor)
+        .await
+        .assert_ok()
+        .assert_see("PUM001")
+        .assert_see("PUM002");
+    app.post(&call_path).acting_as(&doctor).await.assert_redirect();
+    app.travel_to("2027-01-11T16:59:59Z".parse::<Timestamp>().unwrap());
+    app.post(&call_path).acting_as(&doctor).await.assert_redirect();
+    broadcasts.assert_broadcasted_times::<QueuePatientCalled>(2);
+    let messages = broadcasts.broadcast_named("queue.patient.called");
+    assert_eq!(
+        messages[1].channels,
+        [format!("private-branches.{branch_id}.queue-display")]
+    );
+    assert!(messages[1].payload["call_timestamp"].as_i64() > messages[0].payload["call_timestamp"].as_i64());
+    assert_eq!(
+        messages[1].payload,
+        json!({
+            "visit_id": visit.id,
+            "queue_code": "PUM001",
+            "poli_name": "Poli Umum",
+            "patient_first_name": "Pasien",
+            "call_timestamp": messages[1].payload["call_timestamp"],
+        })
+    );
+    app.get("/queue-display")
+        .acting_as(&doctor)
+        .await
+        .assert_ok()
+        .assert_see("PUM001")
+        .assert_see(&messages[1].payload["call_timestamp"].to_string());
+
+    app.travel_to("2027-01-11T17:00:00Z".parse::<Timestamp>().unwrap());
+    app.post(&call_path).acting_as(&doctor).await.assert_status(422);
+    broadcasts.assert_broadcasted_times::<QueuePatientCalled>(2);
+    let today_visit = app.scope(register).await?;
+    assert_eq!(today_visit.queue_number, 1);
+    app.get("/queue-display")
+        .acting_as(&doctor)
+        .await
+        .assert_ok()
+        .assert_see("PUM001")
+        .assert_dont_see("PUM002")
+        .assert_dont_see(&visit.id.to_string());
     Ok(())
 }

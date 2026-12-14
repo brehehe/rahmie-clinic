@@ -88,6 +88,11 @@ export function PosReceiptModal({
                             <div key={item.id} className="flex justify-between gap-2">
                                 <span className="truncate">
                                     {item.description} x{item.qty}
+                                    {item.billingNote && (
+                                        <span className="block text-xs whitespace-pre-wrap wrap-anywhere">
+                                            {item.billingNote}
+                                        </span>
+                                    )}
                                 </span>
                                 <Money amount={item.lineTotal} className="shrink-0 tabular-nums" />
                             </div>
@@ -115,7 +120,8 @@ export function PosReceiptModal({
                             {invoice.payments.map((p) => (
                                 <div key={p.id} className="flex justify-between text-[11px]">
                                     <span>
-                                        {p.paymentMethod.toUpperCase()} ({p.paymentNumber})
+                                        {p.paymentMethod === 'reward' ? 'Saldo Anggota' : p.paymentMethod.toUpperCase()}{' '}
+                                        ({p.paymentNumber})
                                     </span>
                                     <Money amount={p.amount} />
                                 </div>

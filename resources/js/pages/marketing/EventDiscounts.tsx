@@ -202,7 +202,7 @@ export default function EventDiscounts({
             <Modal open={openCreate} onClose={() => setOpenCreate(false)} title="Tambah Diskon Event Produk" size="md">
                 <form onSubmit={handleCreate} className="space-y-3.5">
                     <SelectSearch
-                        label="Event Promo *"
+                        label="Event Promo"
                         value={promotionId}
                         onChange={setPromotionId}
                         options={promotions.map((p) => ({ value: p.id, label: p.name }))}

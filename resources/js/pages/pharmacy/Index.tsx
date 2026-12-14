@@ -20,6 +20,7 @@ interface PharmacyOrderRow {
     saleType: string;
     grandTotal: number;
     handoverStatus: string;
+    canEdit: boolean;
     recommendedByName: string | null;
     createdAt: string;
 }
@@ -144,7 +145,7 @@ export default function PharmacyIndex({ orders, summary, branchName, filters }: 
                     >
                         Detail
                     </Link>
-                    {r.handoverStatus === 'waiting_payment' && (
+                    {r.canEdit && (
                         <Link
                             href={`/pharmacy/orders/${r.id}/edit`}
                             className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-[var(--color-border)] px-2.5 py-1 text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-surface-muted)]"

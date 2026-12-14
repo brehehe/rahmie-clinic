@@ -224,13 +224,13 @@ export default function EcommerceAllocations({
             <Modal open={openModal} onClose={() => setOpenModal(false)} title="Atur Alokasi Stok Ecommerce" size="md">
                 <form onSubmit={handleSave} className="space-y-3.5">
                     <SelectSearch
-                        label="Gudang Sumber *"
+                        label="Gudang Sumber"
                         value={warehouseId}
                         onChange={setWarehouseId}
                         options={warehouses.map((w) => ({ value: w.id, label: w.name }))}
                     />
                     <SelectSearch
-                        label="Produk *"
+                        label="Produk"
                         value={productId}
                         onChange={setProductId}
                         options={products.map((p) => ({

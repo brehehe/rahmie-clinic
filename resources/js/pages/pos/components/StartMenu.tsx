@@ -196,6 +196,14 @@ export function StartMenu({
 
                                 {activeCategory === 'reports' && (
                                     <div className="relative">
+                                        <button
+                                            type="button"
+                                            onClick={() => triggerWindow('daily-report')}
+                                            className="mx-1 flex w-[calc(100%-8px)] items-center gap-2 rounded-[2px] px-2.5 py-1.5 text-left text-xs hover:bg-slate-100"
+                                        >
+                                            <Icon name="bar-chart" size={13} className="text-[#1778c2]" />
+                                            Laporan Harian Kasir
+                                        </button>
                                         {[
                                             { key: 'billing' as const, label: 'Sales (Billing)' },
                                             { key: 'product' as const, label: 'Sales (Product)' },

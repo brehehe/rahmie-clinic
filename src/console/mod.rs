@@ -1,3 +1,5 @@
+mod clinical_billing_reconcile;
+mod clinical_photos_migrate;
 pub mod db_verify;
 mod dummy_transactions;
 mod exports_prune;

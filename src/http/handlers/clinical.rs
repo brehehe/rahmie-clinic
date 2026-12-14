@@ -5,15 +5,27 @@ use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
+use serde::Serialize;
 
 use crate::actions::clinical::{
     ExaminationInput, PhotoUploadLine, PrescriptionIngredient, PrescriptionLine, TreatmentOrderLine,
     add_medical_record_addendum, add_medical_record_photo, clinical_photo_for_view, delete_medical_record_photo,
-    get_examination_workspace, list_clinical_followups, list_clinical_history, list_clinical_patients,
-    list_clinical_prescriptions, save_examination,
+    get_examination_workspace, get_visit_billing_summary, list_clinical_followups, list_clinical_history,
+    list_clinical_patients, list_clinical_prescriptions, save_examination,
 };
-use crate::actions::rbac::{user_has_branch_access, user_has_permission};
+use crate::actions::rbac::{require_permission, user_has_branch_access, user_has_permission};
+use crate::actions::visits_queue::{default_poli_for_purpose, queue_code};
+use crate::http::handlers::patient_visits::{self, PatientVisitFilters};
 use crate::models::{Branch, MedicalRecord, Treatment, User, Visit, VisitStatus};
+use crate::support::business_date::{clinic_date, clinic_date_now};
+
+#[derive(Serialize)]
+struct ClinicalQueueVisit {
+    #[serde(flatten)]
+    visit: Visit,
+    queue_code: String,
+    destination: String,
+}
 
 #[laravel::query]
 pub struct ClinicalQueueQuery {
@@ -137,6 +149,7 @@ pub async fn index(
     session: Session,
     Query(query): Query<ClinicalQueueQuery>,
 ) -> laravel::Result<Page> {
+    require_permission(user.id, "medical_records.view").await?;
     render_clinical_workspace(user, session, query, "queue").await
 }
 
@@ -145,6 +158,17 @@ pub async fn history(
     session: Session,
     Query(query): Query<ClinicalQueueQuery>,
 ) -> laravel::Result<Page> {
+    if !user_has_permission(user.id, "medical_records.view").await? {
+        if query.tab.is_some() || query.patient.as_deref().is_none_or(|code| code.trim().is_empty()) {
+            return Err(laravel::abort(403));
+        }
+
+        return patient_visits::index(
+            Authenticated(user),
+            Query(PatientVisitFilters { patient: query.patient }),
+        )
+        .await;
+    }
     render_clinical_workspace(user, session, query, "history").await
 }
 
@@ -164,16 +188,6 @@ async fn render_clinical_workspace(
     }
     .to_string();
 
-    let can_view_records = user_has_permission(user.id, "medical_records.view").await?;
-    let can_view_patients = if tab != "queue" {
-        user_has_permission(user.id, "patients.view").await?
-    } else {
-        false
-    };
-    if !can_view_records && !can_view_patients {
-        return Err(laravel::abort(403));
-    }
-
     let branch_id = session
         .get::<String>("active_branch_id")
         .and_then(|s| s.parse::<Uuid>().ok())
@@ -185,19 +199,36 @@ async fn render_clinical_workspace(
         return Err(laravel::abort(403));
     }
 
+    let today = clinic_date_now();
     let (queue, history, patients, prescriptions, followups) = tokio::join!(
         async {
             if let Some(bid) = branch_id {
                 Visit::query()
                     .filter(
                         Visit::branch_id.eq(bid)
-                            & Visit::status.is_in([VisitStatus::Waiting.as_str(), VisitStatus::InExamination.as_str()]),
+                            & Visit::status.is_in([
+                                VisitStatus::Registered.as_str(),
+                                VisitStatus::Waiting.as_str(),
+                                VisitStatus::InExamination.as_str(),
+                            ])
+                            & (Visit::business_date.eq(today) | Visit::business_date.is_null()),
                     )
                     .with(Visit::patient)
                     .order_by(Visit::queue_number.asc())
                     .get()
                     .await
                     .unwrap_or_default()
+                    .into_iter()
+                    .filter(|visit| visit.business_date.unwrap_or_else(|| clinic_date(visit.checked_in_at)) == today)
+                    .map(|visit| ClinicalQueueVisit {
+                        queue_code: queue_code(visit.poli_name.as_deref(), visit.queue_number),
+                        destination: visit
+                            .poli_name
+                            .clone()
+                            .unwrap_or_else(|| default_poli_for_purpose(&visit.purpose).to_string()),
+                        visit,
+                    })
+                    .collect::<Vec<_>>()
             } else {
                 Vec::new()
             }
@@ -224,9 +255,7 @@ async fn render_clinical_workspace(
 }
 
 pub async fn show(Authenticated(user): Authenticated<User>, visit: Visit) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "medical_records.view").await?
-        && !user_has_permission(user.id, "patients.view").await?
-    {
+    if !user_has_permission(user.id, "medical_records.view").await? {
         return Err(laravel::abort(403));
     }
     if !user_has_branch_access(user.id, visit.branch_id).await? {
@@ -243,7 +272,11 @@ pub async fn show(Authenticated(user): Authenticated<User>, visit: Visit) -> lar
             .first(),
         async {
             Treatment::query()
-                .filter(Treatment::is_active.eq(true) & Treatment::deleted_at.is_null())
+                .filter(
+                    Treatment::company_id.eq(visit.company_id)
+                        & Treatment::is_active.eq(true)
+                        & Treatment::deleted_at.is_null(),
+                )
                 .order_by(Treatment::name.asc())
                 .get()
                 .await
@@ -257,7 +290,22 @@ pub async fn show(Authenticated(user): Authenticated<User>, visit: Visit) -> lar
     let record_id = record.as_ref().map(|r| r.id);
     let branch_name = branch_res?.map(|b| b.name).unwrap_or_else(|| "Klinik".to_string());
 
-    let workspace = get_examination_workspace(visit.id, visit.patient_id, record_id).await;
+    let branch_ids: Vec<_> = crate::actions::rbac::user_branches(user.id)
+        .await?
+        .into_iter()
+        .map(|branch| branch.id)
+        .collect();
+    let (workspace, billing) = tokio::try_join!(
+        get_examination_workspace(
+            visit.company_id,
+            visit.id,
+            visit.patient_id,
+            record_id,
+            &branch_ids,
+            visit.branch_id
+        ),
+        get_visit_billing_summary(&visit),
+    )?;
 
     Ok(inertia::render(
         "clinical/Examine",
@@ -267,6 +315,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, visit: Visit) -> lar
             branch_name,
             doctor_name => user.name,
             treatments,
+            billing,
             products => workspace.products,
             allergies => workspace.allergies,
             existing_treatments => workspace.existing_treatments,
@@ -274,6 +323,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, visit: Visit) -> lar
             photos => workspace.photos,
             addenda => workspace.addenda,
             patient_history => workspace.patient_history,
+            patient_deposits => workspace.patient_deposits,
         },
     ))
 }
@@ -452,14 +502,10 @@ pub async fn photo(
         return Err(laravel::abort(403));
     }
 
-    let (branch_id, content_type, bytes) = clinical_photo_for_view(photo_id).await?;
-    if !user_has_branch_access(user.id, branch_id).await? {
-        return Err(laravel::abort(404));
-    }
-
-    Ok(laravel::storage::Bytes::from(bytes).into_response().with_headers([
+    let (content_type, bytes) = clinical_photo_for_view(photo_id, user.id).await?;
+    Ok(bytes.into_response().with_headers([
         ("content-type", content_type),
-        ("cache-control", "private, no-store".to_string()),
-        ("x-content-type-options", "nosniff".to_string()),
+        ("cache-control", "private, no-store"),
+        ("x-content-type-options", "nosniff"),
     ]))
 }

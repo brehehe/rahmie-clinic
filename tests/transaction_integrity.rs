@@ -646,7 +646,163 @@ async fn pos_pay_endpoint_reports_conflict_without_shift() -> laravel::Result<()
             "idempotency_key": "trx-http-no-shift"
         }))
         .await
-        .assert_status(409);
+        .assert_status(409)
+        .assert_see("Buka shift kasir sebelum mencatat pembayaran.");
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn pos_daily_report_uses_wib_and_shows_full_shift_reconciliation() -> laravel::Result<()> {
+    use app::models::{CashierSession, Refund};
+    use laravel::time::Timestamp;
+
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    let cashier = app
+        .scope(async || -> laravel::Result<_> {
+            let fx = fixture().await?;
+            let other_branch = Branch::query().filter(Branch::code.eq("02")).first().await?.unwrap();
+            let before_midnight = "2026-12-10T16:50:00Z".parse::<Timestamp>().unwrap();
+            let after_midnight = "2026-12-10T17:10:00Z".parse::<Timestamp>().unwrap();
+            let shift = laravel::model::create!(CashierSession {
+                branch_id: fx.branch.id,
+                cashier_id: fx.user.id,
+                opened_at: before_midnight,
+                closed_at: Some(after_midnight),
+                opening_cash: Decimal::from(1000),
+                expected_cash: Some(Decimal::from(1400)),
+                actual_cash: Some(Decimal::from(1390)),
+                variance_amount: Some(Decimal::from(-10)),
+                variance_reason: Some("Rekonsiliasi uji".to_string()),
+                status: "closed",
+            })
+            .await?;
+            let invoice = create_pos_invoice(
+                fx.branch.id,
+                fx.user.id,
+                None,
+                vec![line("treatment", fx.treatment.id, 1)],
+            )
+            .await?;
+            let mut cash_payment_id = None;
+            for (number, branch_id, shift_id, method, paid_at, amount, topup) in [
+                (
+                    "REPORT-CASH-PREV",
+                    fx.branch.id,
+                    Some(shift.id),
+                    "cash",
+                    before_midnight,
+                    300,
+                    false,
+                ),
+                (
+                    "REPORT-CASH-TOPUP",
+                    fx.branch.id,
+                    Some(shift.id),
+                    "cash",
+                    after_midnight,
+                    200,
+                    true,
+                ),
+                (
+                    "REPORT-QRIS",
+                    fx.branch.id,
+                    Some(shift.id),
+                    "qris",
+                    after_midnight,
+                    500,
+                    false,
+                ),
+                (
+                    "REPORT-DEPOSIT",
+                    fx.branch.id,
+                    Some(shift.id),
+                    "deposit",
+                    after_midnight,
+                    100,
+                    false,
+                ),
+                (
+                    "REPORT-OTHER-BRANCH",
+                    other_branch.id,
+                    None,
+                    "cash",
+                    after_midnight,
+                    900,
+                    false,
+                ),
+            ] {
+                let payment = laravel::model::create!(Payment {
+                    branch_id,
+                    cashier_session_id: shift_id,
+                    payment_number: number,
+                    payment_method: method,
+                    amount: Decimal::from(amount),
+                    status: "succeeded",
+                    idempotency_key: number,
+                    is_deposit_topup: topup,
+                    paid_at,
+                    processed_by: fx.user.id,
+                })
+                .await?;
+                if number == "REPORT-CASH-PREV" {
+                    cash_payment_id = Some(payment.id);
+                }
+            }
+            laravel::model::create!(Refund {
+                branch_id: fx.branch.id,
+                invoice_id: invoice.id,
+                payment_id: cash_payment_id.expect("Pembayaran tunai uji harus tersedia"),
+                refund_number: "REPORT-REFUND",
+                amount: Decimal::from(100),
+                reason: "Uji laporan",
+                status: "approved",
+                requested_by: fx.user.id,
+                completed_at: Some(after_midnight),
+                payment_method: "cash",
+                cashier_session_id: Some(shift.id),
+            })
+            .await?;
+            open_cashier_session(fx.branch.id, fx.user.id, Decimal::from(400)).await?;
+            let active_shift = app::models::CashierSession::query()
+                .filter(CashierSession::cashier_id.eq(fx.user.id) & CashierSession::status.eq("open"))
+                .first()
+                .await?
+                .unwrap();
+            let active_shift_id = active_shift.id;
+            laravel::db::query!(
+                "UPDATE cashier_sessions SET opened_at = {after_midnight} WHERE id = {active_shift_id}"
+            )
+            .update()
+            .await?;
+            Ok(fx.user)
+        })
+        .await?;
+
+    app.get("/pos/reports/daily?date=2026-12-11")
+        .acting_as(&cashier)
+        .await
+        .assert_ok()
+        .assert_json_path("date", "2026-12-11")
+        .assert_json_path("methods.0.method", "cash")
+        .assert_json_path("methods.0.received", 200.0)
+        .assert_json_path("methods.0.topups", 200.0)
+        .assert_json_path("methods.0.refunded", 100.0)
+        .assert_json_path("methods.1.moneyMovement", false)
+        .assert_json_path("methods.2.method", "qris")
+        .assert_json_path("methods.2.received", 500.0)
+        .assert_json_path("shifts.0.status", "open")
+        .assert_json_path("shifts.0.expectedCash", 400.0)
+        .assert_json_path("shifts.1.status", "closed")
+        .assert_json_path("shifts.1.openedAt", "10/12/2026 23:50")
+        .assert_json_path("shifts.1.closedAt", "11/12/2026 00:10")
+        .assert_json_path("shifts.1.methods.0.received", 500.0)
+        .assert_json_path("shifts.1.actualCash", 1390.0)
+        .assert_json_path("shifts.1.varianceAmount", -10.0);
+    app.get("/pos/reports/daily?date=invalid")
+        .acting_as(&cashier)
+        .await
+        .assert_status(422);
     Ok(())
 }

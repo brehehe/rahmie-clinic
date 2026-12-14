@@ -1,7 +1,7 @@
 # 10 — Promo & Marketing
 
 ## 1. Tujuan Modul
-Mengelola kampanye event promo klinik, diskon produk/tindakan berbasis event, serta benefit diskon otomatis berdasarkan posisi/tier keanggotaan pasien.
+Mengelola event dan promo produk atau tindakan yang dipakai saat billing. Aturan diskon memakai posisi Anggota, Keluarga, dan Reseller. Checkout mandiri POS, penjualan langsung apotek, dan tagihan BP-01 memakai aturan tersebut saat `FEATURE_MEMBER_DISCOUNTS` diaktifkan. Minimum dinilai dari subtotal bruto per invoice. BP-01 menilai ulang kelayakan saat resep atau tindakan mengubah invoice yang belum dibayar. Nominal berlaku per unit, dan satu potongan terbesar dipakai per baris. Pengaktifan mengikuti D06–D09 pada [audit Fase 02](../02-new/02-audit-fitur-dan-gap.md).
 
 ## 2. Daftar Submenu & Rute
 | Submenu | Rute Utama | Halaman / Aksi Pendukung |

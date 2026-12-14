@@ -97,6 +97,7 @@ pub struct InvoiceItem {
     pub line_total: Decimal,
     /// Set when the discount came from an active promotion, so the invoice explains itself.
     pub promotion_item_id: Option<Uuid>,
+    pub member_discount_id: Option<Uuid>,
     pub promotion_name: Option<String>,
 }
 

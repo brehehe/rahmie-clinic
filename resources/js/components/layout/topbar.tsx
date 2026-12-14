@@ -1,6 +1,6 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import { useMemo, useState } from 'react';
-import { navItems } from '@/components/layout/sidebar';
+import { visibleNavigation } from '@/components/layout/sidebar';
 import { BranchSelector } from '@/components/shared/branch-selector';
 import { Icon } from '@/components/ui/icon';
 import type { SharedProps } from '@/types';
@@ -16,15 +16,15 @@ export function Topbar({ onToggleSidebar, onOpenMobileMenu }: TopbarProps) {
     const branches = auth?.branches ?? [];
     const activeBranchId = auth?.activeBranchId ?? null;
     const permissions = auth?.permissions ?? [];
-    const primaryRole = auth?.roles?.[0] ?? (user ? `@${user.username}` : '');
+    const roles = auth?.roles ?? [];
+    const primaryRole = roles[0] ?? (user ? `@${user.username}` : '');
 
     const [searchQuery, setSearchQuery] = useState('');
     const [searchOpen, setSearchOpen] = useState(false);
 
     const searchableRoutes = useMemo(() => {
         const items: { label: string; group: string; href: string }[] = [];
-        for (const item of navItems) {
-            if (item.permission && !permissions.includes(item.permission)) continue;
+        for (const item of visibleNavigation(permissions, roles)) {
             items.push({ label: item.label, group: 'Menu Utama', href: item.href });
             if (item.children) {
                 for (const sub of item.children) {
@@ -33,7 +33,7 @@ export function Topbar({ onToggleSidebar, onOpenMobileMenu }: TopbarProps) {
             }
         }
         return items;
-    }, [permissions]);
+    }, [permissions, roles]);
 
     const filteredResults = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
@@ -82,8 +82,8 @@ export function Topbar({ onToggleSidebar, onOpenMobileMenu }: TopbarProps) {
                             setSearchQuery(e.target.value);
                             setSearchOpen(true);
                         }}
-                        placeholder="Cari pasien, transaksi, produk, atau menu..."
-                        aria-label="Pencarian cepat menu dan data"
+                        placeholder="Cari menu..."
+                        aria-label="Cari menu"
                         className="h-10 w-full rounded-full border border-[var(--color-border)] bg-[var(--color-surface-muted)]/70 py-2 pr-10 pl-4 text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:border-[var(--color-primary)] focus:bg-[var(--color-surface)] focus:outline-none"
                     />
                     <Icon
@@ -114,23 +114,26 @@ export function Topbar({ onToggleSidebar, onOpenMobileMenu }: TopbarProps) {
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2.5">
-                <Link
-                    href="/pharmacy/orders"
-                    aria-label="Notifikasi operasional"
-                    title="Antrean & Notifikasi"
-                    className="relative flex h-11 w-11 items-center justify-center rounded-[var(--radius-control)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] md:h-10 md:w-10"
-                >
-                    <Icon name="bell" size={20} />
-                </Link>
-
-                <Link
-                    href="/reports/pharmacy-summary"
-                    aria-label="Pusat bantuan & laporan"
-                    title="Laporan Operasional"
-                    className="hidden h-10 w-10 items-center justify-center rounded-[var(--radius-control)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] sm:flex"
-                >
-                    <Icon name="help-circle" size={20} />
-                </Link>
+                {permissions.includes('prescriptions.verify') && (
+                    <Link
+                        href="/pharmacy/orders"
+                        aria-label="Notifikasi operasional"
+                        title="Antrean & Notifikasi"
+                        className="relative flex h-11 w-11 items-center justify-center rounded-[var(--radius-control)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] md:h-10 md:w-10"
+                    >
+                        <Icon name="bell" size={20} />
+                    </Link>
+                )}
+                {permissions.includes('reports.view') && (
+                    <Link
+                        href="/reports/pharmacy-summary"
+                        aria-label="Pusat bantuan & laporan"
+                        title="Laporan Operasional"
+                        className="hidden h-10 w-10 items-center justify-center rounded-[var(--radius-control)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] sm:flex"
+                    >
+                        <Icon name="help-circle" size={20} />
+                    </Link>
+                )}
 
                 {user && (
                     <div className="flex items-center gap-2.5 border-l border-[var(--color-border)] pl-3">

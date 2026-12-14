@@ -21,14 +21,24 @@ interface MemberDiscountRow {
     isActive: boolean;
 }
 
-const TIER_OPTIONS = ['Umum', 'Silver', 'Gold', 'Platinum', 'VIP', 'Karyawan'];
+const TIER_OPTIONS = [
+    { value: 'anggota', label: 'Anggota' },
+    { value: 'keluarga', label: 'Keluarga' },
+    { value: 'reseller', label: 'Reseller' },
+];
 
-export default function MemberDiscounts({ discounts }: { discounts: MemberDiscountRow[] }) {
+export default function MemberDiscounts({
+    discounts,
+    checkoutEnabled,
+}: {
+    discounts: MemberDiscountRow[];
+    checkoutEnabled: boolean;
+}) {
     const [openCreate, setOpenCreate] = useState(false);
-    const [tier, setTier] = useState('Silver');
+    const [tier, setTier] = useState('anggota');
     const [targetType, setTargetType] = useState<'all' | 'product' | 'treatment'>('all');
     const [discountType, setDiscountType] = useState<'percent' | 'nominal'>('percent');
-    const [discountValue, setDiscountValue] = useState(10);
+    const [discountValue, setDiscountValue] = useState(0);
     const [minSpend, setMinSpend] = useState(0);
     const [submitting, setSubmitting] = useState(false);
 
@@ -148,14 +158,10 @@ export default function MemberDiscounts({ discounts }: { discounts: MemberDiscou
                 }
             />
 
-            {/*
-                Tier rules are stored but not yet applied at checkout: the applicable tier set,
-                stacking rules, and caps are still open decisions (D06–D09).
-            */}
             <div className="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
-                <strong className="font-semibold">Belum berlaku di kasir.</strong> Aturan tier di bawah tersimpan
-                sebagai konfigurasi. Penerapan otomatis saat checkout menunggu keputusan basis tier dan aturan stacking
-                sebelum diaktifkan.
+                {checkoutEnabled
+                    ? 'Aturan aktif berlaku di billing POS mandiri dan penjualan langsung apotek. Potongan terbesar per baris yang dipakai.'
+                    : 'Penerapan di kasir masih nonaktif. Aturan dapat disiapkan di sini.'}
             </div>
 
             <DataTable
@@ -164,7 +170,7 @@ export default function MemberDiscounts({ discounts }: { discounts: MemberDiscou
                 rows={discounts}
                 getRowId={(r) => r.id}
                 emptyTitle="Belum ada aturan diskon anggota"
-                emptyDescription="Klik '+ Tambah Aturan Diskon Tier' untuk menambahkan diskon Silver, Gold, Platinum, atau VIP."
+                emptyDescription="Tambahkan aturan untuk posisi Anggota, Keluarga, atau Reseller."
             />
 
             <Modal
@@ -183,8 +189,8 @@ export default function MemberDiscounts({ discounts }: { discounts: MemberDiscou
                                 className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
                             >
                                 {TIER_OPTIONS.map((t) => (
-                                    <option key={t} value={t}>
-                                        {t}
+                                    <option key={t.value} value={t.value}>
+                                        {t.label}
                                     </option>
                                 ))}
                             </select>
@@ -219,7 +225,7 @@ export default function MemberDiscounts({ discounts }: { discounts: MemberDiscou
                                 className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
                             >
                                 <option value="percent">Persen (%)</option>
-                                <option value="nominal">Nominal (Rp)</option>
+                                <option value="nominal">Nominal per unit (Rp)</option>
                             </select>
                         </div>
                         <div>
@@ -243,7 +249,7 @@ export default function MemberDiscounts({ discounts }: { discounts: MemberDiscou
                     </div>
                     <div>
                         <label className="mb-1 block text-xs font-medium text-slate-700">
-                            Minimum Transaksi (Rp, opsional)
+                            Minimum subtotal sebelum diskon (Rp)
                         </label>
                         <input
                             type="text"

@@ -33,10 +33,18 @@ Detail matriks dan helper ada di [RBAC.md](RBAC.md).
 
 ## 4. Privasi Rekam Medis & Foto
 
-- Foto klinis **tidak lagi** disimpan di `public/uploads/clinical`. File ditulis ke disk privat `local` (`storage/app/private/clinical`) dan disajikan lewat `GET /clinical/photos/{photo}`.
-- Endpoint foto memeriksa `medical_records.view` **dan** `user_has_branch_access` terhadap cabang visit; respons memakai `Cache-Control: private, no-store` dan `X-Content-Type-Options: nosniff`.
-- Foto lama berformat `/uploads/clinical/...` dipindahkan ke storage privat saat pertama kali dibaca (migrasi bertahap, tanpa menghapus file sumber sebelum verifikasi).
-- Hapus foto memakai `DELETE ... RETURNING image_url` dan menghapus file privat yang sesuai.
+### Foto klinis
+
+- Unggahan JPEG, PNG, dan WebP dibatasi hingga 8 MiB setelah decode. Server memeriksa tanda pengenal format dan menulis nama yang dibuat server ke disk `local` di `storage/app/private/clinical`.
+- `GET /clinical/photos/{photo}` memeriksa `medical_records.view` dan akses cabang rekam medis sebelum membaca file. Respons memakai `Cache-Control: private, no-store` dan `X-Content-Type-Options: nosniff`. Workspace juga membatasi riwayat sesuai cabang yang ditugaskan.
+- Tambah dan hapus lewat endpoint foto berlaku untuk rekam medis draft. Koreksi teks setelah finalisasi memakai addendum. `image_url` membawa kunci relatif internal. Referensi lama `/uploads/clinical/...` tetap menunjuk file dengan nama yang sama di storage privat.
+
+#### Migrasi per lingkungan
+
+1. Blokir `/uploads/clinical/` pada proxy atau static server yang melayani direktori publik secara langsung. Untuk Laravel, rute lama mengembalikan 404. Ambil backup privat terkontrol dan hentikan penulisan sebelum migrasi.
+2. Saat direktori sumber dari deployment lama masih ada, jalankan `rahmie clinical:photos-migrate` dari base path aplikasi atau `cargo run -- clinical:photos-migrate`. Jika deployment menimpa direktori publik, pindahkan folder sumber lama ke host migrasi sebelum penggantian. Container baru mengecualikan `public/uploads` dari build context. Pada migrasi Docker, mount direktori sumber lama pada path aplikasi dan volume target privat hanya selama perintah dijalankan.
+3. Perintah membandingkan isi file privat dan sumber sebelum menghapus salinan publik. Jika file tujuan berbeda, perintah berhenti dengan file sumber tetap ada. Perbaiki konflik dari backup dan jalankan kembali. Kunci di database dapat tetap berformat lama. Setiap request baca hanya membuka disk privat.
+4. Verifikasi semua referensi foto dapat dibuka dengan akun klinis cabang yang sah dan URL lama merespons 404. Mount volume persisten pada `/app/storage` di Docker. Sertakan `storage/app/private` bersama database dalam [prosedur backup dan restore](BACKUP_RESTORE.md).
 
 ## 5. Audit Log & Redaksi
 - Tabel `audit_logs` menyimpan `actor_id`, `action`, `resource_type`, `resource_id`, `before_data`, `after_data`, dan `reason`.

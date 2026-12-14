@@ -1,5 +1,6 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { useEffect, useMemo, useState } from 'react';
+import { toast } from '@/components/feedback/toast';
 import { SelectSearch } from '@/components/forms/select-search';
 import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader } from '@/components/layout/page-header';
@@ -15,10 +16,9 @@ type HistoryCategory = 'records' | 'patients' | 'prescriptions' | 'followups';
 
 interface QueueVisit {
     id: string;
-    queue_number: number;
+    queue_code: string;
     visit_number: string;
-    purpose?: string | null;
-    poli_name?: string | null;
+    destination: string;
     status: string;
     patient: { name: string; patient_code: string } | null;
 }
@@ -119,6 +119,7 @@ export default function ClinicalQueue({
     const [statusFilter, setStatusFilter] = useState('');
     const [dateFrom, setDateFrom] = useState('');
     const [dateTo, setDateTo] = useState('');
+    const [callingVisit, setCallingVisit] = useState<string | null>(null);
 
     useEffect(() => {
         setActiveTab(normalizeMainTab(tab));
@@ -307,9 +308,9 @@ export default function ClinicalQueue({
 
     const queueColumns: ColumnDef<QueueVisit>[] = [
         {
-            key: 'queue_number',
+            key: 'queue_code',
             header: 'Antrean',
-            render: (r) => <span className="font-bold tabular-nums">#{r.queue_number}</span>,
+            render: (r) => <span className="font-bold tabular-nums">{r.queue_code}</span>,
         },
         {
             key: 'visit_number',
@@ -332,9 +333,7 @@ export default function ClinicalQueue({
         {
             key: 'poli',
             header: 'Poli / Tujuan',
-            render: (r) => (
-                <span className="text-xs text-slate-600">{r.poli_name || r.purpose || 'Konsultasi Dokter'}</span>
-            ),
+            render: (r) => <span className="text-xs text-slate-600">{r.destination}</span>,
         },
         {
             key: 'status',
@@ -351,12 +350,42 @@ export default function ClinicalQueue({
             header: 'Aksi',
             align: 'right',
             render: (r) => (
-                <Link
-                    href={`/clinical/visits/${r.id}`}
-                    className="inline-flex min-h-9 items-center rounded-[var(--radius-control)] bg-[var(--color-primary)] px-3 text-xs font-medium text-white hover:bg-[var(--color-primary-hover)]"
-                >
-                    Periksa
-                </Link>
+                <div className="flex flex-wrap justify-end gap-2">
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={callingVisit !== null}
+                        onClick={() => {
+                            setCallingVisit(r.id);
+                            router.post(
+                                `/registrations/${r.id}/call`,
+                                {},
+                                {
+                                    preserveScroll: true,
+                                    onSuccess: () => toast.success(`Memanggil antrean ${r.queue_code}`),
+                                    onHttpException: () => {
+                                        toast.error('Panggilan gagal', 'Muat ulang daftar dan periksa status antrean.');
+                                        return false;
+                                    },
+                                    onFinish: () => setCallingVisit(null),
+                                },
+                            );
+                        }}
+                    >
+                        {callingVisit === r.id
+                            ? 'Memanggil…'
+                            : r.status === 'in_examination'
+                              ? 'Panggil ulang'
+                              : 'Panggil'}
+                    </Button>
+                    <Link
+                        href={`/clinical/visits/${r.id}`}
+                        className="inline-flex min-h-9 items-center rounded-[var(--radius-control)] bg-[var(--color-primary)] px-3 text-xs font-medium text-white hover:bg-[var(--color-primary-hover)]"
+                    >
+                        Periksa
+                    </Link>
+                </div>
             ),
         },
     ];

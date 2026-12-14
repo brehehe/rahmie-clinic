@@ -92,13 +92,13 @@ export function CloseSessionModal({
     onClose: () => void;
     session: PosSessionInfo | null;
 }) {
-    const [actualCash, setActualCash] = useState(session?.expectedCash ?? 0);
+    const [actualCash, setActualCash] = useState(Math.max(0, session?.expectedCash ?? 0));
     const [varianceReason, setVarianceReason] = useState('');
     const [submitting, setSubmitting] = useState(false);
 
     useEffect(() => {
         if (open && session) {
-            setActualCash(session.expectedCash);
+            setActualCash(Math.max(0, session.expectedCash));
             setVarianceReason('');
         }
     }, [open, session?.expectedCash]);
@@ -142,6 +142,10 @@ export function CloseSessionModal({
                         <Money amount={session.cashCollected} className="font-medium tabular-nums" />
                     </div>
                     <div className="flex justify-between">
+                        <span className="text-[var(--color-text-secondary)]">Refund Tunai</span>
+                        <Money amount={session.cashRefunded} className="font-medium tabular-nums" />
+                    </div>
+                    <div className="flex justify-between">
                         <span className="text-[var(--color-text-secondary)]">Non-Tunai (QRIS/Transfer/Kartu)</span>
                         <Money amount={session.nonCashCollected} className="font-medium tabular-nums" />
                     </div>
@@ -156,13 +160,15 @@ export function CloseSessionModal({
                         <label className="text-xs font-medium text-[var(--color-text-secondary)]">
                             Kas Fisik Aktual di Laci (Rp) *
                         </label>
-                        <button
-                            type="button"
-                            onClick={() => setActualCash(session.expectedCash)}
-                            className="text-xs font-semibold text-[var(--color-primary)] hover:underline"
-                        >
-                            Samakan dengan Kas Sistem
-                        </button>
+                        {session.expectedCash >= 0 && (
+                            <button
+                                type="button"
+                                onClick={() => setActualCash(session.expectedCash)}
+                                className="text-xs font-semibold text-[var(--color-primary)] hover:underline"
+                            >
+                                Samakan dengan Kas Sistem
+                            </button>
+                        )}
                     </div>
                     <div className="flex items-center rounded-[var(--radius-control)] border border-[var(--color-control-border)] bg-[var(--color-surface)] px-3">
                         <span className="mr-2 text-sm font-semibold text-[var(--color-text-secondary)]">Rp</span>

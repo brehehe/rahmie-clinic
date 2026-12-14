@@ -383,9 +383,14 @@ async fn compute_kpis(
                 "SELECT
                     COUNT(*) FILTER (WHERE created_at >= {cur_start_date}::date::timestamp)::bigint AS cur_tr,
                     COUNT(*) FILTER (WHERE created_at < {cur_start_date}::date::timestamp)::bigint AS prev_tr
-                 FROM treatment_orders
+                 FROM treatment_orders o
                  WHERE branch_id IN ({...branch_ids})
-                   AND status <> 'cancelled'
+                   AND o.status NOT IN ('draft', 'cancelled')
+                   AND NOT (
+                       o.status IN ('ordered', 'pending') AND EXISTS (
+                           SELECT 1 FROM medical_records mr WHERE mr.visit_id = o.visit_id AND mr.status = 'draft'
+                       )
+                   )
                    AND created_at >= {prev_start_date}::date::timestamp"
             )
             .select()
@@ -540,9 +545,14 @@ async fn compute_queues_and_activities(
 
     queues.pending_treatments = db::query!(
         "SELECT COUNT(*)::bigint
-         FROM treatment_orders
+         FROM treatment_orders o
          WHERE branch_id IN ({...branch_ids})
-           AND status IN ('pending', 'in_progress')"
+           AND o.status IN ('ordered', 'pending', 'in_progress')
+           AND NOT (
+               o.status IN ('ordered', 'pending') AND EXISTS (
+                   SELECT 1 FROM medical_records mr WHERE mr.visit_id = o.visit_id AND mr.status = 'draft'
+               )
+           )"
     )
     .scalar::<i64>()
     .await

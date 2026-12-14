@@ -563,6 +563,21 @@ async fn editing_a_pharmacy_order_reapplies_promotions() -> laravel::Result<()> 
         // Sold before the promotion existed: full price.
         let (order, invoice) = create_direct_pharmacy_sale(direct_sale(&cx, &product, 1)).await?;
         assert_eq!(invoice.discount_total, Decimal::from(0));
+        let pos_edit = update_pos_invoice(
+            invoice.id,
+            cx.branch.id,
+            cx.cashier.id,
+            vec![PosInvoiceLineInput {
+                item_type: "pharmacy".into(),
+                source_id: product.id,
+                description: product.name.clone(),
+                qty: 1,
+                discount_amount: None,
+                discount_reason: None,
+            }],
+        )
+        .await;
+        assert!(matches!(pos_edit, Err(error) if error.status() == 409));
 
         let rule = running_promotion(&cx, "Promo Susulan", "product", product.id, "nominal", 20_000).await?;
         let updated = app::actions::pharmacy::update_pharmacy_order(app::actions::pharmacy::UpdatePharmacyOrderInput {
@@ -576,6 +591,8 @@ async fn editing_a_pharmacy_order_reapplies_promotions() -> laravel::Result<()> 
                 product_id: product.id,
                 qty: 1,
                 unit_price: None,
+                description: None,
+                billing_note: None,
             }],
         })
         .await?;
@@ -593,6 +610,44 @@ async fn editing_a_pharmacy_order_reapplies_promotions() -> laravel::Result<()> 
         let items = items_of(invoice.id).await?;
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].promotion_item_id, Some(rule));
+
+        open_cashier_session(cx.branch.id, cx.cashier.id, Decimal::from(0)).await?;
+        Box::pin(app::actions::pharmacy_pos::process_invoice_payment(
+            app::actions::pharmacy_pos::ProcessPaymentInput {
+                invoice_id: invoice.id,
+                branch_id: cx.branch.id,
+                cashier_id: cx.cashier.id,
+                payment_method: "qris".into(),
+                amount: Decimal::from(50_000),
+                cash_received: None,
+                reference_no: None,
+                idempotency_key: "pharmacy-edit-partially-paid".into(),
+                deposit_id: None,
+            },
+        ))
+        .await?;
+        let detail = Box::pin(app::actions::pharmacy::get_pharmacy_order_detail(
+            order.id,
+            cx.branch.id,
+        ))
+        .await?;
+        assert_eq!(detail.invoice.unwrap().status, "partially_paid");
+        assert!(!detail.can_edit);
+        let orders = Box::pin(app::actions::pharmacy::list_pharmacy_orders_data(
+            Some(cx.branch.id),
+            None,
+            None,
+            None,
+        ))
+        .await?;
+        assert!(
+            !orders
+                .orders
+                .iter()
+                .find(|row| row.id == order.id.to_string())
+                .unwrap()
+                .can_edit
+        );
         Ok(())
     })
     .await
@@ -605,8 +660,10 @@ async fn editing_a_pharmacy_order_reapplies_promotions() -> laravel::Result<()> 
 #[laravel::test]
 async fn a_finalized_prescription_carries_its_product_promotion() -> laravel::Result<()> {
     use app::actions::clinical::{
-        ExaminationInput, PrescriptionLine, RegisterVisitInput, TreatmentOrderLine, register_visit, save_examination,
+        ExaminationInput, PrescriptionIngredient, PrescriptionLine, RegisterVisitInput, TreatmentOrderLine,
+        register_visit, save_examination,
     };
+    use serde_json::json;
 
     let app = app::testing::create();
     app.seed(app::seeders::database).await;
@@ -687,51 +744,248 @@ async fn a_finalized_prescription_carries_its_product_promotion() -> laravel::Re
                 qty: 1,
                 instructions: None,
             }],
-            prescriptions: vec![PrescriptionLine {
-                product_id: Some(product.id),
-                product_name: product.name.clone(),
-                qty: 1,
-                dosage_instruction: "1x malam".to_string(),
-                notes: None,
-                is_compounded: false,
-                racikan_group: None,
-                dosage_form: None,
-                dose_per_unit: None,
-                frequency: None,
-                route: None,
-                duration_days: None,
-                ingredients: vec![],
-            }],
+            prescriptions: vec![
+                PrescriptionLine {
+                    product_id: Some(product.id),
+                    product_name: product.name.clone(),
+                    qty: 1,
+                    dosage_instruction: "1x malam".to_string(),
+                    notes: None,
+                    is_compounded: false,
+                    racikan_group: None,
+                    dosage_form: None,
+                    dose_per_unit: Some("1".into()),
+                    frequency: Some("1 x sehari".into()),
+                    route: Some("Oral".into()),
+                    duration_days: Some(5),
+                    ingredients: vec![],
+                },
+                PrescriptionLine {
+                    product_id: None,
+                    product_name: "Racikan uji".into(),
+                    qty: 2,
+                    dosage_instruction: "1x malam".into(),
+                    notes: None,
+                    is_compounded: true,
+                    racikan_group: Some("R1".into()),
+                    dosage_form: None,
+                    dose_per_unit: None,
+                    frequency: None,
+                    route: None,
+                    duration_days: None,
+                    ingredients: vec![PrescriptionIngredient {
+                        product_id: Some(product.id),
+                        name: product.name.clone(),
+                        strength: None,
+                        qty: Some("2".into()),
+                    }],
+                },
+            ],
             photos: vec![],
             finalize: true,
         })
         .await?;
 
-        // Finalizing the examination writes the prescription onto the visit invoice. The treatment
-        // line is billed later, when the treatment order completes, so only the pharmacy line is
-        // present here.
         let invoice = Invoice::query()
             .filter(Invoice::visit_id.eq(visit.id))
             .first()
             .await?
             .expect("visit invoice should exist");
-        assert_eq!(invoice.subtotal, Decimal::from(150_000));
-        assert_eq!(invoice.discount_total, Decimal::from(20_000));
-        assert_eq!(invoice.grand_total, Decimal::from(130_000));
+        assert_eq!(invoice.subtotal, Decimal::from(550_000));
+        assert_eq!(invoice.discount_total, Decimal::from(30_000));
+        assert_eq!(invoice.grand_total, Decimal::from(520_000));
 
         let items = items_of(invoice.id).await?;
-        assert_eq!(items.len(), 1);
-        let pharmacy = items.iter().find(|i| i.item_type == "pharmacy").expect("pharmacy line");
+        assert_eq!(items.len(), 3);
+        let pharmacy = items
+            .iter()
+            .find(|i| i.description == product.name)
+            .expect("catalog item");
         assert_eq!(pharmacy.discount_amount, Decimal::from(20_000));
         assert_eq!(pharmacy.line_total, Decimal::from(130_000));
         assert_eq!(pharmacy.promotion_name.as_deref(), Some("Promo Produk"));
+        let fixed = items
+            .iter()
+            .find(|item| item.description.contains("Racikan uji"))
+            .unwrap();
+        let order = app::models::PharmacyOrder::query()
+            .filter(app::models::PharmacyOrder::visit_id.eq(visit.id))
+            .first()
+            .await?
+            .unwrap();
+        let edited = app::actions::pharmacy::update_pharmacy_order(app::actions::pharmacy::UpdatePharmacyOrderInput {
+            order_id: order.id,
+            branch_id: branch.id,
+            actor_id: doctor.id,
+            customer_name: order.customer_name,
+            customer_phone: None,
+            recommended_by_employee_id: None,
+            items: vec![app::actions::pharmacy::UpdatePharmacyOrderLine {
+                product_id: product.id,
+                qty: 2,
+                unit_price: None,
+                description: None,
+                billing_note: None,
+            }],
+        })
+        .await?;
+        assert_eq!(edited.grand_total, Decimal::from(580_000));
+        let revised = items_of(invoice.id).await?;
+        assert_eq!(revised.len(), 3);
+        assert!(revised.iter().any(|item| item.id == fixed.id
+            && item.source_id == fixed.source_id
+            && item.line_total == Decimal::from(300_000)));
+        let cashier = app::models::User::query()
+            .filter(app::models::User::username.eq("kasir.cerme"))
+            .first()
+            .await?
+            .unwrap();
+        app.get("/pos?status=issued")
+            .acting_as(&cashier)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("invoices.0.items.1.prescriptionItem.dosageInstruction", "1x malam")
+            .equals("invoices.0.items.1.prescriptionItem.frequency", "1 x sehari")
+            .equals("invoices.0.items.1.prescriptionItem.durationDays", 5)
+            .equals("invoices.0.items.2.prescriptionItem.racikanGroup", "R1")
+            .equals("invoices.0.items.2.prescriptionItem.ingredients.0.name", &product.name)
+            .equals("invoices.0.items.2.prescriptionItem.ingredients.0.qty", "2");
+        let revise_line = format!("/pos/invoices/{}/items", invoice.id);
+        app.post(&revise_line)
+            .acting_as(&cashier)
+            .json(json!({ "item_id": fixed.id, "qty": 3, "unit_price": "120000" }))
+            .await
+            .assert_forbidden();
+        let pharmacist = User::query().filter(User::username.eq("apotek.cerme")).first().await?.unwrap();
+        let substitute = app::models::Product::query()
+            .filter(app::models::Product::sku.eq("SR-0001")).first().await?.unwrap();
+        let compound = format!("/pharmacy/orders/{}/compound", order.id);
+        app.post(&compound)
+            .acting_as(&pharmacist)
+            .json(json!({ "item_id": fixed.source_id, "qty": 12 }))
+            .await
+            .assert_redirect();
+        assert_eq!(app::models::PharmacyOrderItem::find_or_fail(fixed.source_id).await?.qty, 12);
+        assert_eq!(InvoiceItem::find_or_fail(fixed.id).await?.qty, 12);
+        let visit_billing_total = 670_000.0 + 10.0 * fixed.unit_price.to_string().parse::<f64>().unwrap();
+        let treatment_price = treatment.base_price.to_string().parse::<f64>().unwrap();
+        app.get(format!("/pharmacy/orders/{}/edit", order.id))
+            .acting_as(&pharmacist)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("order.visitTreatments.0.treatmentName", &treatment.name)
+            .equals("order.visitTreatments.0.billed", true)
+            .equals("order.visitTreatments.0.unitPrice", treatment_price)
+            .equals("order.visitBilling.invoiceTotal", visit_billing_total)
+            .equals("order.visitBilling.unbilledTreatmentTotal", 0.0);
+        let plan = json!({
+            "item_id": fixed.source_id, "qty": 1,
+            "details": {
+                "dosage_form": "Kapsul Racikan",
+                "dosage_instruction": "Gunakan pada malam hari",
+                "notes": "Simpan di tempat kering"
+            },
+            "ingredients": [{ "product_id": substitute.id, "qty": 1, "strength": "Dosis uji" }]
+        });
+        app.post(&compound).acting_as(&cashier).json(plan.clone()).await.assert_forbidden();
+        app.post(&compound).acting_as(&pharmacist).json(plan).await.assert_redirect();
+        app.get(format!("/pharmacy/orders/{}/edit", order.id))
+            .acting_as(&pharmacist)
+            .await
+            .assert_ok()
+            .assert_see("Kapsul Racikan")
+            .assert_see("Gunakan pada malam hari")
+            .assert_see("Dosis uji");
+        let billing_admin = User::query().filter(User::username.eq("admin.cerme")).first().await?.unwrap();
+        app.post(&revise_line)
+            .acting_as(&billing_admin)
+            .json(json!({ "item_id": fixed.id, "qty": 1, "unit_price": "120000", "description": "Racikan (1 bungkus)", "billing_detail": { "note": "Jumlah disesuaikan atas permintaan pasien" } }))
+            .await
+            .assert_redirect();
+        app.post(format!("/pos/invoices/{}/pharmacy-orders/{}", invoice.id, order.id))
+            .acting_as(&pharmacist)
+            .json(json!({
+                "items": [{ "product_id": product.id, "qty": 2, "unit_price": "150000", "description": "Produk nonracikan", "billing_detail": { "note": "Penyesuaian jumlah pembelian" } }],
+            }))
+            .await
+            .assert_redirect();
+        let renamed = items_of(invoice.id).await?;
+        assert!(renamed.iter().any(|item| item.id == fixed.id && item.description == "Racikan (1 bungkus)"));
+        assert!(renamed.iter().any(|item| item.description == "Produk nonracikan"));
+        app.assert_database_has("invoice_items", json!({
+            "id": fixed.id, "billing_note": "Jumlah disesuaikan atas permintaan pasien",
+        })).await;
+        app.assert_database_has("invoice_items", json!({
+            "invoice_id": invoice.id, "description": "Produk nonracikan", "billing_note": "Penyesuaian jumlah pembelian",
+        })).await;
+        app.post(&revise_line)
+            .acting_as(&billing_admin)
+            .json(json!({ "item_id": fixed.id, "qty": 1, "unit_price": "120000", "billing_detail": { "note": null } }))
+            .await
+            .assert_redirect();
+        app.assert_database_has("invoice_items", json!({ "id": fixed.id, "billing_note": null })).await;
+        let repriced = Invoice::find_or_fail(invoice.id).await?;
+        assert_eq!(repriced.grand_total, Decimal::from(490_000));
+        let order_item = app::models::PharmacyOrderItem::find_or_fail(fixed.source_id).await?;
+        assert_eq!(order_item.qty, 1);
+        assert_eq!(order_item.unit_price_snapshot, Decimal::from(120_000));
+        assert!(order_item.product_name_snapshot.contains("Racikan uji"));
+        app.assert_database_has("prescription_items", json!({
+            "prescription_id": order.prescription_id, "product_name_snapshot": "Racikan uji", "qty": 2,
+            "dosage_form": null, "dosage_instruction": "1x malam",
+        })).await;
+        open_cashier_session(branch.id, cashier.id, Decimal::from(0)).await?;
+        let payment = || app::actions::pharmacy_pos::ProcessPaymentInput {
+            invoice_id: invoice.id,
+            branch_id: branch.id,
+            cashier_id: cashier.id,
+            payment_method: "qris".into(),
+            amount: repriced.grand_total.clone(),
+            cash_received: None,
+            reference_no: None,
+            idempotency_key: "cashier-compound-reduction".into(),
+            deposit_id: None,
+        };
+        assert!(app::actions::pharmacy_pos::process_invoice_payment(payment()).await.is_err());
+        let approve = format!("/pharmacy/orders/{}/ingredient-approval", order.id);
+        app.post(&approve).acting_as(&cashier).await.assert_forbidden();
+        app.post(&approve).acting_as(&pharmacist).await.assert_redirect();
+        app.post(&compound)
+            .acting_as(&pharmacist)
+            .json(json!({
+                "item_id": fixed.source_id, "qty": 1,
+                "details": {
+                    "dosage_form": "Kapsul Racikan",
+                    "dosage_instruction": "Aturan pakai disesuaikan",
+                    "notes": null
+                }
+            }))
+            .await
+            .assert_redirect();
+        assert!(app::actions::pharmacy_pos::process_invoice_payment(payment()).await.is_err());
+        app.post(&approve).acting_as(&pharmacist).await.assert_redirect();
+        app::actions::pharmacy_pos::process_invoice_payment(payment()).await?;
+        app.assert_database_missing("stock_movements", json!({ "reference_id": order.id, "reference_type": "pharmacy_order" })).await;
+        app.assert_database_missing("stock_movements", json!({ "reference_id": order.id, "reference_type": "pharmacy_handover" })).await;
+        app::actions::pharmacy_pos::handover_pharmacy_order(order.id, branch.id, pharmacist.id, None).await?;
+        assert!(app::actions::pharmacy_pos::handover_pharmacy_order(order.id, branch.id, pharmacist.id, None).await.is_err());
+        let ingredient_qty: i64 = laravel::db::query!(
+            "SELECT COALESCE(-SUM(qty_delta), 0)::bigint FROM stock_movements
+             WHERE reference_type = 'pharmacy_handover' AND reference_id = {order.id} AND product_id = {substitute.id}"
+        ).scalar().await?.unwrap_or(0);
+        assert_eq!(ingredient_qty, 1);
+        app.assert_database_missing("stock_movements", json!({
+            "reference_id": order.id, "reference_type": "pharmacy_handover", "product_id": product.id,
+        })).await;
         Ok(())
     })
     .await
 }
 
 #[laravel::test]
-async fn billing_a_completed_treatment_order_applies_treatment_promotions() -> laravel::Result<()> {
+async fn finalizing_a_treatment_without_prescription_creates_one_discounted_invoice() -> laravel::Result<()> {
     use app::actions::clinical::{
         ExaminationInput, RegisterVisitInput, TreatmentOrderLine, register_visit, save_examination,
     };
@@ -767,6 +1021,16 @@ async fn billing_a_completed_treatment_order_applies_treatment_promotions() -> l
             consultant_id: Some(doctor.id),
             appointment_id: None,
         })
+        .await?;
+
+        let rule = running_promotion(
+            &ctx().await?,
+            "Promo Tindakan",
+            "treatment",
+            treatment.id,
+            "percent",
+            25,
+        )
         .await?;
 
         save_examination(ExaminationInput {
@@ -811,18 +1075,6 @@ async fn billing_a_completed_treatment_order_applies_treatment_promotions() -> l
             .await?
             .expect("treatment order should exist");
 
-        // Billing happens when the treatment order completes, after the promotion went live.
-        let rule = running_promotion(
-            &ctx().await?,
-            "Promo Tindakan",
-            "treatment",
-            treatment.id,
-            "percent",
-            25,
-        )
-        .await?;
-        app::actions::pharmacy_pos::bill_completed_treatment_order(order.id, doctor.id).await?;
-
         let invoice = Invoice::query()
             .filter(Invoice::visit_id.eq(visit.id))
             .first()
@@ -836,19 +1088,26 @@ async fn billing_a_completed_treatment_order_applies_treatment_promotions() -> l
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].promotion_item_id, Some(rule));
         assert_eq!(items[0].line_total, Decimal::from(75_000));
+
+        app::actions::treatments::complete_treatment_order(order, doctor.id, None, None).await?;
+        let invoices = Invoice::query().filter(Invoice::visit_id.eq(visit.id)).get().await?;
+        assert_eq!(invoices.len(), 1);
+        assert_eq!(items_of(invoice.id).await?.len(), 1);
         Ok(())
     })
     .await
 }
 
 #[laravel::test]
-async fn billing_treatment_later_keeps_the_prescription_discount_already_on_the_invoice() -> laravel::Result<()> {
+async fn visit_invoice_reprices_member_discounts_until_the_first_payment() -> laravel::Result<()> {
     use app::actions::clinical::{
         ExaminationInput, PrescriptionLine, RegisterVisitInput, TreatmentOrderLine, register_visit, save_examination,
     };
     use app::models::TreatmentOrder;
 
-    let app = app::testing::create();
+    let app = app::testing::configure()
+        .with_env("FEATURE_MEMBER_DISCOUNTS", "true")
+        .create();
     app.seed(app::seeders::database).await;
 
     app.scope(async || -> laravel::Result<()> {
@@ -871,7 +1130,17 @@ async fn billing_treatment_later_keeps_the_prescription_discount_already_on_the_
 
         let cx = ctx().await?;
         running_promotion(&cx, "Promo Produk", "product", product.id, "nominal", 20_000).await?;
-        running_promotion(&cx, "Promo Tindakan", "treatment", treatment.id, "percent", 10).await?;
+        let treatment_promo =
+            running_promotion(&cx, "Promo Tindakan", "treatment", treatment.id, "percent", 10).await?;
+        let member_rule = app::actions::marketing::create_member_discount(
+            branch.company_id,
+            "anggota".into(),
+            "all".into(),
+            "percent".into(),
+            Decimal::from(25),
+            Decimal::from(200_000),
+        )
+        .await?;
 
         let visit = register_visit(RegisterVisitInput {
             company_id: branch.company_id,
@@ -889,7 +1158,12 @@ async fn billing_treatment_later_keeps_the_prescription_discount_already_on_the_
         })
         .await?;
 
-        save_examination(ExaminationInput {
+        let mut patient = Patient::find_or_fail(visit.patient_id).await?;
+        laravel::model::update!(patient {
+            member_position: "anggota"
+        })
+        .await?;
+        Box::pin(save_examination(ExaminationInput {
             visit: visit.clone(),
             branch_code: branch.code.clone(),
             doctor_id: doctor.id,
@@ -936,8 +1210,16 @@ async fn billing_treatment_later_keeps_the_prescription_discount_already_on_the_
             }],
             photos: vec![],
             finalize: true,
-        })
+        }))
         .await?;
+
+        let original = Invoice::query()
+            .filter(Invoice::visit_id.eq(visit.id))
+            .first()
+            .await?
+            .unwrap();
+        assert_eq!(original.subtotal, Decimal::from(250_000));
+        assert_eq!(original.discount_total, Decimal::from(62_500));
 
         let order = TreatmentOrder::query()
             .filter(TreatmentOrder::visit_id.eq(visit.id))
@@ -945,26 +1227,268 @@ async fn billing_treatment_later_keeps_the_prescription_discount_already_on_the_
             .await?
             .expect("treatment order should exist");
 
-        // The invoice already carries the 20.000 prescription discount; billing the treatment must
-        // add its own 10.000 without wiping the first one.
-        app::actions::pharmacy_pos::bill_completed_treatment_order(order.id, doctor.id).await?;
+        Box::pin(app::actions::treatments::complete_treatment_order(
+            order, doctor.id, None, None,
+        ))
+        .await?;
 
-        let invoice = Invoice::query()
-            .filter(Invoice::visit_id.eq(visit.id))
-            .first()
-            .await?
-            .expect("visit invoice should exist");
+        let invoice = Invoice::find_or_fail(original.id).await?;
         assert_eq!(invoice.subtotal, Decimal::from(250_000));
-        assert_eq!(invoice.discount_total, Decimal::from(30_000));
-        assert_eq!(invoice.grand_total, Decimal::from(220_000));
-
+        assert_eq!(invoice.discount_total, Decimal::from(62_500));
+        assert_eq!(invoice.grand_total, Decimal::from(187_500));
         let items = items_of(invoice.id).await?;
         assert_eq!(items.len(), 2);
-        let pharmacy = items.iter().find(|i| i.item_type == "pharmacy").unwrap();
-        let treatment_item = items.iter().find(|i| i.item_type == "treatment").unwrap();
-        assert_eq!(pharmacy.discount_amount, Decimal::from(20_000));
-        assert_eq!(treatment_item.discount_amount, Decimal::from(10_000));
-        assert_eq!(treatment_item.line_total, Decimal::from(90_000));
+        assert!(
+            items
+                .iter()
+                .all(|item| item.member_discount_id == Some(member_rule) && item.promotion_item_id.is_none())
+        );
+        let treatment_item = items.iter().find(|item| item.item_type == "treatment").unwrap();
+        assert_eq!(treatment_item.discount_amount, Decimal::from(25_000));
+
+        let pharmacy_order = app::models::PharmacyOrder::query()
+            .filter(app::models::PharmacyOrder::visit_id.eq(visit.id))
+            .first()
+            .await?
+            .unwrap();
+        assert_eq!(pharmacy_order.discount_total, Decimal::from(37_500));
+        assert_eq!(pharmacy_order.grand_total, Decimal::from(112_500));
+        let edit = |price| app::actions::pharmacy::UpdatePharmacyOrderInput {
+            order_id: pharmacy_order.id,
+            branch_id: branch.id,
+            actor_id: doctor.id,
+            customer_name: pharmacy_order.customer_name.clone(),
+            customer_phone: None,
+            recommended_by_employee_id: None,
+            items: vec![app::actions::pharmacy::UpdatePharmacyOrderLine {
+                product_id: product.id,
+                qty: 1,
+                unit_price: Some(Decimal::from(price)),
+                description: None,
+                billing_note: None,
+            }],
+        };
+
+        app::actions::marketing::delete_promotion_item(treatment_promo, branch.company_id).await?;
+        let updated_order = Box::pin(app::actions::pharmacy::update_pharmacy_order(edit(50_000))).await?;
+        let edited = Invoice::find_or_fail(invoice.id).await?;
+        assert_eq!(edited.subtotal, Decimal::from(150_000));
+        assert_eq!(edited.discount_total, Decimal::from(30_000));
+        assert_eq!(edited.grand_total, Decimal::from(120_000));
+        assert_eq!(updated_order.grand_total, Decimal::from(30_000));
+        let items = items_of(invoice.id).await?;
+        let restored = items.iter().find(|item| item.id == treatment_item.id).unwrap();
+        assert_eq!(restored.promotion_item_id, Some(treatment_promo));
+        assert_eq!(restored.member_discount_id, None);
+        assert_eq!(restored.promotion_name.as_deref(), Some("Promo Tindakan"));
+
+        let free_rule = app::actions::marketing::create_member_discount(
+            branch.company_id,
+            "anggota".into(),
+            "all".into(),
+            "percent".into(),
+            Decimal::from(100),
+            Decimal::from(0),
+        )
+        .await?;
+        Box::pin(app::actions::pharmacy::update_pharmacy_order(edit(50_000))).await?;
+        assert_eq!(
+            Invoice::find_or_fail(invoice.id).await?.grand_total,
+            Decimal::from(120_000)
+        );
+        assert!(
+            items_of(invoice.id)
+                .await?
+                .iter()
+                .all(|item| item.member_discount_id.is_none())
+        );
+        app::actions::marketing::toggle_member_discount(free_rule, branch.company_id).await?;
+
+        let replacement = vec![line(treatment.id, 1, None)];
+        assert!(
+            Box::pin(update_pos_invoice(invoice.id, branch.id, cx.cashier.id, replacement))
+                .await
+                .is_err()
+        );
+        assert_eq!(items_of(invoice.id).await?.len(), 2);
+
+        open_cashier_session(branch.id, cx.cashier.id, Decimal::from(0)).await?;
+        app::actions::pharmacy::confirm_prescription_billing(&pharmacy_order, doctor.id).await?;
+        Box::pin(app::actions::pharmacy_pos::process_invoice_payment(
+            app::actions::pharmacy_pos::ProcessPaymentInput {
+                invoice_id: invoice.id,
+                branch_id: branch.id,
+                cashier_id: cx.cashier.id,
+                payment_method: "qris".into(),
+                amount: Decimal::from(30_000),
+                cash_received: None,
+                reference_no: None,
+                idempotency_key: "bp01-member-partial".into(),
+                deposit_id: None,
+            },
+        ))
+        .await?;
+        assert!(
+            Box::pin(app::actions::pharmacy::update_pharmacy_order(edit(150_000)))
+                .await
+                .is_err()
+        );
+        let settled = Invoice::find_or_fail(invoice.id).await?;
+        assert_eq!(settled.paid_amount, Decimal::from(30_000));
+        assert_eq!(settled.grand_total, Decimal::from(120_000));
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn member_rules_use_the_real_patient_tier_and_win_without_stacking() -> laravel::Result<()> {
+    let app = app::testing::configure()
+        .with_env("FEATURE_MEMBER_DISCOUNTS", "true")
+        .create();
+    app.seed(app::seeders::database).await;
+
+    app.scope(async || -> laravel::Result<()> {
+        let cx = ctx().await?;
+        let mut patient = cx.patient.clone();
+        laravel::model::update!(patient {
+            member_position: "anggota"
+        })
+        .await?;
+        let member_rule = app::actions::marketing::create_member_discount(
+            cx.branch.company_id,
+            "anggota".into(),
+            "treatment".into(),
+            "nominal".into(),
+            Decimal::from(10_000),
+            Decimal::from(200_000),
+        )
+        .await?;
+        let event = running_promotion(&cx, "Promo 5 persen", "treatment", cx.treatment.id, "percent", 5).await?;
+
+        let invoice = create_pos_invoice(
+            cx.branch.id,
+            cx.cashier.id,
+            Some(cx.patient.id),
+            vec![line(cx.treatment.id, 1, None)],
+        )
+        .await?;
+        let original = &items_of(invoice.id).await?[0];
+        assert_eq!(original.promotion_item_id, Some(event));
+        assert_eq!(original.member_discount_id, None);
+
+        let edited = update_pos_invoice(
+            invoice.id,
+            cx.branch.id,
+            cx.cashier.id,
+            vec![line(cx.treatment.id, 2, None)],
+        )
+        .await?;
+        assert_eq!(edited.discount_total, Decimal::from(20_000));
+        let applied = &items_of(invoice.id).await?[0];
+        assert_eq!(applied.member_discount_id, Some(member_rule));
+        assert_eq!(applied.promotion_item_id, None);
+
+        let manual = update_pos_invoice(
+            invoice.id,
+            cx.branch.id,
+            cx.cashier.id,
+            vec![line(cx.treatment.id, 2, Some(25_000))],
+        )
+        .await?;
+        assert_eq!(manual.discount_total, Decimal::from(25_000));
+        assert_eq!(items_of(invoice.id).await?[0].member_discount_id, None);
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_direct_sale_reprices_member_discounts_for_the_edited_quantity() -> laravel::Result<()> {
+    let app = app::testing::configure()
+        .with_env("FEATURE_MEMBER_DISCOUNTS", "true")
+        .create();
+    app.seed(app::seeders::database).await;
+
+    app.scope(async || -> laravel::Result<()> {
+        let (cx, product) = pharmacy_ctx().await?;
+        let mut patient = cx.patient.clone();
+        laravel::model::update!(patient {
+            member_position: "keluarga"
+        })
+        .await?;
+        let rule = app::actions::marketing::create_member_discount(
+            cx.branch.company_id,
+            "keluarga".into(),
+            "product".into(),
+            "nominal".into(),
+            Decimal::from(15_000),
+            Decimal::from(150_000),
+        )
+        .await?;
+        let mut sale = direct_sale(&cx, &product, 1);
+        sale.patient_id = Some(cx.patient.id);
+        let (order, invoice) = create_direct_pharmacy_sale(sale).await?;
+        assert_eq!(invoice.discount_total, Decimal::from(15_000));
+        assert_eq!(items_of(invoice.id).await?[0].member_discount_id, Some(rule));
+
+        let edited = Box::pin(app::actions::pharmacy::update_pharmacy_order(
+            app::actions::pharmacy::UpdatePharmacyOrderInput {
+                order_id: order.id,
+                branch_id: cx.branch.id,
+                actor_id: cx.cashier.id,
+                customer_name: order.customer_name,
+                customer_phone: None,
+                recommended_by_employee_id: None,
+                items: vec![app::actions::pharmacy::UpdatePharmacyOrderLine {
+                    product_id: product.id,
+                    qty: 2,
+                    unit_price: None,
+                    description: None,
+                    billing_note: None,
+                }],
+            },
+        ))
+        .await?;
+        assert_eq!(edited.discount_total, Decimal::from(30_000));
+        assert_eq!(items_of(invoice.id).await?[0].member_discount_id, Some(rule));
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn member_discount_is_inert_without_an_enabled_feature() -> laravel::Result<()> {
+    let app = app::testing::configure()
+        .with_env("FEATURE_MEMBER_DISCOUNTS", "false")
+        .create();
+    app.seed(app::seeders::database).await;
+
+    app.scope(async || -> laravel::Result<()> {
+        let cx = ctx().await?;
+        let mut patient = cx.patient.clone();
+        laravel::model::update!(patient {
+            member_position: "reseller"
+        })
+        .await?;
+        app::actions::marketing::create_member_discount(
+            cx.branch.company_id,
+            "reseller".into(),
+            "all".into(),
+            "percent".into(),
+            Decimal::from(20),
+            Decimal::from(0),
+        )
+        .await?;
+        let invoice = create_pos_invoice(
+            cx.branch.id,
+            cx.cashier.id,
+            Some(cx.patient.id),
+            vec![line(cx.treatment.id, 1, None)],
+        )
+        .await?;
+        assert_eq!(invoice.discount_total, Decimal::from(0));
+        assert_eq!(items_of(invoice.id).await?[0].member_discount_id, None);
         Ok(())
     })
     .await

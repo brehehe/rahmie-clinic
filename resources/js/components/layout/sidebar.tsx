@@ -8,6 +8,7 @@ export interface SubNavItem {
     label: string;
     href: string;
     permission?: string;
+    anyPermission?: string[];
     hideForDoctor?: boolean;
 }
 
@@ -19,6 +20,7 @@ export interface NavItem {
     permission?: string;
     hideForDoctor?: boolean;
     children?: SubNavItem[];
+    anyPermission?: string[];
 }
 
 export const navItems: NavItem[] = [
@@ -32,6 +34,7 @@ export const navItems: NavItem[] = [
         hideForDoctor: true,
         children: [
             { label: 'Pendaftaran & Antrean', href: '/registrations' },
+            { label: 'History Pendaftaran', href: '/registrations/history' },
             { label: 'Daftar Booking Terjadwal', href: '/registrations/bookings' },
             { label: 'Monitor Antrean TV', href: '/queue-display' },
         ],
@@ -77,11 +80,15 @@ export const navItems: NavItem[] = [
         label: 'Apotek',
         href: '/pharmacy/orders',
         icon: 'pill',
-        permission: 'prescriptions.verify',
+        anyPermission: ['prescriptions.verify', 'prescriptions.dispense'],
         children: [
-            { label: 'Resep Masuk', href: '/pharmacy/orders' },
-            { label: 'Penjualan Langsung (BP-02)', href: '/pharmacy/direct-sales' },
-            { label: 'Penyerahan Barang', href: '/pharmacy/handovers' },
+            { label: 'Resep Masuk', href: '/pharmacy/orders', permission: 'prescriptions.verify' },
+            { label: 'Penjualan Langsung (BP-02)', href: '/pharmacy/direct-sales', permission: 'prescriptions.verify' },
+            {
+                label: 'Penyerahan Barang',
+                href: '/pharmacy/handovers',
+                anyPermission: ['prescriptions.verify', 'prescriptions.dispense'],
+            },
         ],
     },
     {
@@ -92,15 +99,30 @@ export const navItems: NavItem[] = [
         permission: 'payments.collect',
     },
     {
+        key: 'refunds',
+        label: 'Refund POS',
+        href: '/pos/refunds',
+        icon: 'credit-card',
+        anyPermission: ['payments.refund', 'payments.approve'],
+    },
+    {
         key: 'finance',
         label: 'Keuangan',
         href: '/finance/deposits',
         icon: 'wallet',
-        permission: 'deposits.view',
+        anyPermission: ['deposits.view', 'finance.manage'],
         children: [
-            { label: 'Deposit & Paket Pasien', href: '/finance/deposits' },
-            { label: 'Pendapatan (Non-POS)', href: '/finance/incomes' },
-            { label: 'Biaya Operasional', href: '/finance/expenses' },
+            { label: 'Deposit Pasien', href: '/finance/deposits', permission: 'deposits.view' },
+            {
+                label: 'Pendapatan (Non-POS)',
+                href: '/finance/incomes',
+                anyPermission: ['deposits.view', 'finance.manage'],
+            },
+            {
+                label: 'Biaya Operasional',
+                href: '/finance/expenses',
+                anyPermission: ['deposits.view', 'finance.manage'],
+            },
         ],
     },
     {
@@ -127,11 +149,11 @@ export const navItems: NavItem[] = [
         label: 'SDM & Karyawan',
         href: '/hr/employees',
         icon: 'user-cog',
-        permission: 'users.manage',
+        anyPermission: ['users.manage', 'roles.manage'],
         children: [
-            { label: 'Data Karyawan & User', href: '/hr/employees' },
-            { label: 'Role & Penempatan Cabang', href: '/hr/roles' },
-            { label: 'Jadwal Dokter (Rutin & Ad-Hoc)', href: '/hr/schedules' },
+            { label: 'Data Karyawan & User', href: '/hr/employees', permission: 'users.manage' },
+            { label: 'Role & Penempatan Cabang', href: '/hr/roles', permission: 'roles.manage' },
+            { label: 'Jadwal Dokter (Rutin & Ad-Hoc)', href: '/hr/schedules', permission: 'users.manage' },
         ],
     },
     {
@@ -139,7 +161,7 @@ export const navItems: NavItem[] = [
         label: 'Promo & Marketing',
         href: '/marketing/events',
         icon: 'tag',
-        permission: 'reports.view',
+        permission: 'marketing.manage',
         children: [
             { label: 'Daftar Event', href: '/marketing/events' },
             { label: 'Diskon by Event Produk', href: '/marketing/event-discounts' },
@@ -151,7 +173,7 @@ export const navItems: NavItem[] = [
         label: 'Ecommerce CMS',
         href: '/ecommerce/allocations',
         icon: 'shopping-bag',
-        permission: 'inventory.view',
+        permission: 'ecommerce.manage',
         children: [
             { label: 'Alokasi Stok Ecommerce', href: '/ecommerce/allocations' },
             { label: 'Katalog & Order Online', href: '/ecommerce/orders' },
@@ -186,13 +208,28 @@ export const navItems: NavItem[] = [
         label: 'Multi Cabang',
         href: '/branches',
         icon: 'building',
-        permission: 'users.manage',
+        anyPermission: ['users.manage', 'roles.manage'],
         children: [
-            { label: 'Master Cabang', href: '/branches' },
-            { label: 'Pengaturan Hak Akses Menu', href: '/branches/permissions' },
+            { label: 'Master Cabang', href: '/branches', permission: 'users.manage' },
+            { label: 'Pengaturan Hak Akses Menu', href: '/branches/permissions', permission: 'roles.manage' },
         ],
     },
 ];
+
+export function visibleNavigation(permissions: readonly string[], roles: readonly string[]): NavItem[] {
+    const roleNames = roles.map((role) => role.toLowerCase());
+    const isDoctorOnly = roleNames.length > 0 && roleNames.every((role) => role === 'dokter' || role === 'doctor');
+    const allowed = (item: SubNavItem) =>
+        (!item.permission || permissions.includes(item.permission)) &&
+        (!item.anyPermission || item.anyPermission.some((permission) => permissions.includes(permission))) &&
+        (!item.hideForDoctor || !isDoctorOnly);
+
+    return navItems.filter(allowed).flatMap((item) => {
+        if (!item.children) return [item];
+        const children = item.children.filter(allowed);
+        return children.length ? [{ ...item, href: children[0].href, children }] : [];
+    });
+}
 
 interface SidebarProps {
     collapsed: boolean;
@@ -205,36 +242,7 @@ export function Sidebar({ collapsed, mobileOpen, onCloseMobile }: SidebarProps) 
     const permissions = props.auth?.permissions ?? [];
     const roles = props.auth?.roles ?? [];
 
-    const isDoctorOnly = useMemo(() => {
-        const lower = roles.map((r) => r.toLowerCase());
-        return (
-            lower.some((r) => r.includes('dokter') || r.includes('doctor')) &&
-            !lower.some((r) => ['super admin', 'admin', 'owner', 'manager'].includes(r))
-        );
-    }, [roles]);
-
-    const visibleItems = useMemo(
-        () =>
-            navItems
-                .filter(
-                    (item) =>
-                        (!item.permission || permissions.includes(item.permission)) &&
-                        (!isDoctorOnly || !item.hideForDoctor),
-                )
-                .map((item) =>
-                    item.children
-                        ? {
-                              ...item,
-                              children: item.children.filter(
-                                  (child) =>
-                                      (!child.permission || permissions.includes(child.permission)) &&
-                                      (!isDoctorOnly || !child.hideForDoctor),
-                              ),
-                          }
-                        : item,
-                ),
-        [permissions, isDoctorOnly],
-    );
+    const visibleItems = useMemo(() => visibleNavigation(permissions, roles), [permissions, roles]);
 
     const matchesHref = (cleanUrl: string, href: string) => {
         const base = href.split('?')[0];
@@ -243,9 +251,11 @@ export function Sidebar({ collapsed, mobileOpen, onCloseMobile }: SidebarProps) 
 
     const activeParentKey = useMemo(() => {
         const cleanUrl = url.split('?')[0];
-        const found = visibleItems.find(
-            (item) => matchesHref(cleanUrl, item.href) || item.children?.some((c) => matchesHref(cleanUrl, c.href)),
-        );
+        const found =
+            visibleItems.find((item) => cleanUrl === item.href) ??
+            visibleItems.find(
+                (item) => matchesHref(cleanUrl, item.href) || item.children?.some((c) => matchesHref(cleanUrl, c.href)),
+            );
         return found?.key ?? 'dashboard';
     }, [url, visibleItems]);
 
