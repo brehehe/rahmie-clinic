@@ -134,6 +134,11 @@ async fn treatment_order_cannot_complete_before_start() -> laravel::Result<()> {
         .await?;
 
     let clinical_url = format!("/clinical/visits/{}", visit.id);
+    app.post(format!("/registrations/{}/call", visit.id))
+        .acting_as(&doctor)
+        .json(json!({}))
+        .await
+        .assert_redirect();
     app.post(&clinical_url)
         .acting_as(&doctor)
         .json(json!({

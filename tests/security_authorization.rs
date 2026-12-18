@@ -74,6 +74,7 @@ async fn seed_visit(branch: &Branch, patient: &Patient) -> laravel::Result<Visit
         queue_number: 901,
         status: "waiting".to_string(),
         checked_in_at: laravel::now(),
+        business_date: Some(app::support::business_date::clinic_date_now()),
     })
     .await
 }
@@ -567,6 +568,11 @@ async fn clinical_photo_upload_and_legacy_references_use_private_storage() -> la
         .acting_as(&cashier)
         .await
         .assert_forbidden();
+    app.post(format!("/registrations/{}/call", visit.id))
+        .acting_as(&doctor)
+        .json(json!({}))
+        .await
+        .assert_redirect();
     app.post(&visit_url)
         .acting_as(&doctor)
         .json(json!({}))

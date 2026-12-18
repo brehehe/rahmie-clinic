@@ -597,7 +597,10 @@ export default function Examine({
 
     const submitExamination = (finalize: boolean) => {
         if (isVisitUncalled) {
-            toast.error('Pasien belum dipanggil', 'Panggil pasien dari antrean terlebih dahulu sebelum memeriksa atau memfinalisasi.');
+            toast.error(
+                'Pasien belum dipanggil',
+                'Panggil pasien dari antrean terlebih dahulu sebelum memeriksa atau memfinalisasi.',
+            );
             return;
         }
         if (treatmentRows.some((row) => !row.treatmentId || !Number.isInteger(row.qty) || row.qty < 1)) {
@@ -710,7 +713,10 @@ export default function Examine({
                 },
                 onError: (errors) => {
                     const firstErr = Object.values(errors)[0];
-                    toast.error('Gagal menyimpan rekam medis', firstErr || 'Periksa kembali isian formulir lalu coba lagi.');
+                    toast.error(
+                        'Gagal menyimpan rekam medis',
+                        firstErr || 'Periksa kembali isian formulir lalu coba lagi.',
+                    );
                 },
             },
         );

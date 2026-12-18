@@ -94,7 +94,8 @@ export default function FinanceExpenses({ expenses, categories, summary, branchN
                     setTitle('');
                     setAmountDigits(0);
                 },
-                onError: (errors) => toast.error('Gagal mencatat biaya operasional.', formatValidationErrorSummary(errors)),
+                onError: (errors) =>
+                    toast.error('Gagal mencatat biaya operasional.', formatValidationErrorSummary(errors)),
                 onFinish: () => setSubmitting(false),
             },
         );

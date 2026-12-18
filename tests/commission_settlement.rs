@@ -43,6 +43,8 @@ async fn completed_order() -> laravel::Result<(User, Branch, TreatmentOrder, Inv
         appointment_id: None,
     })
     .await?;
+    app::actions::registrations::call_patient_visit(visit.id, doctor.id).await?;
+    let visit = app::models::Visit::find_or_fail(visit.id).await?;
 
     save_examination(ExaminationInput {
         visit: visit.clone(),

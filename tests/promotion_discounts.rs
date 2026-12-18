@@ -713,6 +713,8 @@ async fn a_finalized_prescription_carries_its_product_promotion() -> laravel::Re
             appointment_id: None,
         })
         .await?;
+        app::actions::registrations::call_patient_visit(visit.id, doctor.id).await?;
+        let visit = app::models::Visit::find_or_fail(visit.id).await?;
 
         save_examination(ExaminationInput {
             visit: visit.clone(),
@@ -1022,6 +1024,8 @@ async fn finalizing_a_treatment_without_prescription_creates_one_discounted_invo
             appointment_id: None,
         })
         .await?;
+        app::actions::registrations::call_patient_visit(visit.id, doctor.id).await?;
+        let visit = app::models::Visit::find_or_fail(visit.id).await?;
 
         let rule = running_promotion(
             &ctx().await?,
@@ -1157,6 +1161,8 @@ async fn visit_invoice_reprices_member_discounts_until_the_first_payment() -> la
             appointment_id: None,
         })
         .await?;
+        app::actions::registrations::call_patient_visit(visit.id, doctor.id).await?;
+        let visit = app::models::Visit::find_or_fail(visit.id).await?;
 
         let mut patient = Patient::find_or_fail(visit.patient_id).await?;
         laravel::model::update!(patient {

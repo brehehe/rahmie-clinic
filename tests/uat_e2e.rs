@@ -81,6 +81,12 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
         })
         .await
         .expect("visit registration should succeed");
+        app::actions::registrations::call_patient_visit(visit.id, doctor.id)
+            .await
+            .expect("call visit should succeed");
+        let visit = app::models::Visit::find_or_fail(visit.id)
+            .await
+            .expect("reload visit should succeed");
 
         let record = save_examination(ExaminationInput {
             visit: visit.clone(),
@@ -678,6 +684,11 @@ async fn clinical_draft_can_be_revised_and_finalization_can_retry_after_billing_
         })
         .await?;
     let clinical_url = format!("/clinical/visits/{}", visit.id);
+    app.post(format!("/registrations/{}/call", visit.id))
+        .acting_as(&doctor)
+        .json(json!({}))
+        .await
+        .assert_redirect();
     let visit_id = visit.id;
     let prescription = json!([{
         "product_id": product.id,
@@ -863,6 +874,11 @@ async fn compounded_prescription_split_payment_and_handover_deduct_each_ingredie
             Ok((doctor, pharmacist, cashier, visit, first, second, warehouse))
         })
         .await?;
+    app.post(format!("/registrations/{}/call", visit.id))
+        .acting_as(&doctor)
+        .json(json!({}))
+        .await
+        .assert_redirect();
     app.post(format!("/clinical/visits/{}", visit.id))
         .acting_as(&doctor)
         .json(json!({

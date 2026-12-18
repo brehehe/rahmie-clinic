@@ -92,7 +92,8 @@ export default function FinanceIncomes({ incomes, categories, summary, branchNam
                     setAmountDigits(0);
                     setNotes('');
                 },
-                onError: (errors) => toast.error('Gagal menyimpan pendapatan non-POS.', formatValidationErrorSummary(errors)),
+                onError: (errors) =>
+                    toast.error('Gagal menyimpan pendapatan non-POS.', formatValidationErrorSummary(errors)),
                 onFinish: () => setSubmitting(false),
             },
         );
