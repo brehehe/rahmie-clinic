@@ -83,7 +83,12 @@ export default function ProductEdit({
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">SKU *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            SKU{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <Input required value={sku} onChange={(e) => setSku(e.target.value)} />
                     </div>
                     <SelectSearch
@@ -97,7 +102,12 @@ export default function ProductEdit({
                     />
                 </div>
                 <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">Nama Produk *</label>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">
+                        Nama Produk{' '}
+                        <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                            *
+                        </span>
+                    </label>
                     <Input required value={name} onChange={(e) => setName(e.target.value)} />
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">

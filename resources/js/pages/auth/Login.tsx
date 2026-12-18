@@ -1,40 +1,82 @@
 import { Head, useForm } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
+import { ToastViewport } from '@/components/feedback/toast';
 import { FormField } from '@/components/forms/form-field';
 import { PasswordField } from '@/components/forms/password-field';
 import { TextField } from '@/components/forms/text-field';
 import { AuthLayout } from '@/components/layout/auth-layout';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
-import type { BranchSummary } from '@/types';
+
+interface LoginBranchOption {
+    id: string;
+    code: string;
+    name: string;
+}
 
 interface LoginPageProps {
-    branches: BranchSummary[];
+    branches: LoginBranchOption[];
 }
 
 export default function Login({ branches }: LoginPageProps) {
     const [showForgotHelp, setShowForgotHelp] = useState(false);
 
-    const { data, setData, post, processing, errors } = useForm({
+    const initialBranchId = (() => {
+        if (branches.length === 1) return branches[0].id;
+        if (typeof window !== 'undefined') {
+            const saved = window.localStorage.getItem('rahmie_last_branch_id');
+            if (saved && branches.some((b) => b.id === saved)) return saved;
+        }
+        return '';
+    })();
+
+    const { data, setData, post, processing, errors, setError, clearErrors } = useForm({
         identifier: '',
         password: '',
-        branch_id: branches[0]?.id ?? '',
+        branch_id: initialBranchId,
         remember: false,
     });
 
     const handleSubmit = (e: FormEvent) => {
         e.preventDefault();
-        post('/login');
+        clearErrors();
+        let hasClientError = false;
+        if (!data.identifier.trim()) {
+            setError('identifier', 'Email atau username wajib diisi.');
+            hasClientError = true;
+        }
+        if (!data.password) {
+            setError('password', 'Password wajib diisi.');
+            hasClientError = true;
+        }
+        if (branches.length > 1 && !data.branch_id) {
+            setError('branch_id', 'Pilih cabang terlebih dahulu.');
+            hasClientError = true;
+        }
+        if (hasClientError) return;
+
+        if (typeof window !== 'undefined' && data.branch_id) {
+            window.localStorage.setItem('rahmie_last_branch_id', data.branch_id);
+        }
+
+        post('/login', {
+            onError: () => setData('password', ''),
+        });
     };
 
     return (
         <AuthLayout>
+            <ToastViewport />
             <Head title="Masuk ke Dashboard — Rahmie Clinic" />
 
             {/* Card Header */}
             <div className="mb-5 flex flex-col items-center text-center">
-                <div className="mb-2.5 flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--color-primary-soft)] text-[var(--color-primary)]">
-                    <Icon name="sparkles" size={22} />
+                <div className="mb-2.5 flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--color-primary-soft)] p-2">
+                    <img
+                        src="/asset/rahmie/icons/mark-black.svg"
+                        alt="Rahmie Clinic"
+                        className="h-full w-full object-contain"
+                    />
                 </div>
                 <h2 className="text-xl font-bold text-[var(--color-text)] sm:text-2xl">Masuk ke Dashboard</h2>
                 <p className="mt-1 text-sm text-[var(--color-text-muted)]">Silakan login untuk melanjutkan</p>
@@ -49,6 +91,7 @@ export default function Login({ branches }: LoginPageProps) {
                     placeholder="Masukkan email atau username"
                     autoComplete="username"
                     leftIcon="mail"
+                    autoFocus
                     required
                     error={errors.identifier}
                 />
@@ -66,7 +109,7 @@ export default function Login({ branches }: LoginPageProps) {
                 />
 
                 {branches.length > 0 && (
-                    <FormField id="branch_id" label="Pilih Cabang" error={errors.branch_id}>
+                    <FormField id="branch_id" label="Pilih Cabang" required error={errors.branch_id}>
                         <div className="relative">
                             <Icon
                                 name="map-pin"
@@ -76,10 +119,12 @@ export default function Login({ branches }: LoginPageProps) {
                             <select
                                 id="branch_id"
                                 name="branch_id"
+                                required
                                 value={data.branch_id}
                                 onChange={(e) => setData('branch_id', e.target.value)}
                                 className="min-h-11 w-full appearance-none rounded-[var(--radius-control)] border border-[var(--color-control-border)] bg-[var(--color-surface)] py-2 pr-9 pl-10 text-base text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus)] md:min-h-10 md:text-sm"
                             >
+                                {branches.length > 1 && <option value="">-- Pilih Cabang --</option>}
                                 {branches.map((branch) => (
                                     <option key={branch.id} value={branch.id}>
                                         Rahmie Clinic {branch.code} {branch.name}

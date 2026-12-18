@@ -21,7 +21,28 @@ pub async fn require_branch_access(user_id: Uuid, branch_id: Uuid) -> laravel::R
     }
 }
 
+pub async fn is_super_admin(user_id: Uuid) -> laravel::Result<bool> {
+    let exists: bool = db::query!(
+        "SELECT EXISTS(
+            SELECT 1
+            FROM user_roles ur
+            INNER JOIN roles r ON r.id = ur.role_id
+            INNER JOIN users u ON u.id = ur.user_id AND u.company_id = r.company_id
+            WHERE ur.user_id = {user_id} AND r.code = 'super_admin'
+        )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+
+    Ok(exists)
+}
+
 pub async fn user_has_permission(user_id: Uuid, permission_code: &str) -> laravel::Result<bool> {
+    if is_super_admin(user_id).await? {
+        return Ok(true);
+    }
+
     let exists: bool = db::query!(
         "SELECT EXISTS(
             SELECT 1
@@ -61,6 +82,13 @@ pub async fn user_has_branch_access(user_id: Uuid, branch_id: Uuid) -> laravel::
 }
 
 pub async fn user_permissions(user_id: Uuid) -> laravel::Result<Vec<String>> {
+    if is_super_admin(user_id).await? {
+        let rows = db::query!("SELECT code FROM permissions ORDER BY code")
+            .select()
+            .await?;
+        return rows.into_iter().map(|row| row.try_get("code")).collect();
+    }
+
     let rows = db::query!(
         "SELECT DISTINCT p.code
          FROM user_roles ur

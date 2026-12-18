@@ -487,6 +487,22 @@ pub async fn create_employee_full(input: CreateEmployeeInput) -> laravel::Result
         None => format!("EMP-{}", laravel::str::uuid7().to_string()[..6].to_uppercase()),
     };
 
+    let duplicate_emp = db::query!(
+        "SELECT id::text AS id
+         FROM employees
+         WHERE company_id = {branch.company_id}
+           AND UPPER(employee_code) = {code}
+           AND deleted_at IS NULL
+         LIMIT 1"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .next();
+    if duplicate_emp.is_some() {
+        return Err(laravel::abort_with(422, "Kode karyawan sudah terdaftar."));
+    }
+
     let clean_phone = input
         .phone
         .as_deref()
@@ -499,6 +515,38 @@ pub async fn create_employee_full(input: CreateEmployeeInput) -> laravel::Result
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    if let Some(ref em) = clean_email {
+        let parts: Vec<&str> = em.split('@').collect();
+        if parts.len() != 2
+            || parts[0].is_empty()
+            || !parts[1].contains('.')
+            || em.chars().any(char::is_whitespace)
+        {
+            return Err(laravel::abort_with(422, "Format email karyawan tidak valid."));
+        }
+    }
+    if let Some(dept_id) = input.department_id {
+        let dept_exists: bool = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM departments WHERE id = {dept_id} AND company_id = {branch.company_id} AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !dept_exists {
+            return Err(laravel::abort_with(422, "Departemen tidak ditemukan."));
+        }
+    }
+    if let Some(pos_id) = input.position_id {
+        let pos_exists: bool = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM positions WHERE id = {pos_id} AND company_id = {branch.company_id} AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !pos_exists {
+            return Err(laravel::abort_with(422, "Jabatan tidak ditemukan."));
+        }
+    }
 
     let emp_id = db::transaction(async |_tx| {
         let mut linked_user_id: Option<Uuid> = None;
@@ -514,12 +562,29 @@ pub async fn create_employee_full(input: CreateEmployeeInput) -> laravel::Result
             let user_email = clean_email
                 .clone()
                 .unwrap_or_else(|| format!("{username}@rahmie.local"));
+
+            let duplicate_user = db::query!(
+                "SELECT id::text AS id
+                 FROM users
+                 WHERE (LOWER(username) = LOWER({username}) OR LOWER(email) = LOWER({user_email}))
+                   AND deleted_at IS NULL
+                 LIMIT 1"
+            )
+            .select()
+            .await?
+            .into_iter()
+            .next();
+            if duplicate_user.is_some() {
+                return Err(laravel::abort_with(422, "Username atau email akun sudah terdaftar."));
+            }
             let raw_password = input
                 .password
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("password")
+                .filter(|s| s.len() >= 10)
+                .ok_or_else(|| {
+                    laravel::abort_with(422, "Password akun karyawan wajib diisi minimal 10 karakter.")
+                })?
                 .to_string();
 
             let user = create!(User {
@@ -608,6 +673,38 @@ pub async fn update_employee_full(employee_id: Uuid, input: UpdateEmployeeInput)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    if let Some(ref em) = clean_email {
+        let parts: Vec<&str> = em.split('@').collect();
+        if parts.len() != 2
+            || parts[0].is_empty()
+            || !parts[1].contains('.')
+            || em.chars().any(char::is_whitespace)
+        {
+            return Err(laravel::abort_with(422, "Format email karyawan tidak valid."));
+        }
+    }
+    if let Some(dept_id) = input.department_id {
+        let dept_exists: bool = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM departments WHERE id = {dept_id} AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !dept_exists {
+            return Err(laravel::abort_with(422, "Departemen tidak ditemukan."));
+        }
+    }
+    if let Some(pos_id) = input.position_id {
+        let pos_exists: bool = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM positions WHERE id = {pos_id} AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !pos_exists {
+            return Err(laravel::abort_with(422, "Jabatan tidak ditemukan."));
+        }
+    }
     let now = laravel::now();
     let branch_id = input.branch_id;
     let dept_id = input.department_id;
@@ -998,6 +1095,20 @@ pub async fn list_doctor_schedules_data(branch_id: Option<Uuid>) -> laravel::Res
     })
 }
 
+fn parse_hhmm(raw: &str) -> Option<i32> {
+    let trimmed = raw.trim();
+    let (h_str, m_str) = trimmed.split_once(':')?;
+    if h_str.len() != 2 || m_str.len() != 2 {
+        return None;
+    }
+    let h: i32 = h_str.parse().ok()?;
+    let m: i32 = m_str.parse().ok()?;
+    if !(0..=23).contains(&h) || !(0..=59).contains(&m) {
+        return None;
+    }
+    Some(h * 60 + m)
+}
+
 pub async fn create_doctor_schedule(
     branch_id: Uuid,
     doctor_id: Uuid,
@@ -1007,15 +1118,41 @@ pub async fn create_doctor_schedule(
     end_time: String,
 ) -> laravel::Result<Uuid> {
     let clean_poli = poli_name.trim().to_string();
-    if clean_poli.is_empty() || !(1..=7).contains(&day_of_week) {
-        return Err(laravel::abort(422));
+    let (Some(start_min), Some(end_min)) = (parse_hhmm(&start_time), parse_hhmm(&end_time)) else {
+        return Err(laravel::abort_with(422, "Format jam harus HH:MM (00:00 - 23:59)."));
+    };
+    if clean_poli.is_empty() || !(1..=7).contains(&day_of_week) || end_min <= start_min {
+        return Err(laravel::abort_with(
+            422,
+            "Jam selesai harus lebih besar dari jam mulai dan hari harus 1–7.",
+        ));
+    }
+
+    let clean_start = start_time.trim().to_string();
+    let clean_end = end_time.trim().to_string();
+    let overlap: bool = db::query!(
+        "SELECT EXISTS(
+            SELECT 1 FROM doctor_schedules
+            WHERE branch_id = {branch_id}
+              AND doctor_id = {doctor_id}
+              AND day_of_week = {day_of_week}
+              AND is_active = TRUE
+              AND start_time < {clean_end}
+              AND end_time > {clean_start}
+        )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if overlap {
+        return Err(laravel::abort_with(422, "Jadwal dokter bentrok dengan jadwal aktif lain."));
     }
 
     let id = laravel::str::uuid7();
     let now = laravel::now();
     db::query!(
         "INSERT INTO doctor_schedules (id, branch_id, doctor_id, poli_name, day_of_week, start_time, end_time, is_active, created_at, updated_at)
-         VALUES ({id}, {branch_id}, {doctor_id}, {clean_poli}, {day_of_week}, {start_time}, {end_time}, TRUE, {now}, {now})"
+         VALUES ({id}, {branch_id}, {doctor_id}, {clean_poli}, {day_of_week}, {clean_start}, {clean_end}, TRUE, {now}, {now})"
     )
     .update()
     .await?;
@@ -1121,7 +1258,23 @@ pub async fn create_branch_master(
     let clean_code = code.trim().to_uppercase();
     let clean_name = name.trim().to_string();
     if clean_code.is_empty() || clean_name.is_empty() {
-        return Err(laravel::abort(422));
+        return Err(laravel::abort_with(422, "Kode dan nama cabang wajib diisi."));
+    }
+
+    let duplicate_branch = db::query!(
+        "SELECT id::text AS id
+         FROM branches
+         WHERE company_id = {company_id}
+           AND UPPER(code) = {clean_code}
+           AND deleted_at IS NULL
+         LIMIT 1"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .next();
+    if duplicate_branch.is_some() {
+        return Err(laravel::abort_with(422, "Kode cabang sudah terdaftar."));
     }
 
     let id = laravel::str::uuid7();

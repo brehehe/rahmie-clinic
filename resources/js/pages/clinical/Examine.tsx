@@ -327,6 +327,13 @@ export default function Examine({
     });
 
     const [treatmentRows, setTreatmentRows] = useState(() => draftTreatmentRows(existing_treatments));
+    const [confirmFinalizeOpen, setConfirmFinalizeOpen] = useState(false);
+    const [showValidationErrors, setShowValidationErrors] = useState(false);
+    const [allergyFormOpen, setAllergyFormOpen] = useState(false);
+    const [allergyName, setAllergyName] = useState('');
+    const [allergySeverity, setAllergySeverity] = useState<'mild' | 'moderate' | 'severe'>('moderate');
+    const [allergyReaction, setAllergyReaction] = useState('');
+    const [allergySaving, setAllergySaving] = useState(false);
 
     const [nonRacikanRows, setNonRacikanRows] = useState<NonRacikanDraft[]>(() =>
         existing_prescriptions
@@ -337,7 +344,7 @@ export default function Examine({
                 dosageForm: p.dosageForm ?? 'Tablet',
                 dosePerUnit: p.dosePerUnit ?? '1',
                 frequency: p.frequency ?? '3 x sehari',
-                route: p.route ?? 'Oral',
+                route: p.route ?? 'Topikal',
                 durationDays: p.durationDays ? String(p.durationDays) : '5',
                 qty: p.qty,
                 dosageInstruction: p.dosageInstruction,
@@ -488,6 +495,104 @@ export default function Examine({
     const afterPhotos = useMemo(() => photos.filter((p) => p.photoType === 'after'), [photos]);
     const progressPhotos = useMemo(() => photos.filter((p) => p.photoType === 'progress'), [photos]);
 
+    const vitalErrors = useMemo(() => {
+        const errs: Record<string, string> = {};
+        const bp = data.blood_pressure.trim();
+        if (bp) {
+            const parts = bp.split('/');
+            const sys = parts.length === 2 ? Number(parts[0].trim()) : NaN;
+            const dia = parts.length === 2 ? Number(parts[1].trim()) : NaN;
+            if (
+                !Number.isInteger(sys) ||
+                !Number.isInteger(dia) ||
+                sys < 50 ||
+                sys > 260 ||
+                dia < 30 ||
+                dia > 160 ||
+                sys <= dia
+            ) {
+                errs.blood_pressure = 'Format sistolik/diastolik tidak valid (mis. 120/80).';
+            }
+        }
+        const hr = data.heart_rate.trim();
+        if (hr) {
+            const n = Number(hr);
+            if (!Number.isInteger(n) || n < 30 || n > 220) {
+                errs.heart_rate = 'Nadi harus 30–220 bpm.';
+            }
+        }
+        const temp = data.temperature_c.trim();
+        if (temp) {
+            const n = Number(temp);
+            if (!Number.isFinite(n) || n < 32 || n > 43) {
+                errs.temperature_c = 'Suhu harus 32.0–43.0 °C.';
+            }
+        }
+        const wt = data.weight_kg.trim();
+        if (wt) {
+            const n = Number(wt);
+            if (!Number.isFinite(n) || n < 1 || n > 350) {
+                errs.weight_kg = 'Berat badan harus 1–350 kg.';
+            }
+        }
+        const ht = data.height_cm.trim();
+        if (ht) {
+            const n = Number(ht);
+            if (!Number.isFinite(n) || n < 30 || n > 250) {
+                errs.height_cm = 'Tinggi badan harus 30–250 cm.';
+            }
+        }
+        if (data.follow_up_date.trim()) {
+            const todayWib = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+            if (data.follow_up_date.trim() < todayWib) {
+                errs.follow_up_date = 'Tanggal kontrol ulang tidak boleh di masa lalu.';
+            }
+        }
+        return errs;
+    }, [data.blood_pressure, data.heart_rate, data.temperature_c, data.weight_kg, data.height_cm, data.follow_up_date]);
+
+    const finalizeSoapErrors = useMemo(() => {
+        const errs: Record<string, string> = {};
+        if (!data.chief_complaint.trim() && !data.subjective.trim()) {
+            errs.chief_complaint = 'Wajib diisi untuk finalisasi (Keluhan Utama atau Anamnesis).';
+        }
+        if (!data.objective.trim()) {
+            errs.objective = 'Wajib diisi untuk finalisasi (Pemeriksaan Fisik / Objektif).';
+        }
+        if (!data.assessment_diagnosis.trim() && !data.icd10_code.trim()) {
+            errs.assessment_diagnosis = 'Wajib diisi untuk finalisasi (Diagnosa Utama atau Kode ICD-10).';
+        }
+        if (!data.plan.trim()) {
+            errs.plan = 'Wajib diisi untuk finalisasi (Rencana Terapi & Edukasi).';
+        }
+        return errs;
+    }, [data.chief_complaint, data.subjective, data.objective, data.assessment_diagnosis, data.icd10_code, data.plan]);
+
+    const finalizeRxErrors = useMemo(() => {
+        const msgs: string[] = [];
+        nonRacikanRows.forEach((r, idx) => {
+            if (!r.productName.trim() || r.qty <= 0) return;
+            if (
+                !r.dosageInstruction.trim() ||
+                !r.frequency.trim() ||
+                !r.route.trim() ||
+                !(Number(r.durationDays) > 0)
+            ) {
+                msgs.push(
+                    `Resep #${idx + 1} (${r.productName}): lengkapi aturan pakai, frekuensi, rute, dan durasi (> 0 hari).`,
+                );
+            }
+        });
+        racikanRows.forEach((r, idx) => {
+            if (!r.name.trim() || r.qty <= 0) return;
+            const validIngs = r.ingredients.filter((ing) => ing.name.trim());
+            if (!r.dosageInstruction.trim() || validIngs.length === 0) {
+                msgs.push(`Racikan #${idx + 1} (${r.name}): lengkapi aturan pakai dan minimal 1 bahan.`);
+            }
+        });
+        return msgs;
+    }, [nonRacikanRows, racikanRows]);
+
     const submitExamination = (finalize: boolean) => {
         if (treatmentRows.some((row) => !row.treatmentId || !Number.isInteger(row.qty) || row.qty < 1)) {
             setActiveTab('treatments');
@@ -578,7 +683,34 @@ export default function Examine({
 
     const handleFormSubmit = (e: FormEvent) => {
         e.preventDefault();
+        if (Object.keys(vitalErrors).length > 0) {
+            setShowValidationErrors(true);
+            setActiveTab('soap');
+            toast.error('Periksa tanda vital / kontrol ulang', Object.values(vitalErrors)[0]);
+            return;
+        }
         submitExamination(false);
+    };
+
+    const handleFinalizeClick = () => {
+        const missingSoap = Object.values(finalizeSoapErrors);
+        const vitalMsgs = Object.values(vitalErrors);
+        if (missingSoap.length > 0 || vitalMsgs.length > 0) {
+            setShowValidationErrors(true);
+            setActiveTab('soap');
+            toast.error(
+                'Belum dapat difinalisasi',
+                missingSoap[0] ?? vitalMsgs[0] ?? 'Lengkapi isian wajib SOAP terlebih dahulu.',
+            );
+            return;
+        }
+        if (finalizeRxErrors.length > 0) {
+            setShowValidationErrors(true);
+            setActiveTab('prescriptions');
+            toast.error('Resep obat belum lengkap', finalizeRxErrors[0]);
+            return;
+        }
+        setConfirmFinalizeOpen(true);
     };
 
     const handleFileSelect = async (e: ChangeEvent<HTMLInputElement>, target: 'draft' | 'quick') => {
@@ -690,7 +822,7 @@ export default function Examine({
                             ← Antrean
                         </Link>
                         <StatusBadge
-                            label={isFinalized ? 'Finalized' : record ? 'Draft' : 'Pemeriksaan Baru'}
+                            label={isFinalized ? 'Final' : record ? 'Draft' : 'Pemeriksaan Baru'}
                             tone={isFinalized ? 'success' : 'warning'}
                         />
                     </div>
@@ -903,21 +1035,146 @@ export default function Examine({
                 </section>
             )}
 
-            {allergies.length > 0 && (
-                <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
-                    <div className="font-semibold">Peringatan Alergi Pasien:</div>
-                    <div className="mt-1 flex flex-wrap gap-2">
+            <div
+                className={`mb-4 rounded-xl border px-4 py-3 text-xs ${
+                    allergies.length > 0
+                        ? 'border-rose-200 bg-rose-50 text-rose-900'
+                        : 'border-amber-200 bg-amber-50 text-amber-900'
+                }`}
+            >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold">
+                        {allergies.length > 0
+                            ? `Peringatan Alergi Pasien (${allergies.length}):`
+                            : 'Kajian Alergi Pasien: Belum tercatat (verifikasi sebelum meresepkan obat)'}
+                    </div>
+                    {!isFinalized && (
+                        <Button type="button" size="sm" variant="outline" onClick={() => setAllergyFormOpen((v) => !v)}>
+                            {allergyFormOpen ? 'Tutup Form Alergi' : '+ Catat Alergi'}
+                        </Button>
+                    )}
+                </div>
+
+                {allergies.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-2">
                         {allergies.map((a) => (
                             <span
                                 key={a.id}
-                                className="rounded-full border border-rose-300 bg-white px-2.5 py-0.5 font-medium text-rose-800"
+                                className="inline-flex items-center gap-1.5 rounded-full border border-rose-300 bg-white px-2.5 py-0.5 font-medium text-rose-800"
                             >
-                                {a.allergen} ({a.severity}){a.reaction ? ` — ${a.reaction}` : ''}
+                                <span>
+                                    {a.allergen} (
+                                    {a.severity === 'severe' ? 'Berat' : a.severity === 'mild' ? 'Ringan' : 'Sedang'})
+                                    {a.reaction ? ` — ${a.reaction}` : ''}
+                                </span>
+                                {!isFinalized && (
+                                    <button
+                                        type="button"
+                                        aria-label={`Hapus alergi ${a.allergen}`}
+                                        className="ml-0.5 rounded-full px-1 text-rose-600 hover:bg-rose-100"
+                                        onClick={() => {
+                                            router.post(
+                                                `/clinical/visits/${visit.id}/allergies/delete`,
+                                                { allergy_id: a.id },
+                                                {
+                                                    preserveScroll: true,
+                                                    onSuccess: () => toast.success('Catatan alergi dihapus.'),
+                                                },
+                                            );
+                                        }}
+                                    >
+                                        ×
+                                    </button>
+                                )}
                             </span>
                         ))}
                     </div>
-                </div>
-            )}
+                )}
+
+                {allergyFormOpen && !isFinalized && (
+                    <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-12 sm:items-end">
+                        <div className="sm:col-span-4">
+                            <label htmlFor="allergy-name" className="mb-1 block font-medium text-slate-700">
+                                Nama Alergen / Obat{' '}
+                                <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                    *
+                                </span>
+                            </label>
+                            <input
+                                id="allergy-name"
+                                type="text"
+                                value={allergyName}
+                                onChange={(e) => setAllergyName(e.target.value)}
+                                placeholder="Mis. Penisilin, Hidrokuinon, Seafood"
+                                className="min-h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                            />
+                        </div>
+                        <div className="sm:col-span-3">
+                            <label htmlFor="allergy-severity" className="mb-1 block font-medium text-slate-700">
+                                Tingkat Keparahan
+                            </label>
+                            <select
+                                id="allergy-severity"
+                                value={allergySeverity}
+                                onChange={(e) => setAllergySeverity(e.target.value as 'mild' | 'moderate' | 'severe')}
+                                className="min-h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                            >
+                                <option value="mild">Ringan (Mild)</option>
+                                <option value="moderate">Sedang (Moderate)</option>
+                                <option value="severe">Berat (Severe)</option>
+                            </select>
+                        </div>
+                        <div className="sm:col-span-3">
+                            <label htmlFor="allergy-reaction" className="mb-1 block font-medium text-slate-700">
+                                Reaksi / Catatan
+                            </label>
+                            <input
+                                id="allergy-reaction"
+                                type="text"
+                                value={allergyReaction}
+                                onChange={(e) => setAllergyReaction(e.target.value)}
+                                placeholder="Mis. Ruam gatal, bengkak"
+                                className="min-h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                            />
+                        </div>
+                        <div className="sm:col-span-2">
+                            <Button
+                                type="button"
+                                size="sm"
+                                className="w-full"
+                                disabled={allergySaving}
+                                onClick={() => {
+                                    if (!allergyName.trim()) {
+                                        toast.error('Nama alergen wajib diisi.');
+                                        return;
+                                    }
+                                    setAllergySaving(true);
+                                    router.post(
+                                        `/clinical/visits/${visit.id}/allergies`,
+                                        {
+                                            allergen: allergyName.trim(),
+                                            severity: allergySeverity,
+                                            reaction: allergyReaction.trim() || null,
+                                        },
+                                        {
+                                            preserveScroll: true,
+                                            onSuccess: () => {
+                                                toast.success('Alergi pasien dicatat.');
+                                                setAllergyName('');
+                                                setAllergyReaction('');
+                                                setAllergyFormOpen(false);
+                                            },
+                                            onFinish: () => setAllergySaving(false),
+                                        },
+                                    );
+                                }}
+                            >
+                                Simpan Alergi
+                            </Button>
+                        </div>
+                    </div>
+                )}
+            </div>
 
             <div className="mb-4 flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5">
                 {tabs.map((t) => (
@@ -944,7 +1201,12 @@ export default function Examine({
                                 <CardTitle>1. Anamnesis &amp; Riwayat Medis (Subjective)</CardTitle>
                             </CardHeader>
                             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                <FormField id="chief_complaint" label="Keluhan Utama">
+                                <FormField
+                                    id="chief_complaint"
+                                    label="Keluhan Utama"
+                                    required
+                                    error={showValidationErrors ? finalizeSoapErrors.chief_complaint : undefined}
+                                >
                                     <input
                                         id="chief_complaint"
                                         type="text"
@@ -990,18 +1252,26 @@ export default function Examine({
                                 <CardTitle>2. Tanda Vital, Antropometri &amp; Asesmen Kulit (Objective)</CardTitle>
                             </CardHeader>
                             <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                                <FormField id="blood_pressure" label="Tekanan Darah">
+                                <FormField
+                                    id="blood_pressure"
+                                    label="Tekanan Darah"
+                                    error={showValidationErrors ? vitalErrors.blood_pressure : undefined}
+                                >
                                     <input
                                         id="blood_pressure"
                                         type="text"
                                         disabled={isFinalized}
                                         value={data.blood_pressure}
                                         onChange={(e) => setData('blood_pressure', e.target.value)}
-                                        placeholder="120/80 mmHg"
+                                        placeholder="120/80"
                                         className="min-h-10 w-full rounded-[var(--radius-control)] border border-[var(--color-control-border)] px-3 text-sm"
                                     />
                                 </FormField>
-                                <FormField id="heart_rate" label="Nadi (bpm)">
+                                <FormField
+                                    id="heart_rate"
+                                    label="Nadi (bpm)"
+                                    error={showValidationErrors ? vitalErrors.heart_rate : undefined}
+                                >
                                     <input
                                         id="heart_rate"
                                         type="number"
@@ -1012,7 +1282,11 @@ export default function Examine({
                                         className="min-h-10 w-full rounded-[var(--radius-control)] border border-[var(--color-control-border)] px-3 text-sm"
                                     />
                                 </FormField>
-                                <FormField id="temperature_c" label="Suhu (°C)">
+                                <FormField
+                                    id="temperature_c"
+                                    label="Suhu (°C)"
+                                    error={showValidationErrors ? vitalErrors.temperature_c : undefined}
+                                >
                                     <input
                                         id="temperature_c"
                                         type="text"
@@ -1023,7 +1297,11 @@ export default function Examine({
                                         className="min-h-10 w-full rounded-[var(--radius-control)] border border-[var(--color-control-border)] px-3 text-sm"
                                     />
                                 </FormField>
-                                <FormField id="weight_kg" label="Berat Badan (kg)">
+                                <FormField
+                                    id="weight_kg"
+                                    label="Berat Badan (kg)"
+                                    error={showValidationErrors ? vitalErrors.weight_kg : undefined}
+                                >
                                     <input
                                         id="weight_kg"
                                         type="text"
@@ -1034,7 +1312,11 @@ export default function Examine({
                                         className="min-h-10 w-full rounded-[var(--radius-control)] border border-[var(--color-control-border)] px-3 text-sm"
                                     />
                                 </FormField>
-                                <FormField id="height_cm" label="Tinggi Badan (cm)">
+                                <FormField
+                                    id="height_cm"
+                                    label="Tinggi Badan (cm)"
+                                    error={showValidationErrors ? vitalErrors.height_cm : undefined}
+                                >
                                     <input
                                         id="height_cm"
                                         type="text"
@@ -1091,7 +1373,12 @@ export default function Examine({
                                     />
                                 </FormField>
                                 <div className="md:col-span-3">
-                                    <FormField id="objective" label="Pemeriksaan Fisik &amp; Status Lokalis (SOAP - O)">
+                                    <FormField
+                                        id="objective"
+                                        label="Pemeriksaan Fisik &amp; Status Lokalis (SOAP - O)"
+                                        required
+                                        error={showValidationErrors ? finalizeSoapErrors.objective : undefined}
+                                    >
                                         <textarea
                                             id="objective"
                                             rows={3}
@@ -1141,7 +1428,14 @@ export default function Examine({
                                     />
                                 </FormField>
                                 <div className="md:col-span-2">
-                                    <FormField id="assessment_diagnosis" label="Diagnosa Utama (Assessment)">
+                                    <FormField
+                                        id="assessment_diagnosis"
+                                        label="Diagnosa Utama (Assessment)"
+                                        required
+                                        error={
+                                            showValidationErrors ? finalizeSoapErrors.assessment_diagnosis : undefined
+                                        }
+                                    >
                                         <textarea
                                             id="assessment_diagnosis"
                                             rows={2}
@@ -1153,7 +1447,12 @@ export default function Examine({
                                         />
                                     </FormField>
                                 </div>
-                                <FormField id="plan" label="Rencana Terapi &amp; Edukasi (Plan)">
+                                <FormField
+                                    id="plan"
+                                    label="Rencana Terapi &amp; Edukasi (Plan)"
+                                    required
+                                    error={showValidationErrors ? finalizeSoapErrors.plan : undefined}
+                                >
                                     <textarea
                                         id="plan"
                                         rows={3}
@@ -1175,7 +1474,11 @@ export default function Examine({
                                         className="w-full rounded-[var(--radius-control)] border border-[var(--color-control-border)] p-3 text-sm"
                                     />
                                 </FormField>
-                                <FormField id="follow_up_date" label="Jadwal Kontrol Ulang">
+                                <FormField
+                                    id="follow_up_date"
+                                    label="Jadwal Kontrol Ulang"
+                                    error={showValidationErrors ? vitalErrors.follow_up_date : undefined}
+                                >
                                     <input
                                         id="follow_up_date"
                                         type="date"
@@ -1661,7 +1964,7 @@ export default function Examine({
                                             </div>
                                             <div className="flex items-center gap-2">
                                                 <StatusBadge
-                                                    label={h.status === 'finalized' ? 'Finalized' : 'Draft'}
+                                                    label={h.status === 'finalized' ? 'Final' : 'Draft'}
                                                     tone={h.status === 'finalized' ? 'success' : 'warning'}
                                                 />
                                                 {h.visitId !== visit.id && (
@@ -1736,18 +2039,41 @@ export default function Examine({
                 )}
 
                 {!isFinalized && activeTab !== 'history' && (
-                    <div className="flex flex-wrap items-center justify-end gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3">
-                        <Button type="submit" variant="outline" disabled={processing}>
-                            Simpan Draft
-                        </Button>
-                        <Button
-                            type="button"
-                            variant="primary"
-                            disabled={processing}
-                            onClick={() => submitExamination(true)}
-                        >
-                            Finalisasi Rekam Medis
-                        </Button>
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                            <span>
+                                Kolom bertanda <span className="font-semibold text-rose-600">*</span> wajib dilengkapi
+                                sebelum <strong>Finalisasi Rekam Medis</strong> (bisa disimpan sementara via{' '}
+                                <strong>Simpan Draft</strong>).
+                            </span>
+                        </div>
+                        {showValidationErrors &&
+                            (Object.keys(finalizeSoapErrors).length > 0 ||
+                                Object.keys(vitalErrors).length > 0 ||
+                                finalizeRxErrors.length > 0) && (
+                                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                                    <div className="font-semibold">Bagian yang perlu dilengkapi / diperbaiki:</div>
+                                    <ul className="mt-1 list-disc pl-4">
+                                        {Object.values(finalizeSoapErrors).map((msg, i) => (
+                                            <li key={`s-${i}`}>{msg}</li>
+                                        ))}
+                                        {Object.values(vitalErrors).map((msg, i) => (
+                                            <li key={`v-${i}`}>{msg}</li>
+                                        ))}
+                                        {finalizeRxErrors.map((msg, i) => (
+                                            <li key={`r-${i}`}>{msg}</li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+                        <div className="flex flex-wrap items-center justify-end gap-2.5">
+                            <Button type="submit" variant="outline" disabled={processing}>
+                                Simpan Draft
+                            </Button>
+                            <Button type="button" variant="primary" disabled={processing} onClick={handleFinalizeClick}>
+                                Finalisasi Rekam Medis
+                            </Button>
+                        </div>
                     </div>
                 )}
             </form>
@@ -1826,6 +2152,62 @@ export default function Examine({
                 initialIndex={viewerState ? viewerState.index : null}
                 onClose={() => setViewerState(null)}
             />
+
+            {confirmFinalizeOpen && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="confirm-finalize-title"
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+                >
+                    <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+                        <h3 id="confirm-finalize-title" className="text-base font-semibold text-slate-900">
+                            Konfirmasi Finalisasi Rekam Medis
+                        </h3>
+                        <p className="mt-1.5 text-sm text-slate-600">
+                            Setelah difinalisasi, rekam medis akan <strong>dikunci</strong>, resep dikirim ke apotek,
+                            dan tagihan kunjungan diterbitkan. Perubahan setelah finalisasi hanya dapat dilakukan
+                            melalui Addendum.
+                        </p>
+                        <div className="mt-3 space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+                            <div>
+                                <span className="font-medium">Keluhan Utama:</span>{' '}
+                                {data.chief_complaint.trim() || data.subjective.trim() || 'Belum diisi'}
+                            </div>
+                            <div>
+                                <span className="font-medium">Diagnosa / ICD-10:</span>{' '}
+                                {data.assessment_diagnosis.trim() || data.icd10_code.trim() || 'Belum diisi'}
+                            </div>
+                            <div>
+                                <span className="font-medium">Tindakan:</span> {treatmentRows.length} item ·{' '}
+                                <span className="font-medium">Resep Obat:</span>{' '}
+                                {nonRacikanRows.length + racikanRows.length} item
+                            </div>
+                        </div>
+                        <div className="mt-4 flex justify-end gap-2">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                disabled={processing}
+                                onClick={() => setConfirmFinalizeOpen(false)}
+                            >
+                                Batal
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="primary"
+                                disabled={processing}
+                                onClick={() => {
+                                    setConfirmFinalizeOpen(false);
+                                    submitExamination(true);
+                                }}
+                            >
+                                Ya, Finalisasi &amp; Kunci
+                            </Button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </AppShell>
     );
 }

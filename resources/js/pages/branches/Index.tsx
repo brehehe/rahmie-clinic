@@ -122,11 +122,21 @@ export default function BranchesIndex({ branches }: { branches: BranchRow[] }) {
                 <form onSubmit={handleCreate} className="space-y-3.5">
                     <div className="grid grid-cols-3 gap-3">
                         <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-700">Kode Cabang *</label>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                                Kode Cabang{' '}
+                                <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                    *
+                                </span>
+                            </label>
                             <Input required value={code} onChange={(e) => setCode(e.target.value)} placeholder="04" />
                         </div>
                         <div className="col-span-2">
-                            <label className="mb-1 block text-xs font-medium text-slate-700">Nama Cabang *</label>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                                Nama Cabang{' '}
+                                <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                    *
+                                </span>
+                            </label>
                             <Input
                                 required
                                 value={name}

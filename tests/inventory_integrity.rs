@@ -1,7 +1,7 @@
 use app::actions::inventory::{
     CreatePurchaseInput, PurchaseLineInput, approve_goods_receipt, approve_stock_transfer, cancel_purchase_order,
-    create_goods_receipt_from_po, create_stock_transfer, dispatch_stock_transfer, reject_goods_receipt,
-    submit_purchase_order,
+    create_goods_receipt_from_po, create_stock_transfer, dispatch_stock_transfer, list_receivable_pos_data,
+    receive_stock_transfer, reject_goods_receipt, submit_purchase_order,
 };
 use app::models::{Branch, Product, ProductBatch, ProductStock, Supplier, User, Warehouse};
 use laravel::numeric::Decimal;
@@ -99,6 +99,8 @@ async fn submit_only_advances_status_and_stock_waits_for_receipt_approval() -> l
         )
         .await?;
 
+        assert!(list_receivable_pos_data(&[warehouse.id]).await?.is_empty());
+
         // Submitting moves the PO to approved but creates no receipt and no stock.
         submit_purchase_order(po_id, checker.id).await?;
         let po_status: String = laravel::db::query!("SELECT status FROM purchase_orders WHERE id = {po_id}")
@@ -108,9 +110,16 @@ async fn submit_only_advances_status_and_stock_waits_for_receipt_approval() -> l
         assert_eq!(po_status, "approved");
         assert_eq!(on_hand(warehouse.id, product.id).await?, 0);
 
+        let options = list_receivable_pos_data(&[warehouse.id]).await?;
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].id, po_id.to_string());
+        assert_eq!(options[0].items.len(), 1);
+
         // Creating the receipt is a separate step and still does not move stock.
         let gr_id = create_goods_receipt_from_po(po_id, checker.id, None).await?;
         assert_eq!(on_hand(warehouse.id, product.id).await?, 0);
+
+        assert!(list_receivable_pos_data(&[warehouse.id]).await?.is_empty());
 
         // Approving books the receipt once.
         approve_goods_receipt(gr_id, checker.id).await?;
@@ -221,6 +230,8 @@ async fn transfer_requires_approval_before_dispatch() -> laravel::Result<()> {
             .await?
             .unwrap();
 
+        let before = on_hand(src_wh.id, product.id).await?;
+        let destination = on_hand(dst_wh.id, product.id).await?;
         let transfer = create_stock_transfer(src_wh.id, dst_wh.id, maker.id, vec![(product.id, 2)]).await?;
         assert_eq!(transfer.status, "draft");
 
@@ -235,6 +246,13 @@ async fn transfer_requires_approval_before_dispatch() -> laravel::Result<()> {
 
         let dispatched = dispatch_stock_transfer(transfer.id, maker.id).await?;
         assert_eq!(dispatched.status, "dispatched");
+        assert!(dispatch_stock_transfer(transfer.id, maker.id).await.is_err());
+        assert_eq!(on_hand(src_wh.id, product.id).await?, before - 2);
+        assert_eq!(on_hand(dst_wh.id, product.id).await?, destination);
+        receive_stock_transfer(transfer.id, checker.id).await?;
+        assert!(receive_stock_transfer(transfer.id, checker.id).await.is_err());
+        assert_eq!(on_hand(src_wh.id, product.id).await?, before - 2);
+        assert_eq!(on_hand(dst_wh.id, product.id).await?, destination + 2);
 
         Ok(())
     })
@@ -479,6 +497,89 @@ async fn rejecting_a_pending_receipt_leaves_the_purchase_order_approved() -> lar
             .unwrap();
         assert_eq!(gr_status, "rejected");
         assert_eq!(on_hand(warehouse.id, product.id).await?, 0);
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn combined_purchase_can_be_received_again_after_rejection() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    app.scope(async || -> laravel::Result<()> {
+        let (maker, checker, _, warehouse, product) = setup().await?;
+        let supplier_id = supplier(warehouse.company_id).await?;
+        let po_id = app::actions::inventory::create_purchase_order_full(
+            purchase_input(warehouse.id, supplier_id, maker.id, product.id, 3, Some("COMBINED")),
+            true,
+        )
+        .await?;
+        let receipt = laravel::db::query!(
+            "SELECT id FROM goods_receipts WHERE purchase_order_id = {po_id} AND status = 'pending'"
+        )
+        .scalar::<laravel::str::Uuid>()
+        .await?
+        .unwrap();
+        assert!(list_receivable_pos_data(&[warehouse.id]).await?.is_empty());
+        assert!(create_goods_receipt_from_po(po_id, maker.id, None).await.is_err());
+        reject_goods_receipt(receipt, checker.id).await?;
+        assert!(reject_goods_receipt(receipt, checker.id).await.is_err());
+        assert_eq!(on_hand(warehouse.id, product.id).await?, 0);
+        let options = list_receivable_pos_data(&[warehouse.id]).await?;
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].id, po_id.to_string());
+        let replacement = create_goods_receipt_from_po(po_id, maker.id, None).await?;
+        approve_goods_receipt(replacement, checker.id).await?;
+        assert!(reject_goods_receipt(replacement, checker.id).await.is_err());
+        assert_eq!(on_hand(warehouse.id, product.id).await?, 3);
+        assert!(list_receivable_pos_data(&[warehouse.id]).await?.is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn warehouse_scoped_lists_and_submit_order_populate_items() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+
+    app.scope(async || -> laravel::Result<()> {
+        let (maker, checker, _, warehouse, product) = setup().await?;
+        let supplier_id = supplier(warehouse.company_id).await?;
+        let allowed = [warehouse.id];
+
+        let catalog = app::actions::inventory::get_purchase_catalog(&allowed).await?;
+        assert!(catalog.warehouses.iter().any(|w| w.id == warehouse.id.to_string()));
+
+        let po_id = app::actions::inventory::create_purchase_order_full(
+            purchase_input(warehouse.id, supplier_id, maker.id, product.id, 4, Some("AUTO-LPB")),
+            true,
+        )
+        .await?;
+
+        let purchases = app::actions::inventory::list_purchases_data(&allowed, None, None, None).await?;
+        assert!(purchases.warehouses.iter().any(|w| w.id == warehouse.id.to_string()));
+        assert!(purchases.purchases.iter().any(|p| p.id == po_id.to_string()));
+
+        let receipt = laravel::db::query!(
+            "SELECT id FROM goods_receipts WHERE purchase_order_id = {po_id} AND status = 'pending'"
+        )
+        .scalar::<laravel::str::Uuid>()
+        .await?
+        .unwrap();
+        approve_goods_receipt(receipt, checker.id).await?;
+        assert_eq!(on_hand(warehouse.id, product.id).await?, 4);
+
+        let stocks = app::actions::inventory::list_stocks_workspace(&allowed, None, None).await?;
+        assert!(stocks.warehouses.iter().any(|w| w.id == warehouse.id.to_string()));
+        assert!(stocks.stocks.iter().any(|s| s.product_id == product.id.to_string() && s.on_hand_qty == 4));
+
+        let opnames = app::actions::inventory::list_opnames_data(&allowed).await?;
+        assert!(opnames.warehouses.iter().any(|w| w.id == warehouse.id.to_string()));
+
+        let allocations =
+            app::actions::ecommerce::list_allocations_data(warehouse.company_id, &allowed, None, None).await?;
+        assert!(allocations.warehouses.iter().any(|w| w.id == warehouse.id.to_string()));
         Ok(())
     })
     .await

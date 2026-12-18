@@ -145,7 +145,14 @@ async fn a_cash_refund_reduces_the_shifts_expected_cash() -> laravel::Result<()>
         // Closing the approver's shift must account for the 30.000 handed back: expected cash is
         // 0 opening + 0 collected - 30.000 refunded = -30.000, so closing with 0 cash leaves a
         // +30.000 variance instead of pretending nothing happened.
-        close_cashier_session(approver_session, cx.branch.id, cx.approver.id, Decimal::from(0), None).await?;
+        close_cashier_session(
+            approver_session,
+            cx.branch.id,
+            cx.approver.id,
+            Decimal::from(0),
+            Some("Selisih kas refund tunai".to_string()),
+        )
+        .await?;
 
         let variance: Option<Option<Decimal>> =
             db::query!("SELECT variance_amount FROM cashier_sessions WHERE id = {approver_session}")
@@ -247,4 +254,78 @@ async fn refunds_cannot_exceed_what_was_paid() -> laravel::Result<()> {
         Ok(())
     })
     .await
+}
+
+#[laravel::test]
+async fn split_payment_retries_and_refunds_are_bounded_per_source() -> laravel::Result<()> {
+    use app::actions::refunds::request_refund_from_payment;
+    use serde_json::json;
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    let (cx, invoice) = app
+        .scope(async || -> laravel::Result<_> {
+            let cx = ctx().await?;
+            open_cashier_session(cx.branch.id, cx.cashier.id, Decimal::from(0)).await?;
+            let invoice = create_pos_invoice(cx.branch.id, cx.cashier.id, None, vec![line(cx.treatment.id)]).await?;
+            Ok((cx, invoice))
+        })
+        .await?;
+    let url = format!("/pos/invoices/{}/pay", invoice.id);
+    for (method, amount, paid, status) in [
+        ("cash", 40_000, 40_000, "partially_paid"),
+        ("qris", 60_000, 100_000, "paid"),
+    ] {
+        let payload = json!({"payment_method":method,"amount":amount.to_string(),
+            "cash_received":(method=="cash").then(||amount.to_string()), "reference_no":(method=="qris").then(||"QRIS-SPLIT-01"), "idempotency_key":format!("split-{method}")});
+        for _ in 0..2 {
+            app.post(&url)
+                .acting_as(&cx.cashier)
+                .json(payload.clone())
+                .await
+                .assert_redirect();
+        }
+        let stored = app.scope(async || Invoice::find_or_fail(invoice.id).await).await?;
+        assert_eq!(stored.status, status);
+        assert_eq!(stored.paid_amount, Decimal::from(paid));
+    }
+    app.assert_database_count("payments", 2).await;
+    app.assert_database_count("payment_allocations", 2).await;
+    app.scope(async || -> laravel::Result<()> {
+        let request = |amount| RequestRefundInput {
+            invoice_id: invoice.id,
+            branch_id: cx.branch.id,
+            amount: Decimal::from(amount),
+            reason: "Uji pengembalian sesuai sumber".into(),
+            requested_by: cx.cashier.id,
+        };
+        for (method, amount) in [("cash", 40_000), ("qris", 60_000)] {
+            let key = format!("split-{method}");
+            let id = db::query!("SELECT id FROM payments WHERE idempotency_key = {key}")
+                .scalar::<laravel::str::Uuid>()
+                .await?
+                .unwrap();
+            assert!(
+                request_refund_from_payment(request(amount + 1), Some(id))
+                    .await
+                    .is_err()
+            );
+            let refund = request_refund_from_payment(request(amount), Some(id)).await?;
+            assert_eq!(refund.payment_method, method);
+            assert!(request_refund_from_payment(request(1), Some(id)).await.is_err());
+            assert!(
+                approve_refund(refund.clone(), cx.cashier.id, cx.branch.id)
+                    .await
+                    .is_err()
+            );
+            approve_refund(refund.clone(), cx.approver.id, cx.branch.id).await?;
+            assert!(approve_refund(refund, cx.approver.id, cx.branch.id).await.is_err());
+        }
+        let stored = Invoice::find_or_fail(invoice.id).await?;
+        assert_eq!(stored.status, "refunded");
+        assert_eq!(refundable_amount(&stored).await?, Decimal::from(0));
+        Ok(())
+    })
+    .await?;
+    app.assert_database_count("refunds", 2).await;
+    Ok(())
 }

@@ -285,8 +285,12 @@ export function Sidebar({ collapsed, mobileOpen, onCloseMobile }: SidebarProps) 
             {/* Brand Header */}
             <div className="relative z-10 flex h-[var(--header-height)] shrink-0 items-center justify-between border-b border-white/10 px-4">
                 <Link href="/dashboard" className="flex items-center gap-3 overflow-hidden" onClick={onCloseMobile}>
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/15 text-base font-bold text-white ring-1 ring-white/20">
-                        R
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/15 p-1.5 ring-1 ring-white/20">
+                        <img
+                            src="/asset/rahmie/icons/mark-white.svg"
+                            alt="Rahmie Clinic"
+                            className="h-full w-full object-contain"
+                        />
                     </div>
                     {!collapsed && (
                         <div className="min-w-0">

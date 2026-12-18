@@ -1,4 +1,4 @@
-import { Head, Link, router } from '@inertiajs/react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 import { StatCard } from '@/components/cards/stat-card';
 import { toast } from '@/components/feedback/toast';
@@ -12,6 +12,8 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Input } from '@/components/ui/input';
 import { formatDateId, formatNumber } from '@/lib/formatters';
+import { purchaseStatus, purchaseStatusOptions } from '@/lib/purchase-status';
+import type { SharedProps } from '@/types';
 
 interface PurchaseRow {
     id: string;
@@ -42,6 +44,9 @@ interface PurchasesProps {
 }
 
 export default function InventoryPurchases({ purchases, warehouses, summary, filters }: PurchasesProps) {
+    const permissions = usePage<SharedProps>().props.auth?.permissions ?? [];
+    const canManage = permissions.includes('inventory.manage');
+    const canOrder = permissions.includes('inventory.transfer');
     const [search, setSearch] = useState(filters.search ?? '');
     const [warehouseId, setWarehouseId] = useState(filters.warehouse_id ?? '');
     const [status, setStatus] = useState(filters.status ?? 'all');
@@ -64,7 +69,7 @@ export default function InventoryPurchases({ purchases, warehouses, summary, fil
             {},
             {
                 preserveScroll: true,
-                onSuccess: () => toast.success(`PO ${poNumber} dipesan & menunggu approval di Penerimaan (LPB).`),
+                onSuccess: () => toast.success(`PO ${poNumber} disetujui. Buat LPB saat barang diterima.`),
                 onError: () => toast.error('Gagal memesan PO.'),
             },
         );
@@ -88,28 +93,7 @@ export default function InventoryPurchases({ purchases, warehouses, summary, fil
         {
             key: 'status',
             header: 'Status',
-            render: (r) => (
-                <StatusBadge
-                    label={
-                        r.status === 'received'
-                            ? 'Diterima'
-                            : r.status === 'pending'
-                              ? 'Dipesan (Pending LPB)'
-                              : r.status === 'cancelled'
-                                ? 'Dibatalkan'
-                                : 'Draft'
-                    }
-                    tone={
-                        r.status === 'received'
-                            ? 'success'
-                            : r.status === 'cancelled'
-                              ? 'danger'
-                              : r.status === 'pending'
-                                ? 'warning'
-                                : 'neutral'
-                    }
-                />
-            ),
+            render: (r) => <StatusBadge {...purchaseStatus(r.status)} />,
         },
         { key: 'totalAmount', header: 'Total (Rp)', align: 'right', render: (r) => <Money amount={r.totalAmount} /> },
         {
@@ -133,17 +117,17 @@ export default function InventoryPurchases({ purchases, warehouses, summary, fil
                             Detail
                         </Button>
                     </Link>
-                    {r.status === 'draft' && (
-                        <>
-                            <Link href={`/inventory/purchases/${r.id}/edit`}>
-                                <Button type="button" size="sm" variant="outline">
-                                    Edit
-                                </Button>
-                            </Link>
-                            <Button type="button" size="sm" onClick={() => handleOrder(r.id, r.poNumber)}>
-                                Pesan PO
+                    {r.status === 'draft' && canManage && (
+                        <Link href={`/inventory/purchases/${r.id}/edit`}>
+                            <Button type="button" size="sm" variant="outline">
+                                Edit
                             </Button>
-                        </>
+                        </Link>
+                    )}
+                    {r.status === 'draft' && canOrder && (
+                        <Button type="button" size="sm" onClick={() => handleOrder(r.id, r.poNumber)}>
+                            Pesan PO
+                        </Button>
                     )}
                     {r.status === 'pending' && (
                         <Link href="/inventory/receipts">
@@ -165,12 +149,14 @@ export default function InventoryPurchases({ purchases, warehouses, summary, fil
                 title="Pembelian & Penerimaan Barang (PO / LPB)"
                 description="Kelola Purchase Order (PO) supplier, edit draft PO, dan penerimaan barang masuk ke stok gudang."
                 actions={
-                    <Link href="/inventory/purchases/create">
-                        <Button type="button">
-                            <Icon name="plus" size={16} />
-                            Buat Pembelian (PO)
-                        </Button>
-                    </Link>
+                    canManage && (
+                        <Link href="/inventory/purchases/create">
+                            <Button type="button">
+                                <Icon name="plus" size={16} />
+                                Buat Pembelian (PO)
+                            </Button>
+                        </Link>
+                    )
                 }
             />
 
@@ -227,13 +213,7 @@ export default function InventoryPurchases({ purchases, warehouses, summary, fil
                                 setStatus(val);
                                 applyFilter(warehouseId, val, search);
                             }}
-                            options={[
-                                { value: 'all', label: 'Semua Status' },
-                                { value: 'draft', label: 'Draft' },
-                                { value: 'pending', label: 'Dipesan (Pending LPB)' },
-                                { value: 'received', label: 'Diterima' },
-                                { value: 'cancelled', label: 'Dibatalkan' },
-                            ]}
+                            options={[{ value: 'all', label: 'Semua Status' }, ...purchaseStatusOptions]}
                         />
                     </div>
                     <Button type="submit" variant="secondary">
@@ -249,7 +229,11 @@ export default function InventoryPurchases({ purchases, warehouses, summary, fil
                 rows={purchases}
                 getRowId={(r) => r.id}
                 emptyTitle="Belum ada Purchase Order"
-                emptyDescription="Klik '+ Buat Pembelian (PO)' untuk membuat dokumen pembelian baru."
+                emptyDescription={
+                    canManage
+                        ? "Klik '+ Buat Pembelian (PO)' untuk membuat dokumen pembelian baru."
+                        : 'Belum ada pembelian yang sesuai.'
+                }
             />
         </AppShell>
     );

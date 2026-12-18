@@ -386,6 +386,7 @@ export default function PharmacyDirectSales({
                             label="Harga Satuan (Rp)"
                             value={form.data.unit_price}
                             onChange={(v) => form.setData('unit_price', v)}
+                            disabled={products.length > 0}
                             required
                         />
                     </div>

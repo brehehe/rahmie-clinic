@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { Icon } from '@/components/ui/icon';
 
 interface AuthLayoutProps {
@@ -13,17 +13,31 @@ const capabilities = [
 ];
 
 export function AuthLayout({ children }: AuthLayoutProps) {
+    const [isDesktop, setIsDesktop] = useState(false);
+
+    useEffect(() => {
+        const mq = window.matchMedia('(min-width: 1024px)');
+        const update = () => setIsDesktop(mq.matches);
+        update();
+        mq.addEventListener('change', update);
+        return () => mq.removeEventListener('change', update);
+    }, []);
+
     return (
         <div className="min-h-dvh bg-[#F3F9F8] lg:grid lg:h-dvh lg:grid-cols-[1.15fr_1fr] lg:overflow-hidden">
             {/* Desktop Brand & Clinic Visual Panel */}
             <aside className="relative hidden flex-col justify-between overflow-hidden bg-gradient-to-br from-[#08383E] via-[#0F5D63] to-[#137A75] text-white lg:flex">
-                {/* Seamless Clinic Interior Background (bottom half, blended smoothly into teal) */}
+                {/* Seamless Clinic Interior Background (mounted only on desktop >= 1024px) */}
                 <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-[62%]">
-                    <img
-                        src="/images/clinic-interior.jpg"
-                        alt=""
-                        className="h-full w-full object-cover object-center opacity-85"
-                    />
+                    {isDesktop && (
+                        <img
+                            src="/images/clinic-interior.webp"
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            className="h-full w-full object-cover object-center opacity-85"
+                        />
+                    )}
                     <div className="absolute inset-0 bg-gradient-to-b from-[#0C4E54] via-[#0F5D63]/65 to-[#08383E]/35" />
                     <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-[#08383E]/85 to-transparent" />
                 </div>
@@ -52,8 +66,12 @@ export function AuthLayout({ children }: AuthLayoutProps) {
                     {/* Top Brand & Headline */}
                     <div>
                         <div className="flex items-center gap-3.5">
-                            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 text-xl font-bold tracking-tight text-white ring-1 ring-white/25">
-                                R
+                            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 p-2 ring-1 ring-white/25">
+                                <img
+                                    src="/asset/rahmie/icons/mark-white.svg"
+                                    alt="Rahmie Clinic"
+                                    className="h-full w-full object-contain"
+                                />
                             </div>
                             <div>
                                 <p className="text-lg font-bold leading-tight tracking-tight">Rahmie Clinic</p>
@@ -93,21 +111,19 @@ export function AuthLayout({ children }: AuthLayoutProps) {
 
             {/* Right Form Panel (Desktop) & Full Responsive Stack (Mobile) */}
             <main className="relative flex min-h-dvh flex-col items-center justify-center overflow-x-hidden bg-gradient-to-b from-[#E6F4F1] via-[#F3F9F8] to-[#F5F7FA] px-4 py-6 sm:px-6 lg:min-h-0 lg:bg-none lg:bg-[#F3F9F8] lg:px-8 lg:py-4">
-                {/* Mobile Clinic Header with subtle faded interior background */}
+                {/* Mobile Clinic Header with lightweight gradient (no heavy background image) */}
                 <div className="relative mb-5 flex w-full max-w-[440px] flex-col items-center overflow-hidden rounded-2xl px-4 pt-4 pb-2 text-center lg:hidden">
-                    <img
-                        src="/images/clinic-interior.jpg"
-                        alt=""
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-15"
-                    />
                     <div
                         aria-hidden="true"
                         className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#E6F4F1]/60 via-[#F3F9F8]/80 to-[#F3F9F8]"
                     />
                     <div className="relative z-10 flex flex-col items-center">
-                        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--color-sidebar)] text-xl font-bold text-white shadow-sm ring-2 ring-white">
-                            R
+                        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--color-sidebar)] p-2 shadow-sm ring-2 ring-white">
+                            <img
+                                src="/asset/rahmie/icons/mark-white.svg"
+                                alt="Rahmie Clinic"
+                                className="h-full w-full object-contain"
+                            />
                         </div>
                         <p className="mt-2.5 text-xl font-bold tracking-tight text-[var(--color-sidebar)]">
                             Rahmie Clinic

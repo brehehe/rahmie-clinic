@@ -316,7 +316,7 @@ async fn uat_bp01_and_bp02_clinical_to_pharmacy_handover_after_payment() {
             payment_method: "qris".into(),
             amount: updated_invoice.grand_total,
             cash_received: None,
-            reference_no: None,
+            reference_no: Some("QRIS-E2E-001".into()),
             idempotency_key: "uat-bp01-combined-visit".into(),
             deposit_id: None,
         })
@@ -680,7 +680,13 @@ async fn clinical_draft_can_be_revised_and_finalization_can_retry_after_billing_
     let clinical_url = format!("/clinical/visits/{}", visit.id);
     let visit_id = visit.id;
     let prescription = json!([{
-        "product_id": product.id, "product_name": product.name, "qty": 1, "dosage_instruction": "1x malam"
+        "product_id": product.id,
+        "product_name": product.name,
+        "qty": 1,
+        "dosage_instruction": "1x malam",
+        "frequency": "1x sehari",
+        "route": "Topikal",
+        "duration_days": 7
     }]);
     app.post(&clinical_url)
         .acting_as(&doctor)
@@ -718,7 +724,14 @@ async fn clinical_draft_can_be_revised_and_finalization_can_retry_after_billing_
         .await
         .assert_status(409);
 
-    let final_payload = json!({ "prescriptions": prescription, "finalize": true });
+    let final_payload = json!({
+        "chief_complaint": "Keluhan jerawat",
+        "objective": "Komedo ringan",
+        "assessment_diagnosis": "Acne vulgaris",
+        "plan": "Krim malam topikal",
+        "prescriptions": prescription,
+        "finalize": true
+    });
     app.post(&clinical_url)
         .acting_as(&doctor)
         .json(final_payload.clone())
@@ -791,4 +804,153 @@ async fn clinical_draft_can_be_revised_and_finalization_can_retry_after_billing_
         Ok(())
     })
     .await
+}
+
+#[laravel::test]
+async fn compounded_prescription_split_payment_and_handover_deduct_each_ingredient_once() -> laravel::Result<()> {
+    use serde_json::json;
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    let (doctor, pharmacist, cashier, visit, first, second, warehouse) = app
+        .scope(async || -> laravel::Result<_> {
+            let branch = Branch::query().filter(Branch::code.eq("01")).first().await?.unwrap();
+            let doctor = User::query()
+                .filter(User::username.eq("dokter.cerme"))
+                .first()
+                .await?
+                .unwrap();
+            let pharmacist = User::query()
+                .filter(User::username.eq("apotek.cerme"))
+                .first()
+                .await?
+                .unwrap();
+            let cashier = User::query()
+                .filter(User::username.eq("kasir.cerme"))
+                .first()
+                .await?
+                .unwrap();
+            let warehouse = Warehouse::query()
+                .filter(Warehouse::code.eq("WH-APK-01"))
+                .first()
+                .await?
+                .unwrap();
+            let first = Product::query()
+                .filter(Product::sku.eq("CR-0001"))
+                .first()
+                .await?
+                .unwrap();
+            let second = Product::query()
+                .filter(Product::sku.eq("SR-0001"))
+                .first()
+                .await?
+                .unwrap();
+            open_cashier_session(branch.id, cashier.id, Decimal::from(0)).await?;
+            let visit = register_visit(RegisterVisitInput {
+                company_id: branch.company_id,
+                branch,
+                actor_id: doctor.id,
+                patient_id: None,
+                new_patient_name: Some("Pasien Uji Racikan".into()),
+                new_patient_phone: None,
+                new_patient_gender: None,
+                purpose: "doctor".into(),
+                poli_name: None,
+                source: "offline".into(),
+                consultant_id: Some(doctor.id),
+                appointment_id: None,
+            })
+            .await?;
+            Ok((doctor, pharmacist, cashier, visit, first, second, warehouse))
+        })
+        .await?;
+    app.post(format!("/clinical/visits/{}", visit.id))
+        .acting_as(&doctor)
+        .json(json!({
+            "chief_complaint": "Keluhan flek",
+            "objective": "Hiperpigmentasi ringan",
+            "assessment_diagnosis": "Melasma",
+            "plan": "Krim racikan malam",
+            "finalize": true,
+            "prescriptions": [{
+                "product_name": "Racikan UAT",
+                "is_compounded": true,
+                "qty": 1,
+                "racikan_group": "UAT",
+                "dosage_instruction": "Uji sistem",
+                "frequency": "1x malam",
+                "route": "Topikal",
+                "duration_days": 14,
+                "ingredients": [
+                    { "product_id": first.id, "name": first.name, "qty": "2" },
+                    { "product_id": second.id, "name": second.name, "qty": "1" }
+                ]
+            }]
+        }))
+        .await
+        .assert_redirect();
+    let (invoice, order) = app
+        .scope(async || -> laravel::Result<_> {
+            let invoice = Invoice::query()
+                .filter(Invoice::visit_id.eq(visit.id))
+                .first()
+                .await?
+                .unwrap();
+            let order = PharmacyOrder::query()
+                .filter(PharmacyOrder::visit_id.eq(visit.id))
+                .first()
+                .await?
+                .unwrap();
+            Ok((invoice, order))
+        })
+        .await?;
+    assert_eq!(
+        invoice.grand_total,
+        first.sell_price * Decimal::from(2) + second.sell_price
+    );
+    let pay = format!("/pos/invoices/{}/pay", invoice.id);
+    let handover = format!("/pharmacy/orders/{}/handover", order.id);
+    app.post(&pay)
+        .acting_as(&cashier)
+        .json(json!({"payment_method":"cash","amount":"100000","cash_received":"100000","idempotency_key":"rx-cash"}))
+        .await
+        .assert_status(409);
+    app.assert_database_empty("payments").await;
+    let verify = format!("/pharmacy/orders/{}/ingredient-approval", order.id);
+    app.post(&verify).acting_as(&cashier).await.assert_forbidden();
+    app.post(&verify).acting_as(&pharmacist).await.assert_redirect();
+    for (method, amount) in [("cash", 100_000), ("qris", 385_000)] {
+        app.post(&handover)
+            .acting_as(&pharmacist)
+            .json(json!({}))
+            .await
+            .assert_status(409);
+        let payload = json!({"payment_method":method,"amount":amount.to_string(),"cash_received":(method=="cash").then(||amount.to_string()),"reference_no":(method=="qris").then(||"QRIS-RX-001"),"idempotency_key":format!("rx-{method}")});
+        for _ in 0..2 {
+            app.post(&pay)
+                .acting_as(&cashier)
+                .json(payload.clone())
+                .await
+                .assert_redirect();
+        }
+    }
+    app.assert_database_has("invoices", json!({"id":invoice.id,"status":"paid"}))
+        .await;
+    app.post(&handover)
+        .acting_as(&pharmacist)
+        .json(json!({}))
+        .await
+        .assert_redirect();
+    app.post(&handover)
+        .acting_as(&pharmacist)
+        .json(json!({}))
+        .await
+        .assert_status(409);
+    for (product_id, remaining) in [(first.id, 23), (second.id, 24)] {
+        app.assert_database_has(
+            "product_stocks",
+            json!({"warehouse_id":warehouse.id,"product_id":product_id,"on_hand_qty":remaining}),
+        )
+        .await;
+    }
+    Ok(())
 }

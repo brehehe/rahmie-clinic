@@ -61,13 +61,15 @@ pub async fn register_visit(input: RegisterVisitInput) -> laravel::Result<Visit>
         } else {
             None
         },
-        // UUIDv7 prefixes share the millisecond timestamp, so a short prefix collides when visits
-        // are created in the same millisecond. The full hex keeps `visit_number` unique.
-        format!(
-            "VST-{}-{}",
-            branch_code,
-            laravel::str::uuid7().simple().to_string().to_uppercase()
-        ),
+        next_document_number(
+            input.company_id,
+            branch_id,
+            &branch_code,
+            DocumentType::Visit,
+            period_year,
+            period_month,
+        )
+        .await?,
     );
 
     let visit = db::transaction(async |tx| {
@@ -313,6 +315,23 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
     let mut written_paths = Vec::with_capacity(photos.len());
 
     let visit_id = visit.id;
+    let branch_code_for_trt = Branch::query()
+        .filter(Branch::id.eq(branch_id))
+        .first()
+        .await?
+        .map(|b| b.code)
+        .unwrap_or_else(|| "01".to_string());
+    let (trt_year, trt_month) =
+        crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
+    let next_trt_number = next_document_number(
+        company_id,
+        branch_id,
+        &branch_code_for_trt,
+        DocumentType::TreatmentOrder,
+        trt_year,
+        trt_month,
+    )
+    .await?;
     let result = db::transaction(async |tx| {
         lock_visit(visit_id).await?;
         let existing = MedicalRecord::query()
@@ -408,7 +427,7 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                     visit_id: visit.id,
                     patient_id: visit.patient_id,
                     doctor_id: input.doctor_id,
-                    order_number: format!("TRT-{}", laravel::str::uuid7().simple()),
+                    order_number: next_trt_number.clone(),
                     status: status,
                 })
                 .await?
@@ -575,8 +594,10 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
         } else {
             VisitStatus::InExamination.as_str()
         };
+        let assigned_consultant_id = visit.consultant_id.or(Some(input.doctor_id));
         update!(visit {
             status: next_visit_status,
+            consultant_id: assigned_consultant_id,
         })
         .await?;
 
@@ -820,6 +841,97 @@ pub async fn add_medical_record_addendum(
     Ok(())
 }
 
+pub async fn add_patient_allergy(
+    visit: &Visit,
+    actor_id: Uuid,
+    allergen: String,
+    severity: String,
+    reaction: Option<String>,
+) -> laravel::Result<Uuid> {
+    let clean_allergen = allergen.trim().to_string();
+    if clean_allergen.is_empty() || clean_allergen.len() > 120 {
+        return Err(laravel::abort_with(
+            422,
+            "Nama alergen wajib diisi (maksimal 120 karakter).",
+        ));
+    }
+    let clean_severity = severity.trim().to_ascii_lowercase();
+    if !matches!(clean_severity.as_str(), "mild" | "moderate" | "severe") {
+        return Err(laravel::abort_with(
+            422,
+            "Tingkat alergi harus mild, moderate, atau severe.",
+        ));
+    }
+    let clean_notes = reaction
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if clean_notes.as_ref().is_some_and(|n| n.len() > 500) {
+        return Err(laravel::abort_with(
+            422,
+            "Catatan reaksi alergi maksimal 500 karakter.",
+        ));
+    }
+
+    let id = laravel::str::uuid7();
+    let pid = visit.patient_id;
+    db::query!(
+        "INSERT INTO patient_allergies (id, patient_id, allergen, severity, notes, recorded_by, created_at)
+         VALUES ({id}, {pid}, {clean_allergen}, {clean_severity}, {clean_notes}, {actor_id}, NOW())"
+    )
+    .update()
+    .await?;
+
+    let _ = record_audit_log(AuditEntry {
+        company_id: Some(visit.company_id),
+        branch_id: Some(visit.branch_id),
+        actor_id: Some(actor_id),
+        action: "patient_allergy.added".to_string(),
+        resource_type: "patient_allergy".to_string(),
+        resource_id: Some(id),
+        request_id: None,
+        before_data: None,
+        after_data: Some(json!({ "patient_id": pid, "allergen": clean_allergen, "severity": clean_severity })),
+        ip_address: None,
+        user_agent: None,
+        reason: None,
+    })
+    .await;
+
+    Ok(id)
+}
+
+pub async fn delete_patient_allergy(visit: &Visit, actor_id: Uuid, allergy_id: Uuid) -> laravel::Result<()> {
+    let pid = visit.patient_id;
+    let deleted = db::query!(
+        "DELETE FROM patient_allergies WHERE id = {allergy_id} AND patient_id = {pid}"
+    )
+    .update()
+    .await?;
+    if deleted == 0 {
+        return Err(laravel::abort(404));
+    }
+
+    let _ = record_audit_log(AuditEntry {
+        company_id: Some(visit.company_id),
+        branch_id: Some(visit.branch_id),
+        actor_id: Some(actor_id),
+        action: "patient_allergy.removed".to_string(),
+        resource_type: "patient_allergy".to_string(),
+        resource_id: Some(allergy_id),
+        request_id: None,
+        before_data: None,
+        after_data: Some(json!({ "patient_id": pid })),
+        ip_address: None,
+        user_agent: None,
+        reason: None,
+    })
+    .await;
+
+    Ok(())
+}
+
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AllergyItem {
@@ -1052,7 +1164,7 @@ pub async fn get_examination_workspace(
     let (allergy_rows, product_rows, trt_rows, rx_rows, photo_rows, addendum_rows, hist_rows, deposit_rows) = tokio::join!(
         async {
             db::query!(
-                "SELECT id::text AS id, allergen, severity, reaction
+                "SELECT id::text AS id, allergen, severity, notes AS reaction
                  FROM patient_allergies WHERE patient_id = {patient_id} ORDER BY allergen ASC"
             )
             .select()

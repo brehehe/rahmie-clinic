@@ -10,6 +10,9 @@ pub enum DocumentType {
     StockAdjustment,
     StockOpname,
     Invoice,
+    Visit,
+    Payment,
+    TreatmentOrder,
 }
 
 impl DocumentType {
@@ -25,6 +28,9 @@ impl DocumentType {
             Self::StockAdjustment => "ADJ",
             Self::StockOpname => "STO",
             Self::Invoice => "INV",
+            Self::Visit => "VST",
+            Self::Payment => "PAY",
+            Self::TreatmentOrder => "TRT",
         }
     }
 }
@@ -58,8 +64,12 @@ pub fn format_document_number(
     month: u8,
     sequence: i64,
 ) -> String {
-    if doc_type == DocumentType::PatientCode {
-        return format_patient_code(branch_code, sequence);
+    match doc_type {
+        DocumentType::PatientCode => return format_patient_code(branch_code, sequence),
+        DocumentType::Visit | DocumentType::Payment | DocumentType::TreatmentOrder => {
+            return format!("{}-{branch_code}-{sequence:05}", doc_type.code());
+        }
+        _ => {}
     }
 
     let code = doc_type.code();

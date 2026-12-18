@@ -85,6 +85,15 @@ export default function PurchaseCreate({
             toast.error('Pilih gudang penerima, supplier, produk, dan qty > 0.');
             return;
         }
+        const todayIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+        if (lines.some((l) => l.expired_date && l.expired_date < todayIso)) {
+            toast.error('Tanggal kedaluwarsa tidak boleh di masa lalu.');
+            return;
+        }
+        if (discountType === 'percent' && (discountValue < 0 || discountValue > 100)) {
+            toast.error('Diskon persen PO harus antara 0% sampai 100%.');
+            return;
+        }
         setSubmitting(true);
         router.post(
             '/inventory/purchases',
@@ -116,7 +125,7 @@ export default function PurchaseCreate({
                             ? 'Purchase Order dipesan & masuk antrean approval di Penerimaan (LPB).'
                             : 'Draft Purchase Order berhasil disimpan.',
                     ),
-                onError: () => toast.error('Gagal menyimpan Purchase Order.'),
+                onError: (errors) => toast.error('Gagal menyimpan Purchase Order.', errors.supplier_id ?? errors.items),
                 onFinish: () => setSubmitting(false),
             },
         );
@@ -223,9 +232,9 @@ export default function PurchaseCreate({
                     {lines.map((line, idx) => (
                         <div
                             key={idx}
-                            className="grid grid-cols-1 gap-2.5 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-12 sm:items-end"
+                            className="grid grid-cols-1 gap-2.5 rounded-lg border border-slate-200 bg-white p-3 md:grid-cols-6 md:items-end lg:grid-cols-12"
                         >
-                            <div className="sm:col-span-3">
+                            <div className="md:col-span-6 lg:col-span-3">
                                 <SelectSearch
                                     label="Produk"
                                     value={line.product_id}
@@ -248,7 +257,7 @@ export default function PurchaseCreate({
                                     createLabel="Tambah Produk Baru"
                                 />
                             </div>
-                            <div className="sm:col-span-1">
+                            <div className="md:col-span-2 lg:col-span-1">
                                 <label className="mb-1 block text-xs font-medium text-slate-700">Qty</label>
                                 <input
                                     type="number"
@@ -257,14 +266,16 @@ export default function PurchaseCreate({
                                     onChange={(e) =>
                                         setLines((prev) =>
                                             prev.map((row, i) =>
-                                                i === idx ? { ...row, qty: Number(e.target.value) || 1 } : row,
+                                                i === idx
+                                                    ? { ...row, qty: Math.max(0, Number(e.target.value) || 0) }
+                                                    : row,
                                             ),
                                         )
                                     }
                                     className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-sm"
                                 />
                             </div>
-                            <div className="sm:col-span-2">
+                            <div className="md:col-span-2 lg:col-span-2">
                                 <label className="mb-1 block text-xs font-medium text-slate-700">Harga Beli (Rp)</label>
                                 <input
                                     type="text"
@@ -280,7 +291,7 @@ export default function PurchaseCreate({
                                     className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-sm"
                                 />
                             </div>
-                            <div className="sm:col-span-2">
+                            <div className="md:col-span-2 lg:col-span-2">
                                 <label className="mb-1 block text-xs font-medium text-slate-700">
                                     Diskon Item (Rp)
                                 </label>
@@ -314,7 +325,7 @@ export default function PurchaseCreate({
                                     placeholder="Opsional"
                                 />
                             </div>
-                            <div className="sm:col-span-2 flex items-end gap-1.5">
+                            <div className="md:col-span-4 lg:col-span-2 flex items-end gap-1.5">
                                 <div className="flex-1">
                                     <label className="mb-1 block text-xs font-medium text-slate-700">Expired</label>
                                     <Input

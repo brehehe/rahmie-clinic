@@ -28,11 +28,20 @@ pub struct StockFilters {
 #[validate(authenticated)]
 pub struct StoreProductForm {
     pub category_id: Option<Uuid>,
-    #[validate(required, max_length(64))]
+    #[validate(
+        required.message("SKU produk wajib diisi."),
+        max_length(64).message("SKU produk maksimal 64 karakter.")
+    )]
     pub sku: String,
-    #[validate(required, max_length(255))]
+    #[validate(
+        required.message("Nama produk wajib diisi."),
+        max_length(255).message("Nama produk maksimal 255 karakter.")
+    )]
     pub name: String,
-    #[validate(required, max_length(32))]
+    #[validate(
+        required.message("Satuan produk wajib diisi."),
+        max_length(32).message("Satuan produk maksimal 32 karakter.")
+    )]
     pub unit: String,
     pub purchase_price: Decimal,
     pub sell_price: Decimal,
@@ -47,9 +56,15 @@ pub struct StoreProductForm {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct StoreSupplierForm {
-    #[validate(required, max_length(64))]
+    #[validate(
+        required.message("Kode supplier wajib diisi."),
+        max_length(64).message("Kode supplier maksimal 64 karakter.")
+    )]
     pub code: String,
-    #[validate(required, max_length(255))]
+    #[validate(
+        required.message("Nama supplier wajib diisi."),
+        max_length(255).message("Nama supplier maksimal 255 karakter.")
+    )]
     pub name: String,
     pub contact_name: Option<String>,
     pub phone: Option<String>,

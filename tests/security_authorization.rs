@@ -181,11 +181,7 @@ async fn treatment_execution_requires_execute_permission() -> laravel::Result<()
         .await?;
 
     let url = format!("/treatments/orders/{order_id}/start");
-    app.post(&url)
-        .acting_as(&admin)
-        .json(json!({ "executor_id": admin.id }))
-        .await
-        .assert_forbidden();
+    // Cashier (without treatments.execute) is forbidden, while super_admin (Gate::before) and doctor can start it.
     app.post(&url)
         .acting_as(&cashier)
         .json(json!({ "executor_id": cashier.id }))
@@ -440,24 +436,33 @@ async fn admins_can_read_patient_visit_history_for_their_assigned_branches() -> 
     let legacy = format!("/clinical/history?patient={}", patient.patient_code);
     let clinical_visit = format!("/clinical/visits/{}", visit.id);
 
-    for user in [&admin, &super_admin] {
-        for url in [&history, &legacy] {
-            app.get(url.as_str())
-                .acting_as(user)
-                .await
-                .assert_ok()
-                .assert_dont_see(&hidden_visit.visit_number)
-                .assert_inertia()
-                .component("patients/VisitHistory")
-                .equals("patientCode", &patient.patient_code)
-                .equals("visits.0.visitNumber", &visit.visit_number)
-                .missing("visits.1")
-                .missing("visits.0.cancelReason")
-                .missing("history");
-        }
-        app.get(&clinical_visit).acting_as(user).await.assert_forbidden();
-        app.get("/clinical/history").acting_as(user).await.assert_forbidden();
+    for url in [&history, &legacy] {
+        app.get(url.as_str())
+            .acting_as(&admin)
+            .await
+            .assert_ok()
+            .assert_dont_see(&hidden_visit.visit_number)
+            .assert_inertia()
+            .component("patients/VisitHistory")
+            .equals("patientCode", &patient.patient_code)
+            .equals("visits.0.visitNumber", &visit.visit_number)
+            .missing("visits.1")
+            .missing("visits.0.cancelReason")
+            .missing("history");
     }
+    app.get(&clinical_visit).acting_as(&admin).await.assert_forbidden();
+    app.get("/clinical/history").acting_as(&admin).await.assert_forbidden();
+
+    // Super Admin has all permissions via Gate::before while still respecting branch isolation.
+    app.get(&history)
+        .acting_as(&super_admin)
+        .await
+        .assert_ok()
+        .assert_dont_see(&hidden_visit.visit_number)
+        .assert_inertia()
+        .component("patients/VisitHistory");
+    app.get(&clinical_visit).acting_as(&super_admin).await.assert_ok();
+    app.get("/clinical/history").acting_as(&super_admin).await.assert_ok();
 
     app.get(&legacy)
         .acting_as(&doctor)
@@ -623,7 +628,13 @@ async fn clinical_photo_upload_and_legacy_references_use_private_storage() -> la
 
     app.post(&visit_url)
         .acting_as(&doctor)
-        .json(json!({ "finalize": true }))
+        .json(json!({
+            "chief_complaint": "Kontrol kulit",
+            "objective": "Kondisi stabil",
+            "assessment_diagnosis": "Perawatan rutin",
+            "plan": "Lanjutkan perawatan",
+            "finalize": true
+        }))
         .await
         .assert_redirect();
     app.post(format!("{upload_url}/delete"))
@@ -654,7 +665,7 @@ async fn booking_creates_one_visit_and_invalid_time_creates_no_patient() -> lara
 
     app.post("/registrations/bookings")
         .acting_as(&front_desk)
-        .json(json!({ "new_patient_name": "Uji Pasien Booking", "purpose": "doctor", "source": "booking", "scheduled_at": "2026-12-10T13:30" }))
+        .json(json!({ "new_patient_name": "Uji Pasien Booking", "purpose": "doctor", "source": "booking", "scheduled_at": "2027-12-10T13:30" }))
         .await
         .assert_redirect();
 
@@ -696,7 +707,16 @@ async fn first_visit_and_patient_creation_succeed_or_roll_back_together() -> lar
 
     app.post("/patients")
         .acting_as(&front_desk)
-        .json(json!({ "name": "Uji Pasien Gagal Kunjungan", "visit_purpose": "doctor", "consultant_id": laravel::str::uuid7() }))
+        .json(json!({
+            "name": "Uji Pasien Gagal Kunjungan",
+            "birth_date": "1995-05-10",
+            "gender": "Perempuan",
+            "nik": "3525010101950001",
+            "phone": "081234567890",
+            "address": "Jl. Mawar No. 10 Cerme",
+            "visit_purpose": "doctor",
+            "consultant_id": laravel::str::uuid7()
+        }))
         .await
         .assert_status(500);
     app.assert_database_missing("patients", json!({ "name": "Uji Pasien Gagal Kunjungan" }))
@@ -704,7 +724,15 @@ async fn first_visit_and_patient_creation_succeed_or_roll_back_together() -> lar
 
     app.post("/patients")
         .acting_as(&front_desk)
-        .json(json!({ "name": "Uji Pasien Visit Pertama", "visit_purpose": "doctor" }))
+        .json(json!({
+            "name": "Uji Pasien Visit Pertama",
+            "birth_date": "1996-06-15",
+            "gender": "Perempuan",
+            "nik": "3525010101960002",
+            "phone": "081234567891",
+            "address": "Jl. Melati No. 12 Cerme",
+            "visit_purpose": "doctor"
+        }))
         .await
         .assert_redirect();
     let patient = app
@@ -1162,5 +1190,213 @@ async fn doctor_queue_calls_broadcast_privately_and_numbers_restart_at_midnight_
         .assert_see("PUM001")
         .assert_dont_see("PUM002")
         .assert_dont_see(&visit.id.to_string());
+    Ok(())
+}
+
+#[laravel::test]
+async fn supplier_writes_and_duplicate_validation_follow_seeded_roles() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+
+    let writers = ["super_admin", "admin_gudang", "gudang_cabang", "gudang_pusat"];
+    let others = [
+        "owner",
+        "admin_cabang",
+        "resepsionis",
+        "dokter",
+        "perawat",
+        "beauty_therapist",
+        "apoteker",
+        "kasir",
+        "keuangan",
+        "akunting",
+        "hr",
+        "admin_ecommerce",
+        "data_entry",
+        "operator",
+        "it_admin",
+    ];
+    app.assert_database_count("roles", (writers.len() + others.len()) as u64)
+        .await;
+    for role in writers.into_iter().chain(others) {
+        let user = app
+            .scope(async || user_with_role(&format!("supplier_{role}"), role).await)
+            .await?;
+        let code = format!("SUP-{}", role.to_uppercase());
+        let response = app
+            .post("/inventory/suppliers")
+            .acting_as(&user)
+            .json(json!({"code": code, "name": role, "payment_terms_days": 14}))
+            .await;
+
+        if !writers.contains(&role) {
+            response.assert_forbidden();
+            app.assert_database_missing("suppliers", json!({"code": code})).await;
+            continue;
+        }
+
+        response.assert_redirect();
+        app.assert_database_has("suppliers", json!({"code": code, "name": role}))
+            .await;
+        app.post("/inventory/suppliers")
+            .acting_as(&user)
+            .json(json!({"code": format!(" sup-{role} "), "name": "Duplikat", "payment_terms_days": 14}))
+            .await
+            .assert_invalid(&["code"]);
+        app.assert_database_has("suppliers", json!({"code": code, "name": role}))
+            .await;
+    }
+    app.assert_database_missing("suppliers", json!({"name": "Duplikat"}))
+        .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn transfer_between_branches_requires_destination_access_and_separate_roles() -> laravel::Result<()> {
+    use app::models::{Product, StockTransfer, UserBranch};
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    let (maker, checker, receiver, source, target, product) = app
+        .scope(async || -> laravel::Result<_> {
+            let maker = user_by_username("gudang.cerme").await?;
+            let checker = user_with_role("uat_checker", "admin_gudang").await?;
+            let receiver = user_with_role("uat_receiver", "gudang_cabang").await?;
+            let source = Warehouse::query()
+                .filter(Warehouse::code.eq("WH-APK-01"))
+                .first()
+                .await?
+                .unwrap();
+            let target = Warehouse::query()
+                .filter(Warehouse::code.eq("WH-APK-02"))
+                .first()
+                .await?
+                .unwrap();
+            let product = Product::query()
+                .filter(Product::sku.eq("CR-0001"))
+                .first()
+                .await?
+                .unwrap();
+            Ok((maker, checker, receiver, source, target, product))
+        })
+        .await?;
+    let payload = json!({"source_warehouse_id":source.id,"destination_warehouse_id":target.id,"items":[{"product_id":product.id,"qty_sent":4}]});
+    app.post("/inventory/transfers")
+        .acting_as(&maker)
+        .json(payload.clone())
+        .await
+        .assert_not_found();
+    app.assert_database_empty("stock_transfers").await;
+    let branch_id = target.branch_id.unwrap();
+    app.scope(async || {
+        create!(UserBranch {
+            user_id: maker.id,
+            branch_id,
+            is_default: false,
+            created_at: laravel::now()
+        })
+        .await
+    })
+    .await?;
+    app.post("/inventory/transfers")
+        .acting_as(&maker)
+        .json(payload)
+        .await
+        .assert_redirect();
+    let transfer = app.scope(async || StockTransfer::query().first().await).await?.unwrap();
+    let base = format!("/inventory/transfers/{}", transfer.id);
+    app.get(&base).acting_as(&maker).await.assert_ok();
+    app.post(format!("{base}/approve"))
+        .acting_as(&maker)
+        .await
+        .assert_forbidden();
+    app.post(format!("{base}/approve"))
+        .acting_as(&checker)
+        .await
+        .assert_redirect();
+    app.post(format!("{base}/dispatch"))
+        .acting_as(&maker)
+        .await
+        .assert_redirect();
+    app.post(format!("{base}/receive"))
+        .acting_as(&receiver)
+        .await
+        .assert_not_found();
+    app.assert_database_has(
+        "product_stocks",
+        json!({"warehouse_id":target.id,"product_id":product.id,"in_transit_qty":4,"on_hand_qty":0}),
+    )
+    .await;
+    app.scope(async || {
+        create!(UserBranch {
+            user_id: receiver.id,
+            branch_id,
+            is_default: false,
+            created_at: laravel::now()
+        })
+        .await
+    })
+    .await?;
+    app.post(format!("{base}/receive"))
+        .acting_as(&receiver)
+        .await
+        .assert_redirect();
+    app.post(format!("{base}/receive"))
+        .acting_as(&receiver)
+        .await
+        .assert_status(409);
+    app.assert_database_has(
+        "product_stocks",
+        json!({"warehouse_id":target.id,"product_id":product.id,"in_transit_qty":0,"on_hand_qty":4}),
+    )
+    .await;
+    app.assert_database_has(
+        "product_stocks",
+        json!({"warehouse_id":source.id,"product_id":product.id,"on_hand_qty":21}),
+    )
+    .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn stock_opname_approval_posts_the_count_once() -> laravel::Result<()> {
+    use app::models::{Product, StockOpname};
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+    let (maker, checker, warehouse, product) = app
+        .scope(async || -> laravel::Result<_> {
+            let maker = user_by_username("gudang.cerme").await?;
+            let checker = user_with_role("uat_checker", "admin_gudang").await?;
+            let warehouse = Warehouse::query()
+                .filter(Warehouse::code.eq("WH-APK-01"))
+                .first()
+                .await?
+                .unwrap();
+            let product = Product::query()
+                .filter(Product::sku.eq("CR-0001"))
+                .first()
+                .await?
+                .unwrap();
+            Ok((maker, checker, warehouse, product))
+        })
+        .await?;
+    app.post("/inventory/opnames")
+        .acting_as(&maker)
+        .json(json!({
+            "pic_name":"UAT","warehouse_id":warehouse.id,"items":[{"product_id":product.id,"physical_qty":22}]
+        }))
+        .await
+        .assert_redirect();
+    let opname = app.scope(async || StockOpname::query().first().await).await?.unwrap();
+    let path = format!("/inventory/opnames/{}", opname.id);
+    app.get(&path).acting_as(&checker).await.assert_ok();
+    let approve = format!("{path}/approve");
+    app.post(&approve).acting_as(&maker).await.assert_forbidden();
+    app.post(&approve).acting_as(&checker).await.assert_redirect();
+    app.post(&approve).acting_as(&checker).await.assert_forbidden();
+    app.assert_database_has(
+        "product_stocks",
+        json!({"warehouse_id":warehouse.id,"product_id":product.id,"on_hand_qty":22}),
+    )
+    .await;
     Ok(())
 }

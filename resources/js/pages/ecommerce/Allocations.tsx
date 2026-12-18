@@ -241,7 +241,12 @@ export default function EcommerceAllocations({
                         createLabel="Tambah Produk Baru"
                     />
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Kuota Stok Online *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Kuota Stok Online{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <input
                             type="number"
                             min={0}

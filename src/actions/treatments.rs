@@ -577,15 +577,58 @@ pub async fn create_master_treatment(
     duration_minutes: i32,
     requires_doctor: bool,
 ) -> laravel::Result<Treatment> {
+    let clean_code = code.trim().to_uppercase();
+    let clean_name = name.trim().to_string();
+    let clean_service_type = service_type.trim().to_string();
+    if !matches!(
+        clean_service_type.to_ascii_lowercase().as_str(),
+        "facial" | "aesthetic" | "laser" | "injection" | "jasa" | "treatment" | "consultation"
+    ) {
+        return Err(laravel::abort_with(422, "Jenis layanan tindakan tidak valid."));
+    }
+    if clean_code.is_empty()
+        || clean_name.is_empty()
+        || !base_price.is_finite()
+        || base_price <= 0.0
+        || base_price > 999_999_999_999.0
+        || duration_minutes < 5
+        || duration_minutes > 1440
+    {
+        return Err(laravel::abort_with(
+            422,
+            "Periksa kode, nama tindakan, tarif (> 0), dan durasi (5-1440 menit).",
+        ));
+    }
+    if let Some(cat_id) = category_id {
+        let cat_exists: bool = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM treatment_categories WHERE id = {cat_id} AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !cat_exists {
+            return Err(laravel::abort_with(422, "Kategori tindakan tidak ditemukan."));
+        }
+    }
+    let dup: bool = db::query!(
+        "SELECT EXISTS(SELECT 1 FROM treatments WHERE company_id = {company_id} AND UPPER(code) = {clean_code} AND deleted_at IS NULL)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if dup {
+        return Err(laravel::abort_with(422, "Kode tindakan sudah digunakan."));
+    }
+
     let price_dec = format!("{base_price:.2}").parse::<Decimal>().unwrap_or_default();
     create!(Treatment {
         company_id,
         category_id,
-        code: code.trim().to_uppercase(),
-        name: name.trim().to_string(),
+        code: clean_code,
+        name: clean_name,
         service_type,
         base_price: price_dec,
-        duration_minutes: duration_minutes.max(5),
+        duration_minutes,
         requires_doctor,
         is_active: true,
     })
@@ -683,7 +726,7 @@ pub async fn list_commissions_data(
     })
 }
 
-async fn require_doctor_for_treatments(
+pub async fn require_doctor_for_treatments(
     order: &TreatmentOrder,
     executor: Option<Uuid>,
     actor_id: Uuid,

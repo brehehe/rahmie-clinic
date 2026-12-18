@@ -456,10 +456,11 @@ pub async fn list_stocks_workspace(
     warehouse_id: Option<Uuid>,
     search: Option<&str>,
 ) -> laravel::Result<StocksPageData> {
-    let scoped_warehouses = if allowed_warehouses.is_empty() {
-        None
+    let scope_all = allowed_warehouses.is_empty();
+    let filter_warehouses = if scope_all {
+        vec![Uuid::nil()]
     } else {
-        Some(allowed_warehouses.to_vec())
+        allowed_warehouses.to_vec()
     };
     let search_pattern = search
         .map(str::trim)
@@ -492,7 +493,7 @@ pub async fn list_stocks_workspace(
                  LEFT JOIN warehouses w ON w.id = ps.warehouse_id
                  LEFT JOIN products p ON p.id = ps.product_id
                  WHERE ({warehouse_id}::uuid IS NULL OR ps.warehouse_id = {warehouse_id})
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR ps.warehouse_id = ANY({scoped_warehouses}::uuid[]))
+                   AND ({scope_all} OR ps.warehouse_id IN ({...filter_warehouses}))
                    AND (
                      {search_pattern}::text IS NULL
                      OR p.name ILIKE {search_pattern}
@@ -520,7 +521,7 @@ pub async fn list_stocks_workspace(
                  LEFT JOIN suppliers s ON s.id = po.supplier_id
                  LEFT JOIN users u ON u.id = po.ordered_by
                  WHERE ({warehouse_id}::uuid IS NULL OR po.warehouse_id = {warehouse_id})
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR po.warehouse_id = ANY({scoped_warehouses}::uuid[]))
+                   AND ({scope_all} OR po.warehouse_id IN ({...filter_warehouses}))
                    AND (
                      {search_pattern}::text IS NULL
                      OR po.po_number ILIKE {search_pattern}
@@ -585,7 +586,7 @@ pub async fn list_stocks_workspace(
                  LEFT JOIN warehouses w ON w.id = sm.warehouse_id
                  LEFT JOIN products p ON p.id = sm.product_id
                  WHERE ({warehouse_id}::uuid IS NULL OR sm.warehouse_id = {warehouse_id})
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR sm.warehouse_id = ANY({scoped_warehouses}::uuid[]))
+                   AND ({scope_all} OR sm.warehouse_id IN ({...filter_warehouses}))
                    AND (
                      {search_pattern}::text IS NULL
                      OR sm.document_number ILIKE {search_pattern}
@@ -603,7 +604,7 @@ pub async fn list_stocks_workspace(
                 "SELECT id::text AS id, name, warehouse_type AS extra
                  FROM warehouses
                  WHERE is_active = TRUE AND deleted_at IS NULL
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR id = ANY({scoped_warehouses}::uuid[]))
+                   AND ({scope_all} OR id IN ({...filter_warehouses}))
                  ORDER BY name ASC"
             )
             .select()
@@ -629,7 +630,7 @@ pub async fn list_stocks_workspace(
                  FROM product_stocks ps
                  LEFT JOIN products p ON p.id = ps.product_id
                  WHERE ({warehouse_id}::uuid IS NULL OR ps.warehouse_id = {warehouse_id})
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR ps.warehouse_id = ANY({scoped_warehouses}::uuid[]))"
+                   AND ({scope_all} OR ps.warehouse_id IN ({...filter_warehouses}))"
             )
             .select()
             .await
@@ -641,7 +642,7 @@ pub async fn list_stocks_workspace(
                 "SELECT COUNT(*)::bigint
                  FROM purchase_orders
                  WHERE ({warehouse_id}::uuid IS NULL OR warehouse_id = {warehouse_id})
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR warehouse_id = ANY({scoped_warehouses}::uuid[]))"
+                   AND ({scope_all} OR warehouse_id IN ({...filter_warehouses}))"
             )
             .scalar::<i64>()
             .await
@@ -789,8 +790,39 @@ pub struct CreateProductInput {
 pub async fn create_inventory_product(input: CreateProductInput) -> laravel::Result<Product> {
     let sku = input.sku.trim().to_uppercase();
     let name = input.name.trim().to_string();
-    if sku.is_empty() || name.is_empty() {
-        return Err(laravel::abort(422));
+    let company_id = input.company_id;
+    let max_price = Decimal::from(999_999_999_999_i64);
+    if sku.is_empty()
+        || name.is_empty()
+        || input.purchase_price < Decimal::from(0)
+        || input.sell_price <= Decimal::from(0)
+        || input.purchase_price > max_price
+        || input.sell_price > max_price
+        || input.min_stock < 0
+    {
+        return Err(laravel::abort_with(422, "Periksa SKU, nama produk, harga beli, dan harga jual (> 0)."));
+    }
+
+    if let Some(cat_id) = input.category_id {
+        let cat_exists: bool = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM product_categories WHERE id = {cat_id} AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !cat_exists {
+            return Err(laravel::abort_with(422, "Kategori produk tidak ditemukan."));
+        }
+    }
+
+    let duplicate_sku: bool = db::query!(
+        "SELECT EXISTS(SELECT 1 FROM products WHERE company_id = {company_id} AND UPPER(sku) = {sku} AND deleted_at IS NULL)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if duplicate_sku {
+        return Err(laravel::abort_with(422, "SKU produk sudah digunakan."));
     }
 
     create!(Product {
@@ -820,22 +852,65 @@ pub struct CreateSupplierInput {
     pub payment_terms_days: i32,
 }
 
+async fn validate_supplier_code(company_id: Uuid, code: &str, except_id: Option<Uuid>) -> laravel::Result<()> {
+    let duplicate: bool = db::query!(
+        "SELECT EXISTS(SELECT 1 FROM suppliers
+         WHERE company_id = {company_id} AND UPPER(code) = {code} AND id IS DISTINCT FROM {except_id}::uuid)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if duplicate {
+        laravel::validation::invalid!(code => "Kode supplier sudah digunakan.");
+    }
+    Ok(())
+}
+
+fn validate_supplier_contact(phone: Option<&str>, email: Option<&str>) -> laravel::Result<()> {
+    if let Some(p) = phone {
+        let digits = p.chars().filter(|c| c.is_ascii_digit()).count();
+        let valid_chars = p
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | ' ' | '(' | ')'));
+        if !valid_chars || !(8..=15).contains(&digits) {
+            return Err(laravel::abort_with(422, "Format nomor telepon supplier tidak valid."));
+        }
+    }
+    if let Some(em) = email {
+        let parts: Vec<&str> = em.split('@').collect();
+        if parts.len() != 2
+            || parts[0].is_empty()
+            || !parts[1].contains('.')
+            || em.chars().any(char::is_whitespace)
+        {
+            return Err(laravel::abort_with(422, "Format email supplier tidak valid."));
+        }
+    }
+    Ok(())
+}
+
 pub async fn create_inventory_supplier(input: CreateSupplierInput) -> laravel::Result<Supplier> {
     let code = input.code.trim().to_uppercase();
     let name = input.name.trim().to_string();
-    if code.is_empty() || name.is_empty() {
-        return Err(laravel::abort(422));
+    let company_id = input.company_id;
+    if code.is_empty() || name.is_empty() || input.payment_terms_days < 0 {
+        return Err(laravel::abort_with(422, "Periksa kode, nama supplier, dan termin pembayaran (>= 0)."));
     }
 
+    let phone = input.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let email = input.email.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    validate_supplier_contact(phone.as_deref(), email.as_deref())?;
+    validate_supplier_code(company_id, &code, None).await?;
+
     create!(Supplier {
-        company_id: input.company_id,
+        company_id,
         code,
         name,
         contact_name: input.contact_name.filter(|s| !s.trim().is_empty()),
-        phone: input.phone.filter(|s| !s.trim().is_empty()),
-        email: input.email.filter(|s| !s.trim().is_empty()),
+        phone,
+        email,
         address: input.address.filter(|s| !s.trim().is_empty()),
-        payment_terms_days: input.payment_terms_days.max(0),
+        payment_terms_days: input.payment_terms_days,
         is_active: true,
     })
     .await
@@ -866,10 +941,11 @@ pub struct CreatePurchaseInput {
 }
 
 pub async fn list_mutations_data(allowed_warehouses: &[Uuid]) -> laravel::Result<MutationsPageData> {
-    let scoped_warehouses = if allowed_warehouses.is_empty() {
-        None
+    let scope_all = allowed_warehouses.is_empty();
+    let filter_warehouses = if scope_all {
+        vec![Uuid::nil()]
     } else {
-        Some(allowed_warehouses.to_vec())
+        allowed_warehouses.to_vec()
     };
     let (transfer_rows, warehouse_rows, product_rows) = tokio::join!(
         async {
@@ -883,9 +959,9 @@ pub async fn list_mutations_data(allowed_warehouses: &[Uuid]) -> laravel::Result
                  LEFT JOIN warehouses src ON src.id = st.source_warehouse_id
                  LEFT JOIN warehouses dst ON dst.id = st.destination_warehouse_id
                  LEFT JOIN users u ON u.id = st.created_by
-                 WHERE ({scoped_warehouses}::uuid[] IS NULL
-                        OR st.source_warehouse_id = ANY({scoped_warehouses}::uuid[])
-                        OR st.destination_warehouse_id = ANY({scoped_warehouses}::uuid[]))
+                 WHERE ({scope_all}
+                        OR st.source_warehouse_id IN ({...filter_warehouses})
+                        OR st.destination_warehouse_id IN ({...filter_warehouses}))
                  ORDER BY st.created_at DESC
                  LIMIT 50"
             )
@@ -978,7 +1054,37 @@ pub async fn create_stock_transfer(
     items: Vec<(Uuid, i32)>,
 ) -> laravel::Result<StockTransfer> {
     if source_warehouse_id == destination_warehouse_id || items.is_empty() || items.iter().any(|(_, q)| *q <= 0) {
-        return Err(laravel::abort(422));
+        return Err(laravel::abort_with(
+            422,
+            "Gudang tujuan harus berbeda dan jumlah mutasi harus lebih dari 0.",
+        ));
+    }
+
+    let mut requested_by_product: std::collections::HashMap<Uuid, i64> = std::collections::HashMap::new();
+    for (product_id, qty) in &items {
+        *requested_by_product.entry(*product_id).or_insert(0) += i64::from(*qty);
+    }
+
+    for (product_id, total_requested) in requested_by_product {
+        let avail_row = db::query!(
+            "SELECT COALESCE(SUM(GREATEST(on_hand_qty - reserved_qty - quarantined_qty, 0)), 0)::bigint AS available_qty
+             FROM product_stocks
+             WHERE warehouse_id = {source_warehouse_id}
+               AND product_id = {product_id}"
+        )
+        .select()
+        .await?
+        .into_iter()
+        .next();
+        let available_qty: i64 = avail_row
+            .and_then(|r| r.try_get("available_qty").ok())
+            .unwrap_or(0);
+        if total_requested > available_qty {
+            return Err(laravel::abort_with(
+                422,
+                "Stok tersedia di gudang asal tidak mencukupi untuk mutasi.",
+            ));
+        }
     }
 
     let doc_no = db::transaction(async |tx| {
@@ -1044,10 +1150,11 @@ pub async fn approve_stock_transfer(transfer_id: Uuid, approver_id: Uuid) -> lar
 }
 
 pub async fn list_opnames_data(allowed_warehouses: &[Uuid]) -> laravel::Result<OpnamesPageData> {
-    let scoped_warehouses = if allowed_warehouses.is_empty() {
-        None
+    let scope_all = allowed_warehouses.is_empty();
+    let filter_warehouses = if scope_all {
+        vec![Uuid::nil()]
     } else {
-        Some(allowed_warehouses.to_vec())
+        allowed_warehouses.to_vec()
     };
     let (opname_rows, warehouse_rows, product_rows) = tokio::join!(
         async {
@@ -1059,7 +1166,7 @@ pub async fn list_opnames_data(allowed_warehouses: &[Uuid]) -> laravel::Result<O
                         COALESCE((SELECT SUM(soi.variance_qty)::bigint FROM stock_opname_items soi WHERE soi.stock_opname_id = so.id), 0) AS total_variance
                  FROM stock_opnames so
                  LEFT JOIN warehouses w ON w.id = so.warehouse_id
-                 WHERE ({scoped_warehouses}::uuid[] IS NULL OR so.warehouse_id = ANY({scoped_warehouses}::uuid[]))
+                 WHERE ({scope_all} OR so.warehouse_id IN ({...filter_warehouses}))
                  ORDER BY so.created_at DESC
                  LIMIT 50"
             )
@@ -1287,10 +1394,11 @@ pub async fn list_purchases_data(
     status: Option<&str>,
     search: Option<&str>,
 ) -> laravel::Result<PurchasesPageData> {
-    let scoped_warehouses = if allowed_warehouses.is_empty() {
-        None
+    let scope_all = allowed_warehouses.is_empty();
+    let filter_warehouses = if scope_all {
+        vec![Uuid::nil()]
     } else {
-        Some(allowed_warehouses.to_vec())
+        allowed_warehouses.to_vec()
     };
     let search_pattern = search
         .map(str::trim)
@@ -1316,7 +1424,7 @@ pub async fn list_purchases_data(
                  LEFT JOIN suppliers s ON s.id = po.supplier_id
                  LEFT JOIN users u ON u.id = po.ordered_by
                  WHERE ({warehouse_id}::uuid IS NULL OR po.warehouse_id = {warehouse_id})
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR po.warehouse_id = ANY({scoped_warehouses}::uuid[]))
+                   AND ({scope_all} OR po.warehouse_id IN ({...filter_warehouses}))
                    AND ({st_filter}::text IS NULL OR LOWER(po.status) = {st_filter})
                    AND (
                      {search_pattern}::text IS NULL
@@ -1339,7 +1447,7 @@ pub async fn list_purchases_data(
                         COALESCE(SUM(total_amount) FILTER (WHERE status <> 'cancelled'), 0)::float8 AS total_amount
                  FROM purchase_orders
                  WHERE ({warehouse_id}::uuid IS NULL OR warehouse_id = {warehouse_id})
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR warehouse_id = ANY({scoped_warehouses}::uuid[]))"
+                   AND ({scope_all} OR warehouse_id IN ({...filter_warehouses}))"
             )
             .select()
             .await
@@ -1351,7 +1459,7 @@ pub async fn list_purchases_data(
                 "SELECT id::text AS id, name, warehouse_type AS extra
                  FROM warehouses
                  WHERE is_active = TRUE AND deleted_at IS NULL
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR id = ANY({scoped_warehouses}::uuid[]))
+                   AND ({scope_all} OR id IN ({...filter_warehouses}))
                  ORDER BY name ASC"
             )
             .select()
@@ -1429,10 +1537,11 @@ pub async fn list_purchases_data(
 }
 
 pub async fn get_purchase_catalog(allowed_warehouses: &[Uuid]) -> laravel::Result<PurchaseCatalogData> {
-    let scoped_warehouses = if allowed_warehouses.is_empty() {
-        None
+    let scope_all = allowed_warehouses.is_empty();
+    let filter_warehouses = if scope_all {
+        vec![Uuid::nil()]
     } else {
-        Some(allowed_warehouses.to_vec())
+        allowed_warehouses.to_vec()
     };
     let (warehouse_rows, supplier_rows, product_rows) = tokio::join!(
         async {
@@ -1440,7 +1549,7 @@ pub async fn get_purchase_catalog(allowed_warehouses: &[Uuid]) -> laravel::Resul
                 "SELECT id::text AS id, name, warehouse_type AS extra
                  FROM warehouses
                  WHERE is_active = TRUE AND deleted_at IS NULL
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR id = ANY({scoped_warehouses}::uuid[]))
+                   AND ({scope_all} OR id IN ({...filter_warehouses}))
                  ORDER BY name ASC"
             )
             .select()
@@ -1686,9 +1795,22 @@ fn compute_po_totals(input: &CreatePurchaseInput) -> (f64, Decimal, Decimal, Dec
     )
 }
 
-pub async fn create_purchase_order_full(input: CreatePurchaseInput, submit_order: bool) -> laravel::Result<Uuid> {
-    if input.items.is_empty() || input.items.iter().any(|i| i.qty <= 0) {
-        return Err(laravel::abort(422));
+async fn validate_purchase(input: &CreatePurchaseInput) -> laravel::Result<Warehouse> {
+    let zero = Decimal::from(0);
+    let hundred = Decimal::from(100);
+    if input.items.is_empty()
+        || input
+            .items
+            .iter()
+            .any(|i| i.qty <= 0 || i.unit_cost < zero || i.discount_amount < zero)
+    {
+        return Err(laravel::abort_with(422, "Periksa daftar item PO: qty harus > 0 dan harga/diskon tidak boleh negatif."));
+    }
+    if input.discount_type == "percent" && (input.discount_value < zero || input.discount_value > hundred) {
+        return Err(laravel::abort_with(422, "Diskon persen PO harus antara 0% sampai 100%."));
+    }
+    if input.discount_value < zero || input.tax_percent < zero || input.tax_percent > hundred || input.shipping_cost < zero {
+        return Err(laravel::abort_with(422, "Nilai diskon, pajak (0-100%), atau ongkos kirim tidak valid."));
     }
 
     let warehouse = Warehouse::query()
@@ -1697,6 +1819,37 @@ pub async fn create_purchase_order_full(input: CreatePurchaseInput, submit_order
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
+    let company_id = warehouse.company_id;
+    let supplier_id = input.supplier_id;
+    let supplier_exists: bool = db::query!(
+        "SELECT EXISTS(SELECT 1 FROM suppliers
+         WHERE id = {supplier_id} AND company_id = {company_id} AND deleted_at IS NULL)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if !supplier_exists {
+        laravel::validation::invalid!(supplier_id => "Supplier tidak tersedia. Pilih supplier lain.");
+    }
+
+    let mut product_ids: Vec<_> = input.items.iter().map(|item| item.product_id).collect();
+    product_ids.sort_unstable();
+    product_ids.dedup();
+    let count: i64 = db::query!(
+        "SELECT COUNT(*) FROM products
+         WHERE company_id = {company_id} AND deleted_at IS NULL AND id IN ({...product_ids})"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if count != product_ids.len() as i64 {
+        laravel::validation::invalid!(items => "Ada produk yang tidak tersedia. Periksa daftar produk.");
+    }
+    Ok(warehouse)
+}
+
+pub async fn create_purchase_order_full(input: CreatePurchaseInput, submit_order: bool) -> laravel::Result<Uuid> {
+    let warehouse = validate_purchase(&input).await?;
     let po_number =
         db::transaction(async |tx| next_inventory_document(tx, input.warehouse_id, DocumentType::PurchaseOrder).await)
             .await?;
@@ -1787,6 +1940,17 @@ pub async fn create_purchase_order_full(input: CreatePurchaseInput, submit_order
             )
             .update()
             .await?;
+
+            db::query!(
+                tx,
+                "INSERT INTO goods_receipt_items
+                    (id, goods_receipt_id, purchase_order_item_id, product_id, qty_ordered, qty_received, qty_damaged, batch_number, expired_date, unit_cost, created_at)
+                 SELECT gen_random_uuid(), {gr_id}, poi.id, poi.product_id, poi.qty, poi.qty, 0, poi.batch_number, poi.expired_date, poi.unit_cost, {now}
+                 FROM purchase_order_items poi
+                 WHERE poi.purchase_order_id = {po_id}"
+            )
+            .update()
+            .await?;
         }
 
         Ok(())
@@ -1837,9 +2001,7 @@ pub async fn submit_purchase_order(po_id: Uuid, actor_id: Uuid) -> laravel::Resu
 }
 
 pub async fn update_purchase_order(po_id: Uuid, input: CreatePurchaseInput) -> laravel::Result<()> {
-    if input.items.is_empty() || input.items.iter().any(|i| i.qty <= 0) {
-        return Err(laravel::abort(422));
-    }
+    validate_purchase(&input).await?;
 
     let (total_f, subtotal_dec, disc_val_dec, disc_amt_dec, tax_pct_dec, tax_amt_dec, ship_dec) =
         compute_po_totals(&input);
@@ -1958,10 +2120,11 @@ pub struct ReceivablePoOption {
 }
 
 pub async fn list_receivable_pos_data(allowed_warehouses: &[Uuid]) -> laravel::Result<Vec<ReceivablePoOption>> {
-    let scoped_warehouses = if allowed_warehouses.is_empty() {
-        None
+    let scope_all = allowed_warehouses.is_empty();
+    let filter_warehouses = if scope_all {
+        vec![Uuid::nil()]
     } else {
-        Some(allowed_warehouses.to_vec())
+        allowed_warehouses.to_vec()
     };
     let po_rows = db::query!(
         "SELECT po.id::text AS id, po.po_number,
@@ -1972,23 +2135,26 @@ pub async fn list_receivable_pos_data(allowed_warehouses: &[Uuid]) -> laravel::R
          FROM purchase_orders po
          LEFT JOIN warehouses w ON w.id = po.warehouse_id
          LEFT JOIN suppliers s ON s.id = po.supplier_id
-         WHERE po.status = 'draft'
-           AND ({scoped_warehouses}::uuid[] IS NULL OR po.warehouse_id = ANY({scoped_warehouses}::uuid[]))
+         WHERE po.status IN ('approved', 'sent', 'partially_received')
+           AND ({scope_all} OR po.warehouse_id IN ({...filter_warehouses}))
            AND NOT EXISTS (
                SELECT 1 FROM goods_receipts gr
-               WHERE gr.purchase_order_id = po.id AND gr.status IN ('pending', 'approved')
+               WHERE gr.purchase_order_id = po.id AND gr.status = 'pending'
            )
          ORDER BY po.created_at DESC
          LIMIT 100"
     )
     .select()
-    .await
-    .unwrap_or_default();
+    .await?;
 
     if po_rows.is_empty() {
         return Ok(Vec::new());
     }
 
+    let po_ids = po_rows
+        .iter()
+        .map(|row| row.try_get::<String>("id"))
+        .collect::<Result<Vec<_>, _>>()?;
     let item_rows = db::query!(
         "SELECT poi.purchase_order_id::text AS po_id,
                 poi.id::text AS id, poi.product_id::text AS product_id,
@@ -2000,14 +2166,12 @@ pub async fn list_receivable_pos_data(allowed_warehouses: &[Uuid]) -> laravel::R
                 COALESCE(poi.subtotal, 0)::float8 AS subtotal,
                 poi.batch_number, poi.expired_date::text AS expired_date
          FROM purchase_order_items poi
-         INNER JOIN purchase_orders po ON po.id = poi.purchase_order_id
          LEFT JOIN products p ON p.id = poi.product_id
-         WHERE po.status = 'draft'
+         WHERE poi.purchase_order_id::text IN ({...po_ids})
          ORDER BY p.name ASC"
     )
     .select()
-    .await
-    .unwrap_or_default();
+    .await?;
 
     let mut items_by_po: std::collections::HashMap<String, Vec<PurchaseItemDetail>> = std::collections::HashMap::new();
     for r in item_rows {
@@ -2368,13 +2532,19 @@ pub async fn reject_goods_receipt(receipt_id: Uuid, actor_id: Uuid) -> laravel::
              RETURNING purchase_order_id"
         )
         .scalar()
-        .await?;
+        .await?
+        .ok_or_else(|| laravel::abort(409))?;
 
-        // Rejecting a pending receipt leaves the purchase order untouched. It was already
-        // `approved` (or `partially_received`) before this receipt existed and stays that way while
-        // it waits for a corrected delivery. The previous code tried to reset it to `draft` with a
-        // `status = 'pending'` filter that a purchase order never matches, so it was a silent no-op.
-        let _ = po_id;
+        // Only the combined order-and-receipt path leaves the PO pending.
+        if let Some(po_id) = po_id {
+            db::query!(
+                tx,
+                "UPDATE purchase_orders SET status = 'approved', updated_at = {now}
+                 WHERE id = {po_id} AND status = 'pending'"
+            )
+            .update()
+            .await?;
+        }
         Ok(())
     })
     .await
@@ -2694,6 +2864,14 @@ pub async fn update_product_prices_only(
     purchase_price: Decimal,
     sell_price: Decimal,
 ) -> laravel::Result<()> {
+    let max_price = Decimal::from(999_999_999_999_i64);
+    if purchase_price < Decimal::from(0)
+        || sell_price <= Decimal::from(0)
+        || purchase_price > max_price
+        || sell_price > max_price
+    {
+        return Err(laravel::abort_with(422, "Harga beli minimal 0 dan harga jual harus > 0."));
+    }
     let now = laravel::now();
     let updated = db::query!(
         "UPDATE products
@@ -2772,21 +2950,24 @@ pub async fn get_supplier_detail(supplier_id: Uuid) -> laravel::Result<SupplierD
 pub async fn update_inventory_supplier(supplier_id: Uuid, input: CreateSupplierInput) -> laravel::Result<()> {
     let code = input.code.trim().to_uppercase();
     let name = input.name.trim().to_string();
-    if code.is_empty() || name.is_empty() {
-        return Err(laravel::abort(422));
+    if code.is_empty() || name.is_empty() || input.payment_terms_days < 0 {
+        return Err(laravel::abort_with(422, "Periksa kode, nama supplier, dan termin pembayaran (>= 0)."));
     }
+    let company_id = input.company_id;
     let contact = input.contact_name.filter(|s| !s.trim().is_empty());
-    let phone = input.phone.filter(|s| !s.trim().is_empty());
-    let email = input.email.filter(|s| !s.trim().is_empty());
+    let phone = input.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let email = input.email.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let address = input.address.filter(|s| !s.trim().is_empty());
-    let terms = input.payment_terms_days.max(0);
+    validate_supplier_contact(phone.as_deref(), email.as_deref())?;
+    validate_supplier_code(company_id, &code, Some(supplier_id)).await?;
+    let terms = input.payment_terms_days;
     let now = laravel::now();
 
     let updated = db::query!(
         "UPDATE suppliers
          SET code = {code}, name = {name}, contact_name = {contact}, phone = {phone},
              email = {email}, address = {address}, payment_terms_days = {terms}, updated_at = {now}
-         WHERE id = {supplier_id} AND deleted_at IS NULL"
+         WHERE id = {supplier_id} AND company_id = {company_id} AND deleted_at IS NULL"
     )
     .update()
     .await?;
@@ -3155,10 +3336,11 @@ pub async fn list_stock_movements_filtered(
     warehouse_id: Option<Uuid>,
     search: Option<&str>,
 ) -> laravel::Result<(Vec<StockMovementRow>, Vec<InventoryOption>, Vec<InventoryProductRow>)> {
-    let scoped_warehouses = if allowed_warehouses.is_empty() {
-        None
+    let scope_all = allowed_warehouses.is_empty();
+    let filter_warehouses = if scope_all {
+        vec![Uuid::nil()]
     } else {
-        Some(allowed_warehouses.to_vec())
+        allowed_warehouses.to_vec()
     };
     let search_pattern = search
         .map(str::trim)
@@ -3180,7 +3362,7 @@ pub async fn list_stock_movements_filtered(
                  LEFT JOIN products p ON p.id = sm.product_id
                  WHERE ({is_in}::bool = TRUE AND sm.qty_delta > 0 OR {is_in}::bool = FALSE AND sm.qty_delta < 0)
                    AND ({warehouse_id}::uuid IS NULL OR sm.warehouse_id = {warehouse_id})
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR sm.warehouse_id = ANY({scoped_warehouses}::uuid[]))
+                   AND ({scope_all} OR sm.warehouse_id IN ({...filter_warehouses}))
                    AND (
                      {search_pattern}::text IS NULL
                      OR sm.document_number ILIKE {search_pattern}
@@ -3199,7 +3381,7 @@ pub async fn list_stock_movements_filtered(
                 "SELECT id::text AS id, name, warehouse_type AS extra
                  FROM warehouses
                  WHERE is_active = TRUE AND deleted_at IS NULL
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR id = ANY({scoped_warehouses}::uuid[]))
+                   AND ({scope_all} OR id IN ({...filter_warehouses}))
                  ORDER BY name ASC"
             )
             .select()

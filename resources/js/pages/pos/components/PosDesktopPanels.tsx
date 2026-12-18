@@ -54,12 +54,14 @@ export function PrinterManagerPanel() {
     });
 
     const persist = (next: PrinterConfigRow[]) => {
-        setPrinters(next);
         try {
             localStorage.setItem('rahmie_pos_printers', JSON.stringify(next));
         } catch {
-            // ignore storage errors
+            toast.error('Perubahan printer gagal disimpan.', 'Periksa izin dan ruang penyimpanan browser.');
+            return false;
         }
+        setPrinters(next);
+        return true;
     };
 
     const filtered = useMemo(() => {
@@ -79,7 +81,7 @@ export function PrinterManagerPanel() {
             return;
         }
         const nextId = printers.reduce((max, p) => Math.max(max, p.id), 0) + 1;
-        persist([
+        const saved = persist([
             ...printers,
             {
                 id: nextId,
@@ -90,6 +92,7 @@ export function PrinterManagerPanel() {
                 method: draft.method,
             },
         ]);
+        if (!saved) return;
         setDraft({
             ipShareName: '',
             printerName: '',
@@ -103,7 +106,7 @@ export function PrinterManagerPanel() {
 
     const handleDelete = () => {
         if (selectedIds.length === 0) return;
-        persist(printers.filter((p) => !selectedIds.includes(p.id)));
+        if (!persist(printers.filter((p) => !selectedIds.includes(p.id)))) return;
         setSelectedIds([]);
         toast.success('Printer dihapus', 'Konfigurasi printer terpilih telah dihapus.');
     };
@@ -297,7 +300,7 @@ export function ShiftListPanel({
                             onClick={onOpenShift}
                             className="h-7 rounded bg-emerald-600 px-3 font-semibold text-white hover:bg-emerald-700"
                         >
-                            Open Cashier (Shift)
+                            Buka Kasir (Shift)
                         </button>
                     ) : (
                         <button

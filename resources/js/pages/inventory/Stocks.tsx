@@ -756,7 +756,12 @@ export default function InventoryStocks({
                 <form onSubmit={handleProductSubmit} className="space-y-3.5">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-700">SKU / Kode Produk *</label>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                                SKU / Kode Produk{' '}
+                                <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                    *
+                                </span>
+                            </label>
                             <Input
                                 required
                                 value={prodSku}
@@ -775,7 +780,12 @@ export default function InventoryStocks({
                         />
                     </div>
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Nama Produk *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Nama Produk{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <Input
                             required
                             value={prodName}
@@ -854,7 +864,12 @@ export default function InventoryStocks({
                 <form onSubmit={handleSupplierSubmit} className="space-y-3.5">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-700">Kode Supplier *</label>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                                Kode Supplier{' '}
+                                <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                    *
+                                </span>
+                            </label>
                             <Input
                                 required
                                 value={supCode}
@@ -863,7 +878,12 @@ export default function InventoryStocks({
                             />
                         </div>
                         <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-700">Nama Supplier *</label>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                                Nama Supplier{' '}
+                                <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                    *
+                                </span>
+                            </label>
                             <Input
                                 required
                                 value={supName}

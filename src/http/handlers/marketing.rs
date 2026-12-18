@@ -234,6 +234,33 @@ pub async fn store_event_discount(
     require_permission(user.id, "marketing.manage").await?;
 
     let company_id = resolve_company_id(&user).await?;
+    if input.discount_type == "nominal" {
+        let target_id = input.target_id;
+        let target_price: Option<Decimal> = if input.target_type == "product" {
+            laravel::db::query!(
+                "SELECT sell_price FROM products WHERE id = {target_id} AND company_id = {company_id} AND deleted_at IS NULL"
+            )
+            .scalar()
+            .await?
+        } else if input.target_type == "treatment" {
+            laravel::db::query!(
+                "SELECT base_price FROM treatments WHERE id = {target_id} AND company_id = {company_id} AND deleted_at IS NULL"
+            )
+            .scalar()
+            .await?
+        } else {
+            return Err(laravel::abort_with(422, "Tipe target promo tidak valid."));
+        };
+        let Some(price) = target_price else {
+            return Err(laravel::abort_with(404, "Produk atau tindakan target tidak ditemukan."));
+        };
+        if input.discount_amount > price {
+            return Err(laravel::abort_with(
+                422,
+                "Nominal diskon tidak boleh melebihi harga produk/tindakan.",
+            ));
+        }
+    }
     let _ = create_promotion_item(
         company_id,
         input.promotion_id,

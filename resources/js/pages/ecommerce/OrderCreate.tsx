@@ -68,11 +68,21 @@ export default function OnlineOrderCreate({ products }: { products: ProductOptio
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Nama Pelanggan *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Nama Pelanggan{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <Input required value={customerName} onChange={(e) => setCustomerName(e.target.value)} />
                     </div>
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">No. HP / WhatsApp *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            No. HP / WhatsApp{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <Input required value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} />
                     </div>
                 </div>

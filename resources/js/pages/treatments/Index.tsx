@@ -58,7 +58,6 @@ const STATUS_FILTER_OPTIONS: SelectSearchOption[] = [
 export default function TreatmentsIndex({ orders, executors, summary, branchName, filters }: TreatmentsIndexProps) {
     const { auth } = usePage<SharedProps>().props;
     const canExecute = auth?.permissions?.includes('treatments.execute');
-    const isDoctor = executors.some((executor) => executor.id === auth?.user?.id && executor.isDoctor);
     const [search, setSearch] = useState(filters.search ?? '');
     const [statusFilter, setStatusFilter] = useState(filters.status ?? 'all');
     const [startTarget, setStartTarget] = useState<OrderRow | null>(null);
@@ -220,20 +219,17 @@ export default function TreatmentsIndex({ orders, executors, summary, branchName
                             Mulai &amp; Tugaskan
                         </Button>
                     )}
-                    {canExecute &&
-                        (r.status === 'in_progress' ||
-                            ((!r.requiresDoctor || isDoctor) &&
-                                (r.status === 'pending' || r.status === 'ordered'))) && (
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant="secondary"
-                                className="whitespace-nowrap"
-                                onClick={() => setCompleteTarget(r)}
-                            >
-                                Selesaikan
-                            </Button>
-                        )}
+                    {canExecute && r.status === 'in_progress' && (
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            className="whitespace-nowrap"
+                            onClick={() => setCompleteTarget(r)}
+                        >
+                            Selesaikan
+                        </Button>
+                    )}
                 </div>
             ),
         },

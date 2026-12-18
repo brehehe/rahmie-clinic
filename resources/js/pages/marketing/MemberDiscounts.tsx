@@ -182,7 +182,12 @@ export default function MemberDiscounts({
                 <form onSubmit={handleCreate} className="space-y-3.5">
                     <div className="grid grid-cols-2 gap-3">
                         <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-700">Tier Anggota *</label>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                                Tier Anggota{' '}
+                                <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                    *
+                                </span>
+                            </label>
                             <select
                                 value={tier}
                                 onChange={(e) => setTier(e.target.value)}

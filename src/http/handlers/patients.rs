@@ -18,7 +18,10 @@ pub struct PatientFilters {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct CreatePatientInput {
-    #[validate(required, max_length(255))]
+    #[validate(
+        required.message("Nama pasien wajib diisi."),
+        max_length(255).message("Nama pasien maksimal 255 karakter.")
+    )]
     pub name: String,
     pub birth_date: Option<String>,
     #[validate(max_length(64))]
@@ -148,6 +151,25 @@ pub async fn store(
         .is_some_and(|purpose| !purpose.trim().is_empty())
     {
         require_permission(user.id, "visits.create").await?;
+    }
+
+    if input.name.trim().chars().count() < 3 {
+        return Err(laravel::abort_with(422, "Nama sesuai KTP minimal 3 karakter."));
+    }
+    if input.birth_date.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        return Err(laravel::abort_with(422, "Tanggal lahir wajib diisi."));
+    }
+    if input.gender.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        return Err(laravel::abort_with(422, "Jenis kelamin wajib dipilih."));
+    }
+    if input.nik.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        return Err(laravel::abort_with(422, "No. KTP (NIK) 16 digit wajib diisi."));
+    }
+    if input.phone.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        return Err(laravel::abort_with(422, "Nomor telepon HP wajib diisi."));
+    }
+    if input.address.as_deref().map(str::trim).is_none_or(|s| s.chars().count() < 5) {
+        return Err(laravel::abort_with(422, "Alamat lengkap wajib diisi (minimal 5 karakter)."));
     }
 
     let branch = Branch::query()

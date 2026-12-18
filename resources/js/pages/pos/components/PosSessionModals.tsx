@@ -43,11 +43,14 @@ export function OpenSessionModal({ open, onClose }: { open: boolean; onClose: ()
     };
 
     return (
-        <Modal open={open} onClose={onClose} title="Open Cashier (Shift)">
+        <Modal open={open} onClose={onClose} title="Buka Kasir (Shift)">
             <form onSubmit={handleSubmit} className="space-y-4">
                 <div className="space-y-2">
                     <label className="block text-xs font-medium text-[var(--color-text-secondary)]">
-                        Modal Awal Laci Kas (Rp) *
+                        Modal Awal Laci Kas (Rp){' '}
+                        <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                            *
+                        </span>
                     </label>
                     <div className="flex items-center rounded-[var(--radius-control)] border border-[var(--color-control-border)] bg-[var(--color-surface)] px-3">
                         <span className="mr-2 text-sm font-semibold text-[var(--color-text-secondary)]">Rp</span>
@@ -109,6 +112,10 @@ export function CloseSessionModal({
 
     const handleSubmit = (e: FormEvent) => {
         e.preventDefault();
+        if (variance !== 0 && !varianceReason.trim()) {
+            toast.error('Isi alasan selisih kas sebelum menutup shift.');
+            return;
+        }
         setSubmitting(true);
         router.post(
             `/pos/sessions/${session.id}/close`,
@@ -158,7 +165,10 @@ export function CloseSessionModal({
                 <div className="space-y-2">
                     <div className="flex items-center justify-between">
                         <label className="text-xs font-medium text-[var(--color-text-secondary)]">
-                            Kas Fisik Aktual di Laci (Rp) *
+                            Kas Fisik Aktual di Laci (Rp){' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
                         </label>
                         {session.expectedCash >= 0 && (
                             <button
@@ -196,7 +206,8 @@ export function CloseSessionModal({
 
                 <TextField
                     name="variance_reason"
-                    label="Catatan / Alasan Selisih (Opsional)"
+                    label={variance === 0 ? 'Catatan (Opsional)' : 'Alasan Selisih Kas'}
+                    required={variance !== 0}
                     placeholder="Mis. Uang kembalian kurang Rp 500"
                     value={varianceReason}
                     onChange={setVarianceReason}

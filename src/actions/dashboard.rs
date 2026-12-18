@@ -128,6 +128,13 @@ pub async fn build_dashboard_data(
     let can_view_stock_alerts = permissions
         .iter()
         .any(|p| p == "inventory.view" || p == "prescriptions.verify" || p == "reports.view");
+    let can_view_pharmacy_activity = permissions.iter().any(|p| {
+        p == "prescriptions.verify"
+            || p == "prescriptions.dispense"
+            || p == "payments.collect"
+            || p == "reports.view"
+            || p == "users.manage"
+    });
 
     let scope = resolve_branch_scope(&allowed_branches, branch_param, session_branch_id);
 
@@ -181,8 +188,19 @@ pub async fn build_dashboard_data(
                 .await
                 .unwrap_or(0)
         },
-        compute_kpis(&scope.scoped_ids, can_view_finance, &cur_start_date, &prev_start_date,),
-        compute_queues_and_activities(&scope.scoped_ids, &today_str, can_view_patients,),
+        compute_kpis(
+            &scope.scoped_ids,
+            can_view_finance,
+            &cur_start_date,
+            &prev_start_date,
+            &today_str,
+        ),
+        compute_queues_and_activities(
+            &scope.scoped_ids,
+            &today_str,
+            can_view_patients,
+            can_view_pharmacy_activity,
+        ),
         async {
             if can_view_stock_alerts {
                 fetch_low_stock_alerts(&scope.scoped_ids).await
@@ -288,6 +306,7 @@ async fn compute_kpis(
     can_view_finance: bool,
     cur_start_date: &str,
     prev_start_date: &str,
+    today_date: &str,
 ) -> KpiMetrics {
     let mut out = KpiMetrics {
         total_revenue: can_view_finance.then_some(0.0),
@@ -320,7 +339,8 @@ async fn compute_kpis(
                  FROM payments
                  WHERE branch_id IN ({...branch_ids})
                    AND status NOT IN ('voided', 'refunded')
-                   AND paid_at >= {prev_start_date}::date::timestamp"
+                   AND paid_at >= {prev_start_date}::date::timestamp
+                   AND paid_at < ({today_date}::date + INTERVAL '1 day')::timestamp"
             )
             .select()
             .await
@@ -337,8 +357,9 @@ async fn compute_kpis(
                     COALESCE(SUM(CASE WHEN recorded_on < {cur_start_date}::date THEN amount ELSE 0 END), 0)::float8 AS prev_exp
                  FROM expenses
                  WHERE branch_id IN ({...branch_ids})
-                   AND status <> 'rejected'
-                   AND recorded_on >= {prev_start_date}::date"
+                   AND status = 'approved'
+                   AND recorded_on >= {prev_start_date}::date
+                   AND recorded_on <= {today_date}::date"
             )
             .select()
             .await
@@ -438,6 +459,7 @@ async fn compute_queues_and_activities(
     scoped_ids: &[Uuid],
     today_str: &str,
     can_view_patients: bool,
+    can_view_pharmacy_activity: bool,
 ) -> (OperationalQueues, Vec<RecentActivityItem>) {
     let mut queues = OperationalQueues {
         waiting_visits: 0,
@@ -468,32 +490,34 @@ async fn compute_queues_and_activities(
     .flatten()
     .unwrap_or(0);
 
-    let recent_pharmacy = db::query!(
-        "SELECT id::text AS id, bill_number, customer_name, created_at::text AS occurred_at
-         FROM pharmacy_orders
-         WHERE branch_id IN ({...branch_ids})
-         ORDER BY created_at DESC
-         LIMIT 3"
-    )
-    .select()
-    .await
-    .unwrap_or_default();
+    if can_view_pharmacy_activity {
+        let recent_pharmacy = db::query!(
+            "SELECT id::text AS id, bill_number, customer_name, created_at::text AS occurred_at
+             FROM pharmacy_orders
+             WHERE branch_id IN ({...branch_ids})
+             ORDER BY created_at DESC
+             LIMIT 3"
+        )
+        .select()
+        .await
+        .unwrap_or_default();
 
-    for row in recent_pharmacy {
-        let customer_name: String = row.try_get("customer_name").unwrap_or_default();
-        let bill_number: String = row.try_get("bill_number").unwrap_or_default();
-        let name = if can_view_patients {
-            customer_name
-        } else {
-            mask_name(&customer_name)
-        };
-        activities.push(RecentActivityItem {
-            id: row.try_get("id").unwrap_or_default(),
-            kind: "pharmacy".to_string(),
-            title: format!("Penjualan apotek #{} — {}", bill_number, name),
-            occurred_at: row.try_get("occurred_at").unwrap_or_default(),
-            href: "/pharmacy/orders".to_string(),
-        });
+        for row in recent_pharmacy {
+            let customer_name: String = row.try_get("customer_name").unwrap_or_default();
+            let bill_number: String = row.try_get("bill_number").unwrap_or_default();
+            let name = if can_view_patients {
+                customer_name
+            } else {
+                mask_name(&customer_name)
+            };
+            activities.push(RecentActivityItem {
+                id: row.try_get("id").unwrap_or_default(),
+                kind: "pharmacy".to_string(),
+                title: format!("Penjualan apotek #{} — {}", bill_number, name),
+                occurred_at: row.try_get("occurred_at").unwrap_or_default(),
+                href: "/pharmacy/orders".to_string(),
+            });
+        }
     }
 
     if let Some(row) = db::query!(

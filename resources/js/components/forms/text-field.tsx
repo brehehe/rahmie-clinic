@@ -10,6 +10,7 @@ interface TextFieldProps {
     onChange: (value: string) => void;
     placeholder?: string;
     autoComplete?: string;
+    autoFocus?: boolean;
     required?: boolean;
     disabled?: boolean;
     hint?: string;
@@ -26,6 +27,7 @@ export function TextField({
     onChange,
     placeholder,
     autoComplete,
+    autoFocus,
     required,
     disabled,
     hint,
@@ -54,6 +56,7 @@ export function TextField({
                     onChange={(e) => onChange(e.target.value)}
                     placeholder={placeholder}
                     autoComplete={autoComplete}
+                    autoFocus={autoFocus}
                     required={required}
                     disabled={disabled}
                     hasError={Boolean(error)}

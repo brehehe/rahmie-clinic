@@ -11,7 +11,7 @@ import { type ColumnDef, DataTable } from '@/components/tables/data-table';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Modal } from '@/components/ui/modal';
-import { formatRupiah } from '@/lib/formatters';
+import { formatRupiah, formatThousandsId, parseDigitsId } from '@/lib/formatters';
 
 interface MasterTreatmentRow {
     id: string;
@@ -217,8 +217,8 @@ export default function TreatmentsMaster({ treatments, categories, filters }: Ma
                     <TextField
                         name="base_price"
                         label="Tarif Dasar (Rp)"
-                        value={String(form.data.base_price)}
-                        onChange={(v) => form.setData('base_price', Number(v) || 0)}
+                        value={formatThousandsId(form.data.base_price)}
+                        onChange={(v) => form.setData('base_price', parseDigitsId(v))}
                         required
                     />
                     <TextField

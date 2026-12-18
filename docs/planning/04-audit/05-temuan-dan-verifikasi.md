@@ -1,0 +1,79 @@
+# Temuan, prioritas, dan bukti verifikasi
+
+Prioritas P1 untuk alur transaksi inti yang macet, data finansial yang salah, atau integritas data. P2 untuk risiko operasional, keputusan lintas modul, dan regresi. P3 untuk pengalaman pemakai dan pemeriksaan konfigurasi. **Terbukti di runtime** berarti perilaku diamati di PostgreSQL dengan fixture sintetis. **Analisis kode/skema** menandai jalur yang diperiksa dan masih membutuhkan uji kasus terarah.
+
+## Prioritas perbaikan
+
+| ID | Prioritas dan bukti | Temuan dan dampak | Kriteria selesai |
+|---|---|---|---|
+| AUD-01 | P1 · Terbukti di runtime | Promo event 100% pada POS menghasilkan invoice Rp0 berstatus `issued`. Pembayaran nol ditolak. Jalur apotek juga menerbitkan invoice `issued` dan hanya memiliki guard khusus bila diskon anggota menyebabkan nilai nol. A-05 masih terbuka untuk penutupan invoice. [POS](../../../src/actions/pos.rs#L1752) · [Apotek/POS](../../../src/actions/pharmacy_pos.rs#L221) | Putuskan apakah promo penuh ditolak saat penetapan harga atau dituntaskan lewat status khusus tanpa penerimaan kas. Uji POS, apotek, resep dan tindakan serta konsekuensi pada stok, komisi, reward, dan laporan. |
+| AUD-02 | P1 · Terbukti untuk input invalid, analisis kode untuk laporan | Input tanggal pemasukan invalid tersimpan sebagai `2026-12-04`. Pengeluaran memakai parser yang sama. Dashboard menghitung biaya dengan `status <> 'rejected'` dan batas bawah tanggal, sedangkan ringkasan laporan finance memakai `approved`. Biaya pending atau entri masa depan dapat membuat KPI berbeda. [Finance](../../../src/actions/finance.rs#L158) · [Dashboard](../../../src/actions/dashboard.rs#L333) · [Laporan](../../../src/actions/reports.rs#L975) | Tanggal invalid wajib ditolak. Sepakati kebijakan tanggal masa depan. Samakan definisi periode dan status untuk KPI biaya aktual serta sediakan pending sebagai angka terpisah jika dibutuhkan. |
+| AUD-03 | P1 · Analisis kode/skema | Pemeriksaan duplikat visit aktif berada di handler sebelum transaksi pembuatan. Check-in booking punya jalur sendiri. Cek booking dokter memakai waktu yang sama persis sebelum insert, tanpa constraint slot aktif. Jika pasien baru dibuat kemudian booking gagal, master pasien dapat tertinggal. [Registrasi handler](../../../src/http/handlers/registrations.rs#L236) · [Booking](../../../src/actions/registrations.rs#L413) | Tetapkan slot/kebijakan kunjungan ganda. Terapkan aturan di transaksi bersama dengan penjagaan DB yang sesuai dan uji request bersamaan serta kegagalan setelah pembuatan pasien. |
+| AUD-04 | P1 · Analisis kode | Rencana deposit ditulis setelah commit visit, satu baris tiap operasi. Kegagalan tulis dapat meninggalkan visit tersedia, sebagian rencana tersimpan, dan respons gagal pada resepsionis. [Pendaftaran](../../../src/http/handlers/registrations.rs#L267) | Simpan visit dan rencana atomik atau beri langkah dan status terpisah yang bisa diulang dengan aman. Uji gagal di tengah dan verifikasi jejak hingga POS. |
+| AUD-05 | P1 · Terbukti di runtime | PO submit langsung membuat status `pending` dan LPB `pending`. Detail PO memberi `canCancel` untuk status tersebut, sedangkan aksi batal hanya memproses `draft` atau `approved`. Jalur terima ulang juga hanya menerima `approved`, `sent`, atau `partially_received`. Kode reject LPB membiarkan PO pada status semula. Tes audit mengonfirmasi item terbentuk, tetapi PO tetap `pending` sesudah LPB ditolak. Pembuatan LPB pengganti dan pembatalan PO sama-sama ditolak. [Buat PO](../../../src/actions/inventory.rs#L1721) · [Terima](../../../src/actions/inventory.rs#L2092) · [Reject dan batal](../../../src/actions/inventory.rs#L2404) | Samakan daftar transisi PO dan LPB dengan tombol UI. Uji kedua jalur submit, tolak LPB, buat LPB pengganti, batal PO, dan cek bahwa stok hanya bergerak saat persetujuan. |
+| AUD-06 | P1 · Analisis kode | Persetujuan dan penolakan biaya membaca status dari model yang sudah di-load, kemudian menulis status tanpa syarat `pending` di operasi update itu. Dua keputusan bersamaan berisiko saling menimpa. [Finance](../../../src/actions/finance.rs#L894) | Jadikan transisi bersyarat/terkunci dan kaitkan audit dengan keputusan yang menang. Uji approve–reject bersamaan dan kebijakan pemisahan pengaju/penyetuju bila disyaratkan. |
+| AUD-07 | P2 · Analisis kode/skema | NIK diperiksa menggunakan nilai bersih, tetapi nilai yang disimpan berasal dari input asli. Skema belum punya keunikan NIK perusahaan aktif. Data warisan, perbedaan normalisasi, dan pembuatan bersamaan dapat menyisakan duplikat. [Pasien](../../../src/actions/patients.rs#L338) · [Migrasi NIK](../../../database/migrations/2026_12_04_000027_add_patient_ktp_address_fields.rs) | Petakan duplikat historis, normalisasikan nilai yang disimpan, dan tambahkan proteksi keunikan setelah aturan soft delete disepakati. Uji normalisasi dan pengajuan bersamaan. |
+| AUD-08 | P2 · Analisis kode | Alokasi ecommerce memeriksa saldo saat pembuatan tetapi belum menjadi reservasi. Sumber stoknya berbeda dari kelayakan penjualan apotek, termasuk pengecualian batch kedaluwarsa. Order dan perubahan status fulfillment belum mengurangi alokasi atau saldo fisik. [Alokasi](../../../src/actions/ecommerce.rs#L260) · [Stok apotek](../../../src/actions/pharmacy_pos.rs#L68) | Tetapkan gudang sumber dan transisi reservasi, release, dispatch dan penolakan stok. Uji perebutan stok dari POS dan ecommerce serta pembatalan. |
+| AUD-09 | P2 · Analisis kode | PO menghitung harga, diskon dan pajak melalui `f64`, melakukan clamp dan pembulatan sebelum menyimpan Decimal. Header dan detail berpotensi berbeda pada nominal pecahan atau input di luar batas. [Perhitungan PO](../../../src/actions/inventory.rs#L1684) | Gunakan satu kalkulasi Decimal untuk create/edit, validasi server untuk batas harga/qty/persen dan samakan pembulatan per baris, header, serta LPB. |
+| AUD-10 | P2 · Analisis kode/skema | Filter dokter menyertakan `super_admin` dan pembuatan booking belum memeriksa jam jadwal aktif. Guard bentrok jadwal ada pada create, sedangkan aktivasi ulang memakai toggle status. [Daftar dokter](../../../src/actions/registrations.rs#L824) · [Jadwal](../../../src/actions/hr.rs#L1015) | Terapkan kelayakan konsultasi berdasarkan role, cabang, jadwal atau sesi jaga. Uji bentrok create/aktivasi, jadwal yang bersebelahan, dan peran pemantau. |
+| AUD-11 | P2 · Analisis kode dan tes yang ada | Hari grafik finance dapat berubah dengan zona waktu sesi PostgreSQL. Tes finance saat ini mendokumentasikan distribusi harian berbeda antara UTC dan Asia/Jakarta dengan total agregat tetap sama. [Kueri finance](../../../src/actions/reports.rs#L897) · [Tes timezone](../../../tests/finance_reports.rs#L61) | Definisikan satu hari bisnis yang berlaku untuk daftar, grafik, rollup dan rekonsiliasi. Fixture di dekat tengah malam WIB harus menghasilkan bucket tanggal identik pada kedua zona sesi. |
+| AUD-12 | P2 · Analisis kode | Sekuens beberapa dokumen, termasuk PO dan nota deposit, diambil sebelum transaksi bisnis tuntas. Nomor dapat terlewati pada kegagalan. Pendapatan/pengeluaran manual membentuk nomor berbasis bagian timestamp. [Nomor PO](../../../src/actions/inventory.rs#L1731) · [Nota pembayaran](../../../src/actions/pharmacy_pos.rs#L465) · [Keuangan](../../../src/actions/finance.rs#L686) | Tentukan dokumen yang perlu urutan berkesinambungan. Gunakan generator yang konsisten dan uji keunikan, rollback, retry dan transaksi bersamaan. |
+| AUD-13 | P2 · Analisis kode | Beberapa daftar mengubah error query menjadi daftar kosong atau angka nol. Sistem sulit membedakan keadaan kosong dan gagal baca. Pola ini memengaruhi interpretasi UAT A-01/A-03 dan dashboard/laporan. [Persediaan](../../../src/actions/inventory.rs#L1462) · [Laporan](../../../src/actions/reports.rs#L806) · [UI PO](../../../resources/js/pages/inventory/PurchaseCreate.tsx#L117) | Pastikan error query terlihat pada log dan UI memberi status gagal. Uji 422/409/500 dan pastikan form hanya memberi toast sukses setelah perubahan terkonfirmasi. |
+| AUD-14 | P2 · Area privasi dan operasional | Workspace menyimpan artefak UAT di direktori aset publik. Klasifikasi isi dan aturan penyajian file perlu diperiksa sebelum deployment. Audit ini memakai daftar temuan Markdown dan tidak menyalin isi workbook/dokumen UAT. [Aturan penyimpanan klinis](../../technical/SECURITY.md) | Simpan bukti UAT dalam storage internal dengan izin eksplisit bila mengandung data pribadi. Verifikasi batas dokumen publik pada konfigurasi deployment. |
+| AUD-15 | P3 · Hasil alat | Format Rust gagal pada 7 berkas dari workspace. Clippy ketat gagal dengan 3 diagnostik di `src/actions/pos.rs`, dua pinjaman berlebih dan satu fungsi dengan argumen berlebih. [CI](../../../.github/workflows/ci.yml) | Lulus `cargo fmt --check` dan `cargo clippy --locked --all-targets -- -D warnings` pada perubahan berikutnya. |
+
+## Keputusan alur bisnis
+
+- **Klinik dan paket.** Tentukan akhir visit untuk konsultasi gratis/tanpa tindakan, kapan tindakan boleh dimulai, pemakaian sesi/bahan, dan prosedur pembatalan atau addendum setelah finalisasi.
+- **Stok dan retur.** Tetapkan kapan stok dicadangkan, aturan penggantian barang, opsi penyerahan parsial, retur per batch, dan release karantina. Hubungkan refund finansial dengan dokumen retur bila barang kembali.
+- **Harga dan loyalti.** Tetapkan batas promo, gratis, kombinasi diskon, approval penyesuaian, cakupan saldo deposit antar cabang, dan kebijakan aturan reward sebelum flag diaktifkan.
+- **HR dan keuangan.** Tetapkan sumber resmi absensi/payroll dan proses pembayaran komisi. Tetapkan kebutuhan bukti finansial, rekonsiliasi bank, closing dan jurnal.
+- **Hak monitor.** A-09 berhubungan dengan izin baca klinis. Tes `super_admin_cannot_read_medical_records_by_default` lulus. Jika manajemen memerlukan pantauan antrean, tentukan halaman/izin pantau dengan informasi minimum secara terpisah.
+
+[Register keputusan dan gap](../01-new/08-register-keputusan-dan-gap.md) · [Rencana HR](../../flow/detailbisnis_hr.md)
+
+## Pemeriksaan ulang atas temuan Fase 03
+
+| Temuan asal | Status dari audit workspace |
+|---|---|
+| A-01, A-11 | Belum ada bukti browser untuk seluruh alur toast, respons 422/409/500 dan lokalisasi. AUD-13. |
+| A-02, A-03 | Query daftar sejumlah modul sudah memakai binding `IN` dan item disalin ketika submit langsung membuat LPB. Uji persediaan yang ada lulus. Transisi pembatalan/reject submit langsung dan kesetaraan data antar halaman masih terbuka. AUD-05, AUD-13. |
+| A-04 | Validasi NIK, kontak, tanggal lahir dan gender ditambahkan. Keunikan yang tahan konkurensi masih terbuka. AUD-07. |
+| A-05, A-20 | Validasi tipe, nilai diskon dan urutan tanggal event terlihat. Promo penuh masih menghasilkan tagihan yang tidak dapat dilunasi. AUD-01. |
+| A-06 | Formatter/input booking diarahkan ke WIB dan parser menerima waktu lokal dengan offset +07. Tes booking serta peralihan hari antrean lulus. UAT pemilih waktu di browser belum dijalankan. |
+| A-07, A-19, A-21 | Guard harga/durasi/termin dan batas diskon UI terlihat di beberapa jalur. Validasi server PO, fallback tanggal finance dan konsistensi error masih terbuka. AUD-02, AUD-09, AUD-13. |
+| A-08 | Alasan selisih ada pada aksi tutup shift dan suite refund/arus kas lulus. |
+| A-09 | Batas akses medis Super Admin sesuai tes yang berjalan. Kebutuhan pantau antrean menunggu keputusan akses. |
+| A-10 | Beberapa master menolak kode duplikat sebelum tulis. Lakukan regresi validasi per form untuk FK salah, nilai di luar batas dan tabrakan request. |
+| A-12, A-13 | Guard nama pasien baru, visit ganda dan booking/jadwal ditambahkan di beberapa jalur. Cakupan check-in, aktivasi jadwal, slot dan pencegahan duplikat simultan masih terbuka. AUD-03, AUD-10. |
+| A-14 | Nama/nomor HP walk-in dibaca dari order apotek dalam workspace POS. Tampilan laporan dan struk per skenario masih perlu UAT. |
+| A-15, A-16 | Pengambilan nomor pasien digeser setelah beberapa validasi. Celah nomor dokumen lain dan definisi laporan/biaya belum selesai. AUD-02, AUD-11, AUD-12. |
+| A-17 | Cek alokasi melampaui saldo ada. Mutasi mengunci saldo saat dispatch. Reservasi lintas kanal masih terbuka. AUD-08. |
+| A-18 | Guard skema URL dan slug duplikat ditambahkan. Uji ulang konsistensi URL internal/eksternal dan pesan validasi. |
+| A-22 | Harga satuan penjualan langsung readonly saat produk master dipilih. Server tetap memakai harga master. |
+| A-23–A-26 | Referensi transfer masih opsional di handler. Label/responsivitas perlu UAT. Nomor visit UUID dan filter role dokter perlu keputusan dan verifikasi. AUD-10, AUD-12. |
+| L-01–L-04 | Login memuat pilihan cabang sebelum autentikasi. Cakupan data publik, lokalisasi dan header ingress perlu diperiksa di deployment. |
+| L-05–L-10 | Gambar mobile, Rocket Loader, halaman 404/405, manifest, `/up` dan judul tab perlu uji browser atau ingress sesuai kasus. Keberadaan file/rute sendiri tidak menetapkan tingkat risiko. |
+| L-11–L-13 | Autofocus dan reset password sudah terlihat di kode. Kewajiban dan default pilihan cabang perlu UAT. |
+
+## Bukti run di lingkungan audit
+
+| Pemeriksaan | Hasil |
+|---|---|
+| Inventaris runtime | `route:list` memberi 191 entri termasuk fallback dan endpoint framework. Ada 111 berkas halaman TSX di Inertia. |
+| Smoke test HTTP | `/login`, `/up` dan `/api/version` memberi 200. `/` dan `/dashboard` memberi 302 untuk pengunjung tanpa sesi. |
+| PostgreSQL 17 baru | 68 dari 68 migrasi diterapkan. Seed lulus. Skema `public` berisi 87 tabel, 901 kolom, 300 constraint, dan 334 indeks. |
+| Suite Rust | `cargo test --locked --no-fail-fast -- --test-threads=1` lulus 140 tes, tanpa kegagalan/ignore. Termasuk feature HTTP, DB, concurrency, RBAC, dan tiga skenario UAT otomatis. |
+| Pemeriksaan terarah | Tiga tes audit sementara mengonfirmasi temuan. Promo event 100% memberi invoice Rp0 `issued` dan pembayaran Rp0 ditolak. Tanggal pemasukan invalid tersimpan pada tanggal fallback. PO submit langsung tetap `pending` setelah LPB ditolak dan kedua aksi pemulihan gagal. File tes sementara dipindahkan keluar dari repo setelah run. |
+| Konsistensi | `db:verify` tidak menemukan selisih pada database seed. `reports:reconcile` melaporkan 0 selisih pada kedua rollup. Seed tidak berisi transaksi operasional, sementara suite menjalankan fixture transaksionalnya sendiri. |
+| Backup dan restore | `scripts/restore-drill.sh` lulus terhadap database seed. Dump sekitar 300 KB, restore sekitar 1 detik, laporan verifikasi identik. Hasil berlaku untuk sampel lokal. Uji restore media privat, beban produksi, RPO dan RTO operasional masih perlu. |
+| Frontend | `npm run types:check`, `npm run check`, dan `npm run build` lulus. |
+| Format dan lint Rust | `cargo fmt --check` dan Clippy dengan `-D warnings` gagal seperti dicatat pada AUD-15. Audit menyimpan perubahan dalam dokumen sehingga perbaikan kode dapat diprioritaskan dan direview terpisah. |
+
+## Urutan verifikasi setelah perbaikan
+
+1. Tambahkan skenario regresi AUD-01 dan AUD-02 pada POS dan finance. Verifikasi invoice, payment, kas, ledger dan laporan pada akhir kasus.
+2. Jalankan skenario bersamaan untuk registrasi, booking, rencana deposit dan persetujuan biaya. Cek jumlah baris, status, dan audit setelah request selesai.
+3. Ulangi dua cabang alur PO melalui persetujuan, penolakan dan pembatalan. Rekonsiliasi kuantitas invoice/LPB dengan saldo per gudang/batch dan movement.
+4. Selesaikan keputusan resmi paket, stok/ecommerce, retur, hak monitor, dan HR. Uji handoff lintas bagian dengan data sintetis yang mencakup kasus sukses maupun gagal.
+5. Jalankan UAT browser per role di desktop/mobile, verifikasi layanan job/broadcast, dan ulangi restore gabungan database serta storage privat dengan dataset berisi transaksi. Gunakan [peta fitur](01-peta-fitur.md) untuk menentukan menu dan hasil yang perlu diperiksa.

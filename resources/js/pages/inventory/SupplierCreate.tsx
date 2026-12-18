@@ -39,7 +39,8 @@ export default function SupplierCreate() {
                     toast.success('Supplier berhasil ditambahkan.');
                     router.visit('/inventory/suppliers');
                 },
-                onError: () => toast.error('Gagal menambahkan supplier. Pastikan kode unik.'),
+                onError: (errors) =>
+                    toast.error('Gagal menambahkan supplier.', errors.code ?? 'Periksa kembali isian formulir.'),
                 onFinish: () => setSubmitting(false),
             },
         );
@@ -65,26 +66,59 @@ export default function SupplierCreate() {
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Kode Supplier *</label>
-                        <Input required value={code} onChange={(e) => setCode(e.target.value)} placeholder="SUP-001" />
+                        <label htmlFor="supplier-code" className="mb-1 block text-xs font-medium text-slate-700">
+                            Kode Supplier{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
+                        <Input
+                            id="supplier-code"
+                            required
+                            value={code}
+                            onChange={(e) => setCode(e.target.value)}
+                            placeholder="SUP-001"
+                        />
                     </div>
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Nama Supplier *</label>
-                        <Input required value={name} onChange={(e) => setName(e.target.value)} placeholder="PT..." />
+                        <label htmlFor="supplier-name" className="mb-1 block text-xs font-medium text-slate-700">
+                            Nama Supplier{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
+                        <Input
+                            id="supplier-name"
+                            required
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            placeholder="PT..."
+                        />
                     </div>
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">PIC / Kontak</label>
-                        <Input value={contactName} onChange={(e) => setContactName(e.target.value)} />
-                    </div>
-                    <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Telepon</label>
-                        <Input value={phone} onChange={(e) => setPhone(e.target.value)} />
-                    </div>
-                    <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">TOP (Hari)</label>
+                        <label htmlFor="supplier-contact" className="mb-1 block text-xs font-medium text-slate-700">
+                            PIC / Kontak
+                        </label>
                         <Input
+                            id="supplier-contact"
+                            value={contactName}
+                            onChange={(e) => setContactName(e.target.value)}
+                        />
+                    </div>
+                    <div>
+                        <label htmlFor="supplier-phone" className="mb-1 block text-xs font-medium text-slate-700">
+                            Telepon
+                        </label>
+                        <Input id="supplier-phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                    </div>
+                    <div>
+                        <label htmlFor="supplier-terms" className="mb-1 block text-xs font-medium text-slate-700">
+                            TOP (Hari)
+                        </label>
+                        <Input
+                            id="supplier-terms"
                             type="number"
                             min={0}
                             value={terms}
@@ -93,12 +127,16 @@ export default function SupplierCreate() {
                     </div>
                 </div>
                 <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">Email</label>
-                    <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+                    <label htmlFor="supplier-email" className="mb-1 block text-xs font-medium text-slate-700">
+                        Email
+                    </label>
+                    <Input id="supplier-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
                 </div>
                 <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">Alamat</label>
-                    <Input value={address} onChange={(e) => setAddress(e.target.value)} />
+                    <label htmlFor="supplier-address" className="mb-1 block text-xs font-medium text-slate-700">
+                        Alamat
+                    </label>
+                    <Input id="supplier-address" value={address} onChange={(e) => setAddress(e.target.value)} />
                 </div>
                 <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
                     <Link href="/inventory/suppliers">

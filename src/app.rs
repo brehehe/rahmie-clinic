@@ -1,7 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::HandleInertiaRequests;
+use crate::http::middleware::{HandleInertiaRequests, apply_security_headers};
 use crate::models::User;
 use crate::routes;
 
@@ -20,7 +20,8 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {
-                web.append(inertia::middleware(HandleInertiaRequests));
+                web.append(inertia::middleware(HandleInertiaRequests))
+                    .append(apply_security_headers);
             });
         })
 }

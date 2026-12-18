@@ -197,7 +197,12 @@ export default function FinanceIncomes({ incomes, categories, summary, branchNam
             <Modal open={openCreate} onClose={() => setOpenCreate(false)} title="Catat Pendapatan Non-POS" size="md">
                 <form onSubmit={handleSubmit} className="space-y-3.5">
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Judul Pendapatan *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Judul Pendapatan{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <Input
                             required
                             value={title}
@@ -218,7 +223,12 @@ export default function FinanceIncomes({ incomes, categories, summary, branchNam
                             />
                         </div>
                         <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-700">Tanggal *</label>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                                Tanggal{' '}
+                                <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                    *
+                                </span>
+                            </label>
                             <Input
                                 type="date"
                                 required
@@ -228,7 +238,12 @@ export default function FinanceIncomes({ incomes, categories, summary, branchNam
                         </div>
                     </div>
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Nominal (Rp) *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Nominal (Rp){' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <Input
                             required
                             inputMode="numeric"

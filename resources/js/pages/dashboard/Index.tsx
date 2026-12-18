@@ -372,7 +372,7 @@ export default function Dashboard({
                 )}
 
                 <KpiTile
-                    label="Total Pasien"
+                    label="Pasien Unik"
                     value={formatNumber(summary.totalPatients)}
                     delta={summary.patientsDeltaPct}
                     icon="users"

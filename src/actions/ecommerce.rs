@@ -112,10 +112,11 @@ pub async fn list_allocations_data(
     warehouse_id: Option<Uuid>,
     search: Option<&str>,
 ) -> laravel::Result<AllocationsPageData> {
-    let scoped_warehouses = if allowed_warehouses.is_empty() {
-        None
+    let scope_all = allowed_warehouses.is_empty();
+    let filter_warehouses = if scope_all {
+        vec![Uuid::nil()]
     } else {
-        Some(allowed_warehouses.to_vec())
+        allowed_warehouses.to_vec()
     };
     let search_pattern = search
         .map(str::trim)
@@ -145,8 +146,8 @@ pub async fn list_allocations_data(
                  WHERE w.company_id = {company_id}
                    AND ({warehouse_id}::uuid IS NULL OR osa.warehouse_id = {warehouse_id})
                    AND (
-                     {scoped_warehouses}::uuid[] IS NULL
-                     OR osa.warehouse_id = ANY({scoped_warehouses}::uuid[])
+                     {scope_all}
+                     OR osa.warehouse_id IN ({...filter_warehouses})
                    )
                    AND (
                      {search_pattern}::text IS NULL
@@ -170,8 +171,8 @@ pub async fn list_allocations_data(
                  INNER JOIN warehouses w ON w.id = osa.warehouse_id
                  WHERE w.company_id = {company_id}
                    AND (
-                     {scoped_warehouses}::uuid[] IS NULL
-                     OR osa.warehouse_id = ANY({scoped_warehouses}::uuid[])
+                     {scope_all}
+                     OR osa.warehouse_id IN ({...filter_warehouses})
                    )"
             )
             .select()
@@ -185,7 +186,7 @@ pub async fn list_allocations_data(
                  FROM warehouses
                  WHERE is_active = TRUE AND deleted_at IS NULL
                    AND company_id = {company_id}
-                   AND ({scoped_warehouses}::uuid[] IS NULL OR id = ANY({scoped_warehouses}::uuid[]))
+                   AND ({scope_all} OR id IN ({...filter_warehouses}))
                  ORDER BY name ASC"
             )
             .select()
@@ -278,6 +279,21 @@ pub async fn upsert_online_allocation(
             .unwrap_or(false);
     if !owns_warehouse || !owns_product {
         return Err(laravel::abort(404));
+    }
+
+    let available_stock: i64 = db::query!(
+        "SELECT COALESCE(SUM(GREATEST(on_hand_qty - reserved_qty - quarantined_qty, 0)), 0)::bigint
+         FROM product_stocks
+         WHERE warehouse_id = {warehouse_id} AND product_id = {product_id}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if i64::from(allocated_qty) > available_stock {
+        return Err(laravel::abort_with(
+            422,
+            "Jumlah alokasi e-commerce melebihi stok tersedia di gudang.",
+        ));
     }
 
     let id = laravel::str::uuid7();
@@ -671,7 +687,20 @@ pub async fn create_cms_content(
 ) -> laravel::Result<Uuid> {
     let clean_title = title.trim().to_string();
     if clean_title.is_empty() {
-        return Err(laravel::abort(422));
+        return Err(laravel::abort_with(422, "Judul konten wajib diisi."));
+    }
+    let clean_type = content_type.trim().to_lowercase();
+    if !matches!(
+        clean_type.as_str(),
+        "banner" | "artikel" | "article" | "promo_halaman" | "promo" | "faq" | "page"
+    ) {
+        return Err(laravel::abort_with(422, "Tipe konten CMS tidak valid."));
+    }
+    for text in [summary.as_deref(), body.as_deref()].into_iter().flatten() {
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("<script") || lower.contains("javascript:") || lower.contains("onerror=") || lower.contains("onload=") {
+            return Err(laravel::abort_with(422, "Konten tidak boleh mengandung skrip berbahaya."));
+        }
     }
     let clean_slug = slug
         .as_deref()
@@ -700,6 +729,21 @@ pub async fn create_cms_content(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    if let Some(ref url) = clean_img {
+        let lower = url.to_ascii_lowercase();
+        if !lower.starts_with("https://") && !lower.starts_with("http://") && !lower.starts_with('/') {
+            return Err(laravel::abort_with(422, "URL gambar harus diawali https://, http://, atau /."));
+        }
+    }
+    let dup_slug: bool = db::query!(
+        "SELECT EXISTS(SELECT 1 FROM cms_contents WHERE company_id = {company_id} AND LOWER(slug) = {clean_slug})"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if dup_slug {
+        return Err(laravel::abort_with(422, "Slug konten sudah digunakan."));
+    }
     let id = laravel::str::uuid7();
     let now = laravel::now();
 
@@ -708,7 +752,7 @@ pub async fn create_cms_content(
             id, company_id, content_type, title, slug, summary, body, image_url, sort_order, is_published, created_at, updated_at
          )
          VALUES (
-            {id}, {company_id}, {content_type}, {clean_title}, {clean_slug}, {clean_summary}, {clean_body}, {clean_img}, {sort_order}, {is_published}, {now}, {now}
+            {id}, {company_id}, {clean_type}, {clean_title}, {clean_slug}, {clean_summary}, {clean_body}, {clean_img}, {sort_order}, {is_published}, {now}, {now}
          )"
     )
     .update()

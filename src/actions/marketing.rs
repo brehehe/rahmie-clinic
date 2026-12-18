@@ -270,6 +270,16 @@ pub async fn create_promotion_event(
     if clean_name.is_empty() {
         return Err(laravel::abort(422));
     }
+    let valid_range: bool = db::query!("SELECT ({end_at}::timestamptz >= {start_at}::timestamptz)")
+        .scalar()
+        .await?
+        .unwrap_or(false);
+    if !valid_range {
+        return Err(laravel::abort_with(
+            422,
+            "Tanggal selesai event tidak boleh lebih awal dari tanggal mulai.",
+        ));
+    }
 
     let id = laravel::str::uuid7();
     let now = laravel::now();
@@ -301,6 +311,16 @@ pub async fn update_promotion_event(
     let clean_name = name.trim().to_string();
     if clean_name.is_empty() {
         return Err(laravel::abort(422));
+    }
+    let valid_range: bool = db::query!("SELECT ({end_at}::timestamptz >= {start_at}::timestamptz)")
+        .scalar()
+        .await?
+        .unwrap_or(false);
+    if !valid_range {
+        return Err(laravel::abort_with(
+            422,
+            "Tanggal selesai event tidak boleh lebih awal dari tanggal mulai.",
+        ));
     }
 
     let now = laravel::now();
@@ -454,8 +474,12 @@ pub async fn create_promotion_item(
     discount_type: String,
     discount_amount: Decimal,
 ) -> laravel::Result<Uuid> {
-    if !matches!(target_type.as_str(), "product" | "treatment") {
-        return Err(laravel::abort(422));
+    if !matches!(target_type.as_str(), "product" | "treatment")
+        || !matches!(discount_type.as_str(), "percent" | "nominal")
+        || discount_amount <= Decimal::from(0)
+        || (discount_type == "percent" && discount_amount > Decimal::from(100))
+    {
+        return Err(laravel::abort_with(422, "Nilai atau tipe diskon tidak valid."));
     }
 
     let owns_promotion: bool =
@@ -467,12 +491,21 @@ pub async fn create_promotion_item(
         return Err(laravel::abort(404));
     }
 
+    let duplicate: bool = db::query!(
+        "SELECT EXISTS(
+            SELECT 1 FROM promotion_items
+            WHERE promotion_id = {promotion_id} AND target_type = {target_type} AND target_id = {target_id}
+        )"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if duplicate {
+        return Err(laravel::abort_with(422, "Item promo untuk target ini sudah terdaftar."));
+    }
+
     let id = laravel::str::uuid7();
-    let dtype = if discount_type == "percent" {
-        "percent"
-    } else {
-        "nominal"
-    };
+    let dtype = discount_type.as_str();
     db::query!(
         "INSERT INTO promotion_items (id, promotion_id, target_type, target_id, discount_type, discount_amount)
          VALUES ({id}, {promotion_id}, {target_type}, {target_id}, {dtype}, {discount_amount})"

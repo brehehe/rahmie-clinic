@@ -1,0 +1,123 @@
+Uji,Halaman,Aksi,Tujuan POST,admin_cabang,admin_ecommerce,admin_gudang,akunting,apoteker,beauty_therapist,data_entry,dokter,gudang_cabang,gudang_pusat,hr,it_admin,kasir,keuangan,operator,owner,perawat,resepsionis,super_admin
+GET,/branches,,,403,403,403,403,403,403,403,403,403,403,200,403,403,403,403,403,403,403,200
+GET,/branches/permissions,,,403,403,403,403,403,403,403,403,403,403,200,403,403,403,403,403,403,403,200
+GET,/clinical/history,,,403,403,403,403,403,403,403,200,403,403,403,403,403,403,403,403,403,403,403
+GET,/clinical/queue,,,403,403,403,403,403,403,403,200,403,403,403,403,403,403,403,403,403,403,403
+GET,/clinical/visits/{id},,,403,403,403,403,403,403,403,200,403,403,403,403,403,403,403,403,403,403,403
+GET,/dashboard,,,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200
+GET,/ecommerce/allocations,,,403,200,403,403,403,403,403,403,403,403,403,403,403,403,403,403,403,403,200
+GET,/ecommerce/cms,,,403,200,403,403,403,403,403,403,403,403,403,403,403,403,403,403,403,403,200
+GET,/ecommerce/orders,,,403,200,403,403,403,403,403,403,403,403,403,403,403,403,403,403,403,403,200
+GET,/ecommerce/orders/create,,,403,200,403,403,403,403,403,403,403,403,403,403,403,403,403,403,403,403,200
+GET,/finance/deposits,,,200,403,403,200,403,403,403,403,403,403,403,403,200,200,403,200,403,200,200
+GET,/finance/expenses,,,200,403,403,200,403,403,403,403,403,403,403,403,200,200,403,200,403,200,200
+GET,/finance/incomes,,,200,403,403,200,403,403,403,403,403,403,403,403,200,200,403,200,403,200,200
+GET,/hr/employees,,,403,403,403,403,403,403,403,403,403,403,200,403,403,403,403,403,403,403,200
+GET,/hr/employees/create,,,403,403,403,403,403,403,403,403,403,403,200,403,403,403,403,403,403,403,200
+GET,/hr/roles,,,403,403,403,403,403,403,403,403,403,403,200,403,403,403,403,403,403,403,200
+GET,/hr/schedules,,,403,403,403,403,403,403,403,403,403,403,200,403,403,403,403,403,403,403,200
+GET,/inventory/mutations,,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/opnames,,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/opnames/create,,,403,403,200,403,403,403,403,403,200,200,403,403,403,403,403,403,403,403,200
+GET,/inventory/prices,,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/products,,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/products/create,,,403,403,200,403,403,403,403,403,200,200,403,403,403,403,403,403,403,403,200
+GET,/inventory/products/{id},,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/products/{id}/edit,,,403,403,200,403,403,403,403,403,200,200,403,403,403,403,403,403,403,403,200
+GET,/inventory/purchases,,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/purchases/create,,,403,403,200,403,403,403,403,403,200,200,403,403,403,403,403,403,403,403,200
+GET,/inventory/purchases/{id},,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/purchases/{id}/edit,,,403,403,200,403,403,403,403,403,200,200,403,403,403,403,403,403,403,403,200
+GET,/inventory/receipts,,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/receipts/create,,,403,403,403,403,403,403,403,403,200,200,403,403,403,403,403,403,403,403,200
+GET,/inventory/stock-in,,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/stock-in/create,,,403,403,200,403,403,403,403,403,200,200,403,403,403,403,403,403,403,403,200
+GET,/inventory/stock-out,,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/stock-out/create,,,403,403,200,403,403,403,403,403,200,200,403,403,403,403,403,403,403,403,200
+GET,/inventory/stocks,,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/suppliers,,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/suppliers/create,,,403,403,200,403,403,403,403,403,200,200,403,403,403,403,403,403,403,403,200
+GET,/inventory/suppliers/{id},,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/inventory/suppliers/{id}/edit,,,403,403,200,403,403,403,403,403,200,200,403,403,403,403,403,403,403,403,200
+GET,/inventory/transfers/create,,,200,200,200,403,200,403,403,403,200,200,403,403,403,403,403,200,403,403,200
+GET,/marketing/event-discounts,,,200,403,403,403,403,403,403,403,403,403,403,403,403,403,403,200,403,403,200
+GET,/marketing/events,,,200,403,403,403,403,403,403,403,403,403,403,403,403,403,403,200,403,403,200
+GET,/marketing/events/create,,,200,403,403,403,403,403,403,403,403,403,403,403,403,403,403,200,403,403,200
+GET,/marketing/member-discounts,,,200,403,403,403,403,403,403,403,403,403,403,403,403,403,403,200,403,403,200
+GET,/patients,,,200,403,403,403,200,200,403,200,403,403,403,403,200,200,403,200,200,200,200
+GET,/patients/history,,,200,403,403,403,403,200,403,200,403,403,403,403,403,403,403,403,200,200,200
+GET,/patients/membership,,,200,403,403,403,200,200,403,200,403,403,403,403,200,200,403,200,200,200,200
+GET,/patients/rewards,,,200,403,403,403,200,200,403,200,403,403,403,403,200,200,403,200,200,200,200
+GET,/pharmacy/direct-sales,,,403,403,403,403,200,403,403,403,403,403,403,403,403,403,403,403,403,403,200
+GET,/pharmacy/direct-sales/create,,,403,403,403,403,200,403,403,403,403,403,403,403,403,403,403,403,403,403,200
+GET,/pharmacy/handovers,,,403,403,403,403,200,403,403,403,403,403,403,403,403,403,403,403,403,403,200
+GET,/pharmacy/orders,,,403,403,403,403,200,403,403,403,403,403,403,403,403,403,403,403,403,403,200
+GET,/pos,,,403,403,403,403,403,403,403,403,403,403,403,403,200,403,403,403,403,403,200
+GET,/pos/refunds,,,200,403,403,200,403,403,403,403,403,403,403,403,200,200,403,403,403,403,200
+GET,/queue-display,,,200,403,403,403,403,200,403,200,403,403,403,403,403,403,403,403,200,200,200
+GET,/registrations,,,200,403,403,403,403,200,403,200,403,403,403,403,403,403,403,403,200,200,200
+GET,/registrations/bookings,,,200,403,403,403,403,200,403,200,403,403,403,403,403,403,403,403,200,200,200
+GET,/registrations/history,,,200,403,403,403,403,200,403,200,403,403,403,403,403,403,403,403,200,200,200
+GET,/reports/attendance,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/cashier,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/expenses,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/finance,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/incomes,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/inventory,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/mutations-detail,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/payroll,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/pharmacy-detail,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/pharmacy-summary,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/transactions,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/treatments,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/treatments-detail,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/reports/visits,,,200,200,403,200,403,403,403,403,403,403,200,403,403,200,403,200,403,403,200
+GET,/treatments/commissions,,,200,200,403,200,403,200,403,200,403,403,200,403,403,200,403,200,200,200,200
+GET,/treatments/master,,,200,403,403,403,403,200,403,200,403,403,403,403,403,403,403,200,200,200,200
+GET,/treatments/orders,,,200,403,403,403,403,200,403,200,403,403,403,403,403,403,403,200,200,200,200
+POST simulasi 500,/branches,Nonaktifkan,/branches/{id}/toggle,,,,,,,,,,,Lulus,,,,,,,,Lulus
+POST simulasi 500,/branches,Tambah Cabang,/branches,,,,,,,,,,,Lulus,,,,,,,,Lulus
+POST simulasi 500,/branches/permissions,checkbox,/branches/permissions/toggle,,,,,,,,,,,Lulus,,,,,,,,Lulus
+POST simulasi 500,/clinical/queue,,/registrations/{id}/call,,,,,,,,Lulus,,,,,,,,,,,
+POST simulasi 500,/clinical/visits/{id},,/clinical/visits/{id},,,,,,,,Lulus,,,,,,,,,,,
+POST simulasi 500,/dashboard,Keluar dari akun,/logout,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus,Lulus
+POST simulasi 500,/ecommerce/allocations,Atur Alokasi Stok,/ecommerce/allocations,,Lulus,,,,,,,,,,,,,,,,,Lulus
+POST simulasi 500,/ecommerce/cms,Tambah Konten CMS,/ecommerce/cms,,Lulus,,,,,,,,,,,,,,,,,Lulus
+POST simulasi 500,/ecommerce/orders/create,,/ecommerce/orders,,Lulus,,,,,,,,,,,,,,,,,Lulus
+POST simulasi 500,/finance/deposits,Tambah Transaksi,/finance/deposits,,,,,,,,,,,,,Lulus,Lulus,,,,,Lulus
+POST simulasi 500,/finance/expenses,Catat Biaya,/finance/expenses,,,,Lulus,,,,,,,,,,Lulus,,,,,Lulus
+POST simulasi 500,/finance/incomes,Catat Pendapatan,/finance/incomes,,,,Lulus,,,,,,,,,,Lulus,,,,,Lulus
+POST simulasi 500,/hr/employees/create,,/hr/employees,,,,,,,,,,,Lulus,,,,,,,,Lulus
+POST simulasi 500,/hr/roles,Atur Role & Cabang,/hr/roles/users/{id},,,,,,,,,,,Lulus,,,,,,,,Lulus
+POST simulasi 500,/hr/schedules,Tambah Jadwal Rutin,/hr/schedules,,,,,,,,,,,Lulus,,,,,,,,Lulus
+POST simulasi 500,/inventory/opnames/create,,/inventory/opnames,,,Lulus,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/prices,,/inventory/prices/{id},,,Lulus,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/products/create,,/inventory/products,,,Lulus,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/products/{id}/edit,,/inventory/products/{id}/update,,,Lulus,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/purchases,Pesan PO,/inventory/purchases/{id}/order,,,,,,,,,,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/purchases/create,,/inventory/purchases,,,Lulus,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/purchases/create,Simpan & Pesan PO,/inventory/purchases,,,Lulus,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/purchases/{id}/edit,,/inventory/purchases/{id}/update,,,Lulus,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/receipts/create,,/inventory/receipts,,,,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/receipts/{id},Approve & Masukkan ke Stok,/inventory/receipts/{id}/approve,,,,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/receipts/{id},Tolak,/inventory/receipts/{id}/reject,,,,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/stock-in/create,,/inventory/stock-in,,,Lulus,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/stock-out/create,,/inventory/stock-out,,,Lulus,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/suppliers/create,,/inventory/suppliers,,,Lulus,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/suppliers/{id}/edit,,/inventory/suppliers/{id}/update,,,Lulus,,,,,,Lulus,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/inventory/transfers/create,,/inventory/transfers,,,,,,,,,,Lulus,,,,,,,,,Lulus
+POST simulasi 500,/marketing/events/create,,/marketing/events,Lulus,,,,,,,,,,,,,,,Lulus,,,Lulus
+POST simulasi 500,/marketing/member-discounts,Hapus,/marketing/member-discounts/{id}/delete,Lulus,,,,,,,,,,,,,,,Lulus,,,Lulus
+POST simulasi 500,/marketing/member-discounts,Nonaktifkan,/marketing/member-discounts/{id}/toggle,Lulus,,,,,,,,,,,,,,,Lulus,,,Lulus
+POST simulasi 500,/marketing/member-discounts,Tambah Aturan Diskon Tier,/marketing/member-discounts,Lulus,,,,,,,,,,,,,,,Lulus,,,Lulus
+POST simulasi 500,/patients,Atur anggota Simpan Keanggotaan,/patients/{id}/membership,Lulus,,,,,,,,,,,,,,,,,Lulus,Lulus
+POST simulasi 500,/patients,Pasien Baru,/patients,Lulus,,,,,,,,,,,,,,,,,Lulus,Lulus
+POST simulasi 500,/patients/membership,Ubah Posisi Simpan Keanggotaan,/patients/{id}/membership,Lulus,,,,,,,,,,,,,,,,,Lulus,Lulus
+POST simulasi 500,/pharmacy/direct-sales,Input Cepat,/pharmacy/direct-sales,,,,,Lulus,,,,,,,,,,,,,,Lulus
+POST simulasi 500,/pharmacy/direct-sales/create,,/pharmacy/direct-sales,,,,,Lulus,,,,,,,,,,,,,,Lulus
+POST simulasi 500,/pos,Buka Shift,/pos/sessions/open,,,,,,,,,,,,,Lulus,,,,,,Lulus
+POST simulasi 500,/registrations,,/registrations/{id}/call,Lulus,,,,,Lulus,,Lulus,,,,,,,,,Lulus,Lulus,Lulus
+POST simulasi 500,/registrations,Daftar Kunjungan,/registrations,Lulus,,,,,,,,,,,,,,,,,Lulus,Lulus
+POST simulasi 500,/registrations,Dokter Jaga,/registrations/duty-sessions,Lulus,,,,,,,,,,,,,,,,,Lulus,Lulus
+POST simulasi 500,/registrations/bookings,Buat Booking,/registrations/bookings,Lulus,,,,,,,,,,,,,,,,,Lulus,Lulus
+POST simulasi 500,/treatments/master,Tambah Tindakan,/treatments/master,,,,,,,,,,,,,,,,,,,Lulus

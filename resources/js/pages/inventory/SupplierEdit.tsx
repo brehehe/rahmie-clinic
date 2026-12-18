@@ -43,7 +43,7 @@ export default function SupplierEdit({ supplier }: { supplier: SupplierDetail })
             },
             {
                 onSuccess: () => toast.success('Supplier berhasil diperbarui.'),
-                onError: () => toast.error('Gagal memperbarui supplier.'),
+                onError: (errors) => toast.error('Gagal memperbarui supplier.', errors.code),
                 onFinish: () => setSubmitting(false),
             },
         );
@@ -69,11 +69,21 @@ export default function SupplierEdit({ supplier }: { supplier: SupplierDetail })
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Kode Supplier *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Kode Supplier{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <Input required value={code} onChange={(e) => setCode(e.target.value)} />
                     </div>
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Nama Supplier *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Nama Supplier{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <Input required value={name} onChange={(e) => setName(e.target.value)} />
                     </div>
                 </div>

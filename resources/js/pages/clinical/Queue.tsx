@@ -268,7 +268,7 @@ export default function ClinicalQueue({
     const statusOptions = useMemo(() => {
         if (historyCategory === 'records') {
             return [
-                { value: 'finalized', label: 'Finalized' },
+                { value: 'finalized', label: 'Final' },
                 { value: 'draft', label: 'Draft' },
                 { value: 'with_photos', label: 'Ada Foto Before–After' },
             ];
@@ -438,7 +438,7 @@ export default function ClinicalQueue({
             header: 'Status',
             render: (r) => (
                 <StatusBadge
-                    label={r.status === 'finalized' ? 'Finalized' : 'Draft'}
+                    label={r.status === 'finalized' ? 'Final' : 'Draft'}
                     tone={r.status === 'finalized' ? 'success' : 'warning'}
                 />
             ),

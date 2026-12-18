@@ -94,12 +94,18 @@ pub struct CreatePatientParams {
     pub consultant_id: Option<Uuid>,
 }
 
-fn normalize_member_position(raw: Option<&str>) -> String {
-    match raw.map(str::trim).map(str::to_lowercase).as_deref() {
-        Some("anggota") => "anggota".to_string(),
-        Some("keluarga") => "keluarga".to_string(),
-        Some("reseller") => "reseller".to_string(),
-        _ => "umum".to_string(),
+fn normalize_member_position(raw: Option<&str>) -> laravel::Result<String> {
+    match raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .as_deref()
+    {
+        None | Some("umum") => Ok("umum".to_string()),
+        Some("anggota") => Ok("anggota".to_string()),
+        Some("keluarga") => Ok("keluarga".to_string()),
+        Some("reseller") => Ok("reseller".to_string()),
+        Some(_) => Err(laravel::abort_with(422, "Posisi keanggotaan tidak valid.")),
     }
 }
 
@@ -332,8 +338,79 @@ pub async fn create_patient(params: CreatePatientParams) -> laravel::Result<Pati
         }
     }
 
-    let (period_year, period_month) =
-        crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
+    let company_id = params.branch.company_id;
+    let today = crate::support::business_date::clinic_date_now();
+
+    let clean_nik = params
+        .nik
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref nik_val) = clean_nik {
+        if nik_val.len() != 16 || !nik_val.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(laravel::abort_with(422, "No. KTP (NIK) harus terdiri dari tepat 16 digit angka."));
+        }
+        let dup_nik: bool = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM patients WHERE company_id = {company_id} AND nik = {nik_val} AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if dup_nik {
+            return Err(laravel::abort_with(422, "No. KTP (NIK) sudah terdaftar."));
+        }
+    }
+
+    if let Some(phone_raw) = params.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let digits_count = phone_raw.bytes().filter(|b| b.is_ascii_digit()).count();
+        let valid_chars = phone_raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b' ' | b'(' | b')'));
+        if !valid_chars || !(6..=20).contains(&digits_count) {
+            return Err(laravel::abort_with(422, "Format nomor telepon tidak valid."));
+        }
+    }
+
+    if let Some(email_raw) = params.email.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && (email_raw.contains(' ') || !email_raw.contains('@') || !email_raw.split('@').nth(1).is_some_and(|d| d.contains('.')))
+    {
+        return Err(laravel::abort_with(422, "Format email tidak valid."));
+    }
+
+    if let Some(gender_raw) = params.gender.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && !matches!(
+            gender_raw.to_ascii_lowercase().as_str(),
+            "l" | "p" | "laki-laki" | "perempuan" | "male" | "female"
+        )
+    {
+        return Err(laravel::abort_with(422, "Jenis kelamin tidak valid."));
+    }
+
+    let birth_date = if let Some(raw) = params.birth_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = if raw.len() == 10 {
+            let y = raw.get(0..4).and_then(|s| s.parse::<i16>().ok());
+            let m = raw.get(5..7).and_then(|s| s.parse::<i8>().ok());
+            let d = raw.get(8..10).and_then(|s| s.parse::<i8>().ok());
+            match (y, m, d) {
+                (Some(y), Some(m), Some(d)) => Date::new(y, m, d).ok(),
+                _ => None,
+            }
+        } else {
+            None
+        }
+        .ok_or_else(|| laravel::abort_with(422, "Tanggal lahir tidak valid."))?;
+
+        let min_date = Date::new(1900, 1, 1).map_err(|_| laravel::abort(500))?;
+        if parsed < min_date || parsed > today {
+            return Err(laravel::abort_with(422, "Tanggal lahir harus antara tahun 1900 dan hari ini."));
+        }
+        Some(parsed)
+    } else {
+        None
+    };
+
+    let (period_year, period_month) = crate::support::business_date::document_period(today);
     let patient_code = next_document_number(
         params.branch.company_id,
         params.branch.id,
@@ -344,21 +421,7 @@ pub async fn create_patient(params: CreatePatientParams) -> laravel::Result<Pati
     )
     .await?;
 
-    let member_position = normalize_member_position(params.member_position.as_deref());
-
-    let birth_date = params.birth_date.as_deref().and_then(|raw| {
-        let trimmed = raw.trim();
-        if trimmed.len() >= 10 {
-            let y = trimmed.get(0..4)?.parse::<i16>().ok()?;
-            let m = trimmed.get(5..7)?.parse::<i8>().ok()?;
-            let d = trimmed.get(8..10)?.parse::<i8>().ok()?;
-            Date::new(y, m, d).ok()
-        } else {
-            None
-        }
-    });
-
-    let company_id = params.branch.company_id;
+    let member_position = normalize_member_position(params.member_position.as_deref())?;
     let branch_for_visit = params.branch.clone();
 
     let patient = db::transaction(async |_| {
@@ -453,7 +516,7 @@ pub async fn update_patient_membership(
         }
     }
 
-    let normalized_pos = normalize_member_position(Some(&member_position));
+    let normalized_pos = normalize_member_position(Some(&member_position))?;
     let old_pos = patient.member_position.clone();
 
     update!(patient {

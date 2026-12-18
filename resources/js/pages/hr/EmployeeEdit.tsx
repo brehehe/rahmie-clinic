@@ -99,7 +99,12 @@ export default function EmployeeEdit({
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div className="sm:col-span-2">
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Nama Lengkap *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Nama Lengkap{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <Input required value={name} onChange={(e) => setName(e.target.value)} />
                     </div>
                     <div>

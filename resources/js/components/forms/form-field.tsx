@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Label } from '@/components/ui/label';
+import { translateValidationMessage } from '@/lib/validation-id';
 
 interface FormFieldProps {
     id: string;
@@ -24,7 +25,7 @@ export function FormField({ id, label, required, hint, error, children }: FormFi
             )}
             {error && (
                 <p id={`${id}-error`} role="alert" className="text-xs font-medium text-[var(--color-danger)]">
-                    {error}
+                    {translateValidationMessage(error)}
                 </p>
             )}
         </div>

@@ -125,7 +125,7 @@ export default function PurchaseEdit({
             },
             {
                 onSuccess: () => toast.success(`Draft ${purchase.poNumber} berhasil diperbarui.`),
-                onError: () => toast.error('Gagal memperbarui PO.'),
+                onError: (errors) => toast.error('Gagal memperbarui PO.', errors.supplier_id ?? errors.items),
                 onFinish: () => setSubmitting(false),
             },
         );

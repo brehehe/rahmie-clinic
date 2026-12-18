@@ -49,6 +49,10 @@ pub struct PosPharmacyOrderEdit {
     pub sale_type: String,
     pub editable: bool,
     pub prescription_confirmed: bool,
+    #[serde(skip)]
+    pub customer_name: Option<String>,
+    #[serde(skip)]
+    pub customer_phone: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -526,6 +530,8 @@ pub async fn get_pos_workspace_data(
                             COALESCE(po.handover_status = 'waiting_payment' AND inv.status = 'issued'
                                 AND inv.paid_amount = 0, FALSE) AS pharmacy_order_editable,
                             ii.item_type,
+                            po.customer_name AS pharmacy_customer_name,
+                            po.customer_phone AS pharmacy_customer_phone,
                             ii.description,
                             ii.qty,
                             COALESCE(ii.unit_price, 0)::float8 AS unit_price,
@@ -608,6 +614,18 @@ pub async fn get_pos_workspace_data(
                                 sale_type: row.try_get("sale_type")?,
                                 editable: row.try_get("pharmacy_order_editable")?,
                                 prescription_confirmed: row.try_get("prescription_confirmed")?,
+                                customer_name: row
+                                    .try_get::<Option<String>>("pharmacy_customer_name")
+                                    .ok()
+                                    .flatten()
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty()),
+                                customer_phone: row
+                                    .try_get::<Option<String>>("pharmacy_customer_phone")
+                                    .ok()
+                                    .flatten()
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty()),
                             });
                         }
                     }
@@ -1167,12 +1185,16 @@ pub async fn get_pos_workspace_data(
 
     let mut invoices = Vec::with_capacity(all_invoices.len());
     for inv in all_invoices {
+        let pharmacy_orders = pharmacy_orders_by_invoice.remove(&inv.id).unwrap_or_default();
         let patient = inv.patient_id.and_then(|pid| patient_map.get(&pid));
         let patient_name = patient
             .map(|p| p.name.clone())
+            .or_else(|| pharmacy_orders.iter().find_map(|po| po.customer_name.clone()))
             .unwrap_or_else(|| "Pelanggan Langsung (Walk-in)".to_string());
         let patient_code = patient.map(|p| p.patient_code.clone());
-        let patient_phone = patient.and_then(|p| p.phone.clone());
+        let patient_phone = patient
+            .and_then(|p| p.phone.clone())
+            .or_else(|| pharmacy_orders.iter().find_map(|po| po.customer_phone.clone()));
 
         let grand_total = d2f(&inv.grand_total);
         let paid_amount = d2f(&inv.paid_amount);
@@ -1205,7 +1227,6 @@ pub async fn get_pos_workspace_data(
             .map(|(_, item)| item.clone())
             .collect();
 
-        let pharmacy_orders = pharmacy_orders_by_invoice.remove(&inv.id).unwrap_or_default();
         invoices.push(PosInvoiceRow {
             id: inv.id.to_string(),
             invoice_number: inv.invoice_number,
@@ -1452,6 +1473,12 @@ pub async fn close_cashier_session(
     let variance_dec = actual_cash.clone() - expected_dec.clone();
     let now = Timestamp::now();
     let clean_reason = variance_reason.filter(|r| !r.trim().is_empty());
+    if variance_dec != Decimal::from(0) && clean_reason.is_none() {
+        return Err(laravel::abort_with(
+            422,
+            "Alasan selisih kas wajib diisi saat kas fisik tidak sama dengan kas seharusnya.",
+        ));
+    }
 
     db::query!(
         "UPDATE cashier_sessions

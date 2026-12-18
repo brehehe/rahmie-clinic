@@ -213,11 +213,66 @@ pub async fn store(
         return Err(laravel::abort(403));
     }
 
+    if !matches!(
+        input.purpose.trim().to_ascii_lowercase().as_str(),
+        "doctor" | "treatment" | "consultation" | "follow_up"
+    ) || !matches!(
+        input.source.trim().to_ascii_lowercase().as_str(),
+        "offline" | "online" | "walk-in" | "referral" | "whatsapp" | "instagram"
+    ) {
+        return Err(laravel::abort_with(422, "Tujuan atau sumber kunjungan tidak valid."));
+    }
+
+    if input.patient_id.is_none()
+        && input
+            .new_patient_name
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+    {
+        return Err(laravel::abort_with(422, "Nama pasien baru wajib diisi."));
+    }
+
+    if let Some(pid) = input.patient_id {
+        let today = crate::support::business_date::clinic_date_now();
+        let active_exists: bool = laravel::db::query!(
+            "SELECT EXISTS(
+                SELECT 1 FROM visits
+                WHERE branch_id = {branch_id}
+                  AND patient_id = {pid}
+                  AND COALESCE(business_date, (checked_in_at AT TIME ZONE 'Asia/Jakarta')::date) = {today}
+                  AND status IN ('registered', 'waiting', 'in_examination', 'in_treatment')
+            )"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if active_exists {
+            return Err(laravel::abort_with(
+                422,
+                "Pasien ini masih memiliki kunjungan aktif di antrean hari ini.",
+            ));
+        }
+    }
+
     let branch = Branch::query()
         .filter(Branch::id.eq(branch_id) & Branch::deleted_at.is_null())
         .first()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
+
+    if let Some(doc_id) = input.consultant_id {
+        let company_id = branch.company_id;
+        let doc_exists: bool = laravel::db::query!(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id = {doc_id} AND company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !doc_exists {
+            return Err(laravel::abort_with(422, "Dokter/konsultan tidak ditemukan atau tidak aktif."));
+        }
+    }
 
     let visit = register_visit(RegisterVisitInput {
         company_id: branch.company_id,
@@ -305,6 +360,18 @@ pub async fn store_duty_session(
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
+    let doc_id = input.doctor_id;
+    let company_id = branch.company_id;
+    let doc_exists: bool = laravel::db::query!(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id = {doc_id} AND company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL)"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(false);
+    if !doc_exists {
+        return Err(laravel::abort_with(422, "Dokter/konsultan tidak ditemukan atau tidak aktif."));
+    }
+
     add_adhoc_duty_session(branch, input.doctor_id, input.poli_name, user.id).await?;
     Ok(Redirect::back())
 }
@@ -328,6 +395,19 @@ pub async fn store_booking(
         .first()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
+
+    if let Some(doc_id) = input.consultant_id {
+        let company_id = branch.company_id;
+        let doc_exists: bool = laravel::db::query!(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id = {doc_id} AND company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !doc_exists {
+            return Err(laravel::abort_with(422, "Dokter/konsultan tidak ditemukan atau tidak aktif."));
+        }
+    }
 
     create_booking_appointment(CreateBookingInput {
         branch,

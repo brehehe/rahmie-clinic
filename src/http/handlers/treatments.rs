@@ -33,12 +33,21 @@ pub struct CompleteTreatmentInput {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct StoreMasterTreatmentInput {
-    #[validate(required, max_length(32))]
+    #[validate(
+        required.message("Kode tindakan wajib diisi."),
+        max_length(32).message("Kode tindakan maksimal 32 karakter.")
+    )]
     pub code: String,
-    #[validate(required, max_length(255))]
+    #[validate(
+        required.message("Nama tindakan wajib diisi."),
+        max_length(255).message("Nama tindakan maksimal 255 karakter.")
+    )]
     pub name: String,
     pub category_id: Option<Uuid>,
-    #[validate(required, max_length(32))]
+    #[validate(
+        required.message("Jenis layanan wajib diisi."),
+        max_length(32).message("Jenis layanan maksimal 32 karakter.")
+    )]
     pub service_type: String,
     pub base_price: f64,
     pub duration_minutes: i32,
@@ -108,6 +117,13 @@ pub async fn complete(
     if !user_has_branch_access(user.id, order.branch_id).await? {
         return Err(laravel::abort(403));
     }
+    crate::actions::treatments::require_doctor_for_treatments(&order, None, user.id).await?;
+    if order.status == "ordered" || order.status == "pending" {
+        return Err(laravel::abort_with(
+            422,
+            "Tindakan harus dimulai terlebih dahulu sebelum diselesaikan.",
+        ));
+    }
 
     complete_treatment_order(order, user.id, input.recommended_by_employee_id, input.notes).await?;
     Ok(Redirect::back())
@@ -117,9 +133,7 @@ pub async fn master(
     Authenticated(user): Authenticated<User>,
     Query(filters): Query<TreatmentFilters>,
 ) -> laravel::Result<Page> {
-    if !user_has_permission(user.id, "treatments.view").await? {
-        return Err(laravel::abort(403));
-    }
+    require_permission(user.id, "treatments.manage").await?;
 
     let data = list_master_treatments(filters.search.as_deref(), filters.category_id.as_deref()).await?;
 

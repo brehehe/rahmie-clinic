@@ -105,7 +105,7 @@ export default function ReceiptCreate({ pendingPos = [] }: { pendingPos?: Receiv
             <Head title="Terima Barang dari PO (LPB) — Rahmie Clinic" />
             <PageHeader
                 title="Terima Barang dari PO (LPB)"
-                description="Pilih nomor Purchase Order (PO) yang sudah dibuat untuk mengklaim barang masuk ke stok gudang secara otomatis."
+                description="Pilih PO yang sudah disetujui. Stok bertambah setelah LPB disetujui."
                 actions={
                     <Link href="/inventory/receipts">
                         <Button type="button" variant="secondary">
@@ -121,14 +121,13 @@ export default function ReceiptCreate({ pendingPos = [] }: { pendingPos?: Receiv
                         Belum ada Purchase Order (PO) yang menunggu penerimaan.
                     </p>
                     <p className="mt-1 text-xs text-slate-500">
-                        Buat PO baru dengan status Draft terlebih dahulu di menu Pembelian (PO), lalu klaim barangnya di
-                        halaman ini.
+                        Periksa status PO di menu Pembelian. PO yang masih berupa draft harus dipesan terlebih dahulu.
                     </p>
                     <div className="mt-4 flex justify-center gap-2">
-                        <Link href="/inventory/purchases/create">
+                        <Link href="/inventory/purchases">
                             <Button type="button">
-                                <Icon name="plus" size={16} />
-                                Buat Pembelian (PO) Baru
+                                <Icon name="clipboard-check" size={16} />
+                                Lihat Daftar PO
                             </Button>
                         </Link>
                     </div>
@@ -146,7 +145,7 @@ export default function ReceiptCreate({ pendingPos = [] }: { pendingPos?: Receiv
                                     label: `${po.poNumber} — ${po.supplierName} (${po.warehouseName})`,
                                 }))}
                                 createHref="/inventory/purchases/create"
-                                createLabel="Buat Pembelian (PO) Baru"
+                                createLabel="Lihat Daftar PO"
                             />
                             <div>
                                 <label className="mb-1 block text-xs font-medium text-slate-700">

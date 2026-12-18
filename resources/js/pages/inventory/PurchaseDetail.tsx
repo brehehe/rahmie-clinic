@@ -11,6 +11,7 @@ import { Icon } from '@/components/ui/icon';
 import { formatDateId, formatNumber } from '@/lib/formatters';
 import { downloadPurchaseOrderPdf } from '@/lib/pdf-export';
 
+import { purchaseStatus } from '@/lib/purchase-status';
 import type { SharedProps } from '@/types';
 
 interface PurchaseItem {
@@ -71,7 +72,7 @@ export default function PurchaseDetailView({ purchase }: { purchase: PurchaseDet
             `/inventory/purchases/${purchase.id}/order`,
             {},
             {
-                onSuccess: () => toast.success('PO dipesan & dikirim ke Penerimaan Barang (LPB) untuk approval.'),
+                onSuccess: () => toast.success('PO disetujui. Buat LPB saat barang diterima.'),
                 onError: () => toast.error('Gagal memesan PO.'),
                 onFinish: () => setProcessing(false),
             },
@@ -144,7 +145,7 @@ export default function PurchaseDetailView({ purchase }: { purchase: PurchaseDet
                         {purchase.canOrder && permissions.includes('inventory.transfer') && (
                             <Button type="button" disabled={processing} onClick={handleOrder}>
                                 <Icon name="check-circle" size={16} />
-                                {processing ? 'Memproses...' : 'Pesan PO (Kirim ke Penerimaan)'}
+                                {processing ? 'Memproses...' : 'Pesan PO'}
                             </Button>
                         )}
                     </div>
@@ -169,26 +170,7 @@ export default function PurchaseDetailView({ purchase }: { purchase: PurchaseDet
                 <div>
                     <div className="text-xs text-slate-500">Status PO</div>
                     <div className="mt-1">
-                        <StatusBadge
-                            label={
-                                purchase.status === 'received'
-                                    ? 'Diterima'
-                                    : purchase.status === 'pending'
-                                      ? 'Dipesan (Pending LPB)'
-                                      : purchase.status === 'cancelled'
-                                        ? 'Dibatalkan'
-                                        : 'Draft'
-                            }
-                            tone={
-                                purchase.status === 'received'
-                                    ? 'success'
-                                    : purchase.status === 'cancelled'
-                                      ? 'danger'
-                                      : purchase.status === 'pending'
-                                        ? 'warning'
-                                        : 'neutral'
-                            }
-                        />
+                        <StatusBadge {...purchaseStatus(purchase.status)} />
                     </div>
                 </div>
                 <div>
@@ -213,7 +195,7 @@ export default function PurchaseDetailView({ purchase }: { purchase: PurchaseDet
                             </div>
                         </div>
                     ) : (
-                        <div className="mt-1 text-sm text-slate-400">Belum dipesan / diterima</div>
+                        <div className="mt-1 text-sm text-slate-400">Belum ada LPB</div>
                     )}
                 </div>
                 <div className="sm:text-right">

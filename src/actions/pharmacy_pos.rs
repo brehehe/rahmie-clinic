@@ -422,7 +422,7 @@ pub async fn process_invoice_payment_with_deposit_qty(
     deposit_qty_used: Option<i32>,
 ) -> laravel::Result<Payment> {
     let is_reward = input.payment_method == MEMBER_REWARD_METHOD;
-    if input.amount <= Decimal::from(0)
+    if input.amount < Decimal::from(0)
         || input.amount != input.amount.round(2)
         || (input.payment_method != "deposit"
             && !is_reward
@@ -438,6 +438,44 @@ pub async fn process_invoice_payment_with_deposit_qty(
 
     if let Some(existing) = replay_payment(&input).await? {
         return Ok(existing);
+    }
+
+    if matches!(input.payment_method.as_str(), "transfer" | "qris" | "card") {
+        let trimmed_ref = input
+            .reference_no
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(ref_val) = trimmed_ref else {
+            return Err(laravel::abort_with(
+                422,
+                "Nomor referensi wajib diisi untuk pembayaran QRIS, Transfer Bank, atau Kartu EDC.",
+            ));
+        };
+        if ref_val.len() < 4 || ref_val.len() > 64 {
+            return Err(laravel::abort_with(
+                422,
+                "Nomor referensi harus terdiri dari 4 sampai 64 karakter.",
+            ));
+        }
+        let dup_ref: bool = db::query!(
+            "SELECT EXISTS (
+                SELECT 1 FROM payments
+                WHERE branch_id = {input.branch_id}
+                  AND payment_method = {input.payment_method}
+                  AND LOWER(TRIM(reference_no)) = LOWER({ref_val})
+                  AND status NOT IN ('voided', 'refunded', 'failed')
+            )"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if dup_ref {
+            return Err(laravel::abort_with(
+                422,
+                "Nomor referensi sudah digunakan pada pembayaran lain.",
+            ));
+        }
     }
     if is_reward
         && (crate::actions::patients::member_reward_redemption_percent().is_none()
@@ -460,6 +498,16 @@ pub async fn process_invoice_payment_with_deposit_qty(
 
     let (period_year, period_month) =
         crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
+
+    let pay_number = next_document_number(
+        branch.company_id,
+        branch.id,
+        &branch.code,
+        DocumentType::Payment,
+        period_year,
+        period_month,
+    )
+    .await?;
 
     let bkm_number = if input.deposit_id.is_some() {
         Some(
@@ -523,10 +571,13 @@ pub async fn process_invoice_payment_with_deposit_qty(
             return Err(laravel::abort(409));
         }
 
-        // Never collect more than what is still owed.
+        // Never collect more than what is still owed. Allow Rp 0 settlement only when grand_total is 0.
         let outstanding = invoice.grand_total.clone() - invoice.paid_amount.clone();
-        if outstanding <= Decimal::from(0) {
+        if outstanding < Decimal::from(0) || (outstanding == Decimal::from(0) && invoice.grand_total > Decimal::from(0)) {
             return Err(laravel::abort(409));
+        }
+        if outstanding > Decimal::from(0) && input.amount <= Decimal::from(0) {
+            return Err(laravel::abort(422));
         }
         if input.amount > outstanding {
             return Err(laravel::abort(422));
@@ -577,7 +628,7 @@ pub async fn process_invoice_payment_with_deposit_qty(
             branch_id: input.branch_id,
             cashier_session_id: Some(session_id),
             patient_id: invoice.patient_id,
-            payment_number: format!("PAY-{:X}", payment_id.simple()),
+            payment_number: pay_number.clone(),
             payment_method: input.payment_method.clone(),
             amount: input.amount.clone(),
             cash_received: input.cash_received.clone(),

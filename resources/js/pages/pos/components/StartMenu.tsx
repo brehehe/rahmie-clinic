@@ -161,7 +161,7 @@ export function StartMenu({
                                             className="mx-1 flex w-[calc(100%-8px)] items-center gap-2 rounded-[2px] px-2.5 py-1.5 text-left text-xs hover:bg-[#e3f0fb] hover:text-[#0d5fa6]"
                                         >
                                             <Icon name="check-circle" size={13} className="text-emerald-600" />
-                                            <span>Open Cashier (Shift)</span>
+                                            <span>Buka Kasir (Shift)</span>
                                         </button>
                                         <button
                                             type="button"

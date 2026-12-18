@@ -231,7 +231,12 @@ export default function HrSchedules({
                         options={doctors.map((d) => ({ value: d.id, label: d.name }))}
                     />
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Poli / Ruangan *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Poli / Ruangan{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <Input required value={poliName} onChange={(e) => setPoliName(e.target.value)} />
                     </div>
                     <div className="grid grid-cols-3 gap-3">

@@ -806,3 +806,103 @@ async fn pos_daily_report_uses_wib_and_shows_full_shift_reconciliation() -> lara
         .assert_status(422);
     Ok(())
 }
+
+#[laravel::test]
+async fn non_cash_channels_require_unique_reference_number() -> laravel::Result<()> {
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+
+    let (fx, invoice, invoice2) = app
+        .scope(async || -> laravel::Result<_> {
+            let fx = fixture().await?;
+            open_cashier_session(fx.branch.id, fx.user.id, Decimal::from(100_000)).await?;
+            let invoice = create_pos_invoice(
+                fx.branch.id,
+                fx.user.id,
+                Some(fx.patient.id),
+                vec![line("treatment", fx.treatment.id, 1)],
+            )
+            .await?;
+            let invoice2 = create_pos_invoice(
+                fx.branch.id,
+                fx.user.id,
+                Some(fx.patient.id),
+                vec![line("treatment", fx.treatment.id, 1)],
+            )
+            .await?;
+            Ok((fx, invoice, invoice2))
+        })
+        .await?;
+
+    // Transfer, QRIS, and EDC without reference_no must be rejected (422).
+    for method in ["transfer", "qris", "card"] {
+        let res = app
+            .scope(async || {
+                process_invoice_payment(ProcessPaymentInput {
+                    invoice_id: invoice.id,
+                    branch_id: fx.branch.id,
+                    cashier_id: fx.user.id,
+                    payment_method: method.into(),
+                    amount: Decimal::from(20_000),
+                    cash_received: None,
+                    reference_no: None,
+                    deposit_id: None,
+                    idempotency_key: format!("missing-ref-{method}"),
+                })
+                .await
+            })
+            .await;
+        assert!(res.is_err(), "{method} without reference_no must fail");
+    }
+
+    // Valid unique reference_no succeeds for QRIS; cash without reference_no succeeds.
+    app.scope(async || -> laravel::Result<_> {
+        process_invoice_payment(ProcessPaymentInput {
+            invoice_id: invoice.id,
+            branch_id: fx.branch.id,
+            cashier_id: fx.user.id,
+            payment_method: "qris".into(),
+            amount: Decimal::from(10_000),
+            cash_received: None,
+            reference_no: Some("QRIS-UNIQ-101".into()),
+            deposit_id: None,
+            idempotency_key: "valid-qris-101".into(),
+        })
+        .await?;
+        process_invoice_payment(ProcessPaymentInput {
+            invoice_id: invoice.id,
+            branch_id: fx.branch.id,
+            cashier_id: fx.user.id,
+            payment_method: "cash".into(),
+            amount: Decimal::from(10_000),
+            cash_received: Some(Decimal::from(10_000)),
+            reference_no: None,
+            deposit_id: None,
+            idempotency_key: "valid-cash-101".into(),
+        })
+        .await?;
+        Ok(())
+    })
+    .await?;
+
+    // Duplicate reference_no on the same branch & channel must be rejected (422).
+    let dup = app
+        .scope(async || {
+            process_invoice_payment(ProcessPaymentInput {
+                invoice_id: invoice2.id,
+                branch_id: fx.branch.id,
+                cashier_id: fx.user.id,
+                payment_method: "qris".into(),
+                amount: Decimal::from(10_000),
+                cash_received: None,
+                reference_no: Some("qris-uniq-101".into()),
+                deposit_id: None,
+                idempotency_key: "dup-qris-101".into(),
+            })
+            .await
+        })
+        .await;
+    assert!(dup.is_err(), "duplicate reference_no must fail");
+
+    Ok(())
+}

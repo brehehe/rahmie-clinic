@@ -330,6 +330,13 @@ export function CashierTerminalPanel({
             toast.error('Uang diterima kurang', 'Nominal uang tunai diterima lebih kecil dari jumlah bayar.');
             return;
         }
+        if (['qris', 'transfer', 'card'].includes(method) && !referenceNo.trim()) {
+            toast.error(
+                'Nomor referensi wajib diisi',
+                'Masukkan nomor referensi QRIS, transfer bank, atau approval EDC.',
+            );
+            return;
+        }
         if (method === 'reward' && payAmountNum > (selected.reward?.maxAmount ?? 0)) {
             toast.error('Melebihi batas saldo anggota', 'Kurangi nominal atau pilih metode pembayaran lain.');
             return;
@@ -425,12 +432,13 @@ export function CashierTerminalPanel({
                         setIsPaying(false);
                     },
                     onHttpException: (response) => {
+                        setIsPaying(false);
                         if (response.status !== 409) return;
                         toast.error('Pembayaran tertahan', 'Periksa saldo anggota dan status tagihan.');
                         router.reload({ only: ['activeSession', 'invoices'] });
-                        setIsPaying(false);
                         return false;
                     },
+                    onNetworkError: () => setIsPaying(false),
                 },
             );
             return;
@@ -1059,7 +1067,7 @@ export function CashierTerminalPanel({
                                         </div>
                                     </div>
 
-                                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5">
                                         {PAYMENT_METHODS.filter((pm) => pm.value !== 'reward' || selected.reward).map(
                                             (pm) => {
                                                 const disabled =
@@ -1230,6 +1238,7 @@ export function CashierTerminalPanel({
                                             <TextField
                                                 name="reference_no"
                                                 label="No. Referensi / Approval EDC"
+                                                required
                                                 placeholder="Mis. REF-882910"
                                                 value={referenceNo}
                                                 onChange={setReferenceNo}

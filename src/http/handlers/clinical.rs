@@ -9,9 +9,10 @@ use serde::Serialize;
 
 use crate::actions::clinical::{
     ExaminationInput, PhotoUploadLine, PrescriptionIngredient, PrescriptionLine, TreatmentOrderLine,
-    add_medical_record_addendum, add_medical_record_photo, clinical_photo_for_view, delete_medical_record_photo,
-    get_examination_workspace, get_visit_billing_summary, list_clinical_followups, list_clinical_history,
-    list_clinical_patients, list_clinical_prescriptions, save_examination,
+    add_medical_record_addendum, add_medical_record_photo, add_patient_allergy, clinical_photo_for_view,
+    delete_medical_record_photo, delete_patient_allergy, get_examination_workspace, get_visit_billing_summary,
+    list_clinical_followups, list_clinical_history, list_clinical_patients, list_clinical_prescriptions,
+    save_examination,
 };
 use crate::actions::rbac::{require_permission, user_has_branch_access, user_has_permission};
 use crate::actions::visits_queue::{default_poli_for_purpose, queue_code};
@@ -130,6 +131,20 @@ pub struct DeletePhotoInput {
 pub struct AddAddendumInput {
     pub reason: String,
     pub content: String,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct AddAllergyInput {
+    pub allergen: String,
+    pub severity: String,
+    pub reaction: Option<String>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct DeleteAllergyInput {
+    pub allergy_id: Uuid,
 }
 
 fn parse_opt_decimal(val: Option<&str>) -> Option<Decimal> {
@@ -328,6 +343,114 @@ pub async fn show(Authenticated(user): Authenticated<User>, visit: Visit) -> lar
     ))
 }
 
+fn validate_opt_f64_range(raw: Option<&str>, min: f64, max: f64, msg: &str) -> laravel::Result<()> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let val = s.parse::<f64>().map_err(|_| laravel::abort_with(422, msg))?;
+    if !(min..=max).contains(&val) {
+        return Err(laravel::abort_with(422, msg));
+    }
+    Ok(())
+}
+
+fn validate_blood_pressure(raw: Option<&str>) -> laravel::Result<()> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let msg = "Format tekanan darah tidak valid (gunakan sistolik/diastolik, mis. 120/80).";
+    let (sys_str, dia_str) = s.split_once('/').ok_or_else(|| laravel::abort_with(422, msg))?;
+    let sys = sys_str.trim().parse::<i32>().map_err(|_| laravel::abort_with(422, msg))?;
+    let dia = dia_str.trim().parse::<i32>().map_err(|_| laravel::abort_with(422, msg))?;
+    if !(50..=260).contains(&sys) || !(30..=160).contains(&dia) || sys <= dia {
+        return Err(laravel::abort_with(422, msg));
+    }
+    Ok(())
+}
+
+fn validate_examination_input(input: &SaveExaminationInput) -> laravel::Result<()> {
+    if let Some(hr) = input.heart_rate
+        && !(30..=220).contains(&hr)
+    {
+        return Err(laravel::abort_with(
+            422,
+            "Detak jantung (nadi) harus antara 30–220 bpm.",
+        ));
+    }
+    validate_blood_pressure(input.blood_pressure.as_deref())?;
+    validate_opt_f64_range(
+        input.temperature_c.as_deref(),
+        32.0,
+        43.0,
+        "Suhu tubuh harus antara 32.0–43.0 °C.",
+    )?;
+    validate_opt_f64_range(
+        input.weight_kg.as_deref(),
+        1.0,
+        350.0,
+        "Berat badan harus antara 1.0–350.0 kg.",
+    )?;
+    validate_opt_f64_range(
+        input.height_cm.as_deref(),
+        30.0,
+        250.0,
+        "Tinggi badan harus antara 30.0–250.0 cm.",
+    )?;
+    if let Some(raw_date) = input.follow_up_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = Date::from_str(raw_date)
+            .map_err(|_| laravel::abort_with(422, "Format tanggal kontrol ulang tidak valid (YYYY-MM-DD)."))?;
+        if parsed < clinic_date_now() {
+            return Err(laravel::abort_with(
+                422,
+                "Tanggal kontrol ulang tidak boleh di masa lalu.",
+            ));
+        }
+    }
+
+    if input.treatments.iter().any(|t| t.qty < 0) || input.prescriptions.iter().any(|p| p.qty < 0) {
+        return Err(laravel::abort_with(422, "Jumlah tindakan atau resep tidak boleh negatif."));
+    }
+
+    if input.finalize {
+        let has_text = |opt: &Option<String>| opt.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_subjective = has_text(&input.chief_complaint) || has_text(&input.subjective);
+        let has_objective = has_text(&input.objective);
+        let has_assessment = has_text(&input.assessment_diagnosis) || has_text(&input.icd10_code);
+        let has_plan = has_text(&input.plan);
+        if !has_subjective || !has_objective || !has_assessment || !has_plan {
+            return Err(laravel::abort_with(
+                422,
+                "Rekam medis tidak dapat difinalisasi: lengkapi SOAP (Keluhan/Subjektif, Objektif, Diagnosa/Asesmen, dan Rencana Terapi).",
+            ));
+        }
+
+        for p in input.prescriptions.iter().filter(|p| p.qty > 0) {
+            let has_name = !p.product_name.trim().is_empty();
+            let has_dosage = !p.dosage_instruction.trim().is_empty();
+            if p.is_compounded {
+                if !has_name || !has_dosage || p.ingredients.is_empty() {
+                    return Err(laravel::abort_with(
+                        422,
+                        "Resep racikan belum lengkap: pastikan nama racikan, aturan pakai, dan minimal 1 bahan terisi.",
+                    ));
+                }
+            } else {
+                let has_freq = p.frequency.as_deref().is_some_and(|s| !s.trim().is_empty());
+                let has_route = p.route.as_deref().is_some_and(|s| !s.trim().is_empty());
+                let has_duration = p.duration_days.unwrap_or(0) > 0;
+                if !has_name || !has_dosage || !has_freq || !has_route || !has_duration {
+                    return Err(laravel::abort_with(
+                        422,
+                        "Resep obat belum lengkap: pastikan setiap obat memiliki aturan pakai, frekuensi, rute, dan durasi hari (> 0) sebelum finalisasi.",
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     visit: Visit,
@@ -342,6 +465,7 @@ pub async fn store(
     if !user_has_branch_access(user.id, visit.branch_id).await? {
         return Err(laravel::abort(404));
     }
+    validate_examination_input(&input)?;
 
     let branch = Branch::query()
         .filter(Branch::id.eq(visit.branch_id))
@@ -491,6 +615,38 @@ pub async fn store_addendum(
     .await?;
 
     Ok(Redirect::to(format!("/clinical/visits/{}", visit.id)))
+}
+
+pub async fn store_allergy(
+    Authenticated(user): Authenticated<User>,
+    visit: Visit,
+    Valid(input): Valid<AddAllergyInput>,
+) -> laravel::Result<Redirect> {
+    if !user_has_permission(user.id, "medical_records.create").await? {
+        return Err(laravel::abort(403));
+    }
+    if !user_has_branch_access(user.id, visit.branch_id).await? {
+        return Err(laravel::abort(404));
+    }
+
+    add_patient_allergy(&visit, user.id, input.allergen, input.severity, input.reaction).await?;
+    Ok(Redirect::back())
+}
+
+pub async fn destroy_allergy(
+    Authenticated(user): Authenticated<User>,
+    visit: Visit,
+    Valid(input): Valid<DeleteAllergyInput>,
+) -> laravel::Result<Redirect> {
+    if !user_has_permission(user.id, "medical_records.create").await? {
+        return Err(laravel::abort(403));
+    }
+    if !user_has_branch_access(user.id, visit.branch_id).await? {
+        return Err(laravel::abort(404));
+    }
+
+    delete_patient_allergy(&visit, user.id, input.allergy_id).await?;
+    Ok(Redirect::back())
 }
 
 /// Serves a clinical photo only to authorized clinical users of the visit's branch.

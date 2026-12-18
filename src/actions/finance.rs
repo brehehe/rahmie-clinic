@@ -155,12 +155,25 @@ async fn resolve_branch_label(branch_id: Option<Uuid>) -> laravel::Result<String
     }
 }
 
-fn parse_civil_date(raw: &str) -> Date {
+fn parse_strict_transaction_date(raw: &str) -> laravel::Result<Date> {
     let trimmed = raw.trim();
-    let y = trimmed.get(0..4).and_then(|s| s.parse::<i16>().ok()).unwrap_or(2026);
-    let m = trimmed.get(5..7).and_then(|s| s.parse::<i8>().ok()).unwrap_or(12);
-    let d = trimmed.get(8..10).and_then(|s| s.parse::<i8>().ok()).unwrap_or(4);
-    Date::new(y, m, d).unwrap_or_else(|_| Date::constant(2026, 12, 4))
+    let parts: Vec<&str> = trimmed.split('-').collect();
+    if parts.len() != 3 {
+        return Err(laravel::abort_with(422, "Format tanggal transaksi tidak valid (YYYY-MM-DD)."));
+    }
+    let y = parts[0].parse::<i16>().map_err(|_| laravel::abort_with(422, "Tanggal transaksi tidak valid."))?;
+    let m = parts[1].parse::<i8>().map_err(|_| laravel::abort_with(422, "Tanggal transaksi tidak valid."))?;
+    let d = parts[2].parse::<i8>().map_err(|_| laravel::abort_with(422, "Tanggal transaksi tidak valid."))?;
+    let date = Date::new(y, m, d).map_err(|_| laravel::abort_with(422, "Tanggal transaksi tidak valid."))?;
+    let today = crate::support::business_date::clinic_date_now();
+    let min_date = Date::constant(2000, 1, 1);
+    if date < min_date || date > today {
+        return Err(laravel::abort_with(
+            422,
+            "Tanggal transaksi tidak boleh di masa depan atau sebelum tahun 2000.",
+        ));
+    }
+    Ok(date)
 }
 
 pub async fn list_deposits_data(
@@ -418,6 +431,21 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
         period_month,
     )
     .await?;
+    let pay_number = if !is_usage {
+        Some(
+            next_document_number(
+                input.branch.company_id,
+                input.branch.id,
+                &input.branch.code,
+                DocumentType::Payment,
+                period_year,
+                period_month,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
 
     let signed_qty_delta = if is_usage {
         -input.qty_delta.checked_abs().ok_or_else(|| laravel::abort(422))?
@@ -449,7 +477,7 @@ pub async fn topup_patient_deposit(input: TopupDepositInput) -> laravel::Result<
                 branch_id,
                 cashier_session_id: Some(session_id),
                 patient_id: Some(patient_id),
-                payment_number: format!("PAY-{:X}", payment_id.simple()),
+                payment_number: pay_number.clone().unwrap_or_default(),
                 payment_method: method,
                 amount: amount.clone(),
                 cash_received: if method == "cash" { Some(amount.clone()) } else { None },
@@ -614,7 +642,7 @@ pub async fn list_incomes_data(
             db::query!(
                 "SELECT COUNT(*)::bigint AS total_records,
                         COALESCE(SUM(amount), 0)::float8 AS total_amount,
-                        COALESCE(SUM(CASE WHEN recorded_on >= {month_start}::date THEN amount ELSE 0 END), 0)::float8 AS month_amount
+                        COALESCE(SUM(CASE WHEN recorded_on >= {month_start}::date AND recorded_on < ({month_start}::date + INTERVAL '1 month') THEN amount ELSE 0 END), 0)::float8 AS month_amount
                  FROM incomes
                  WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})"
             )
@@ -686,7 +714,7 @@ pub async fn create_income_record(
     let ts = Timestamp::now().to_string();
     let suffix: String = ts.chars().filter(|c| c.is_ascii_digit()).rev().take(6).collect();
     let invoice_number = format!("INC-{}-{suffix}", branch.code);
-    let date = parse_civil_date(&recorded_on);
+    let date = parse_strict_transaction_date(&recorded_on)?;
     let clean_notes = notes.filter(|n| !n.trim().is_empty());
 
     let created = create!(Income {
@@ -857,7 +885,7 @@ pub async fn create_expense_record(
     let ts = Timestamp::now().to_string();
     let suffix: String = ts.chars().filter(|c| c.is_ascii_digit()).rev().take(6).collect();
     let invoice_number = format!("EXP-{}-{suffix}", branch.code);
-    let date = parse_civil_date(&recorded_on);
+    let date = parse_strict_transaction_date(&recorded_on)?;
 
     let created = create!(Expense {
         branch_id: branch.id,

@@ -5,6 +5,7 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::validation::invalid;
+use serde::Serialize;
 use serde_json::json;
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
@@ -12,12 +13,22 @@ use crate::actions::rbac::{user_branches, user_has_branch_access};
 use crate::http::handlers::dashboard;
 use crate::models::{Branch, User};
 
+#[derive(Serialize)]
+struct LoginBranchOption {
+    id: Uuid,
+    code: String,
+    name: String,
+}
+
 #[laravel::input]
 #[validate(anyone)]
 pub struct LoginForm {
-    #[validate(required, max_length(255))]
+    #[validate(
+        required.message("Email atau username wajib diisi."),
+        max_length(255).message("Email atau username maksimal 255 karakter.")
+    )]
     pub identifier: String,
-    #[validate(required)]
+    #[validate(required.message("Password wajib diisi."))]
     pub password: Password,
     pub branch_id: Option<Uuid>,
     #[serde(default)]
@@ -26,12 +37,19 @@ pub struct LoginForm {
 
 #[laravel::auth::page(login)]
 pub async fn show_login() -> laravel::Result<Page> {
-    let branches = Branch::query()
+    let branches: Vec<LoginBranchOption> = Branch::query()
         .filter(Branch::is_active.eq(true) & Branch::deleted_at.is_null())
         .order_by(Branch::code.asc())
         .get()
         .await
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .map(|b| LoginBranchOption {
+            id: b.id,
+            code: b.code,
+            name: b.name,
+        })
+        .collect();
 
     Ok(inertia::render(
         "auth/Login",
@@ -101,14 +119,15 @@ pub async fn store(auth: Auth<User>, session: Session, Valid(form): Valid<LoginF
             invalid!(branch_id => "Anda tidak memiliki akses ke cabang yang dipilih.");
         }
         Some(branch_id)
-    } else if let Some(default_id) = user.default_branch_id {
-        if user_has_branch_access(user.id, default_id).await? {
-            Some(default_id)
-        } else {
-            user_branches(user.id).await?.first().map(|b| b.id)
-        }
     } else {
-        user_branches(user.id).await?.first().map(|b| b.id)
+        let allowed = user_branches(user.id).await?;
+        if allowed.len() == 1 {
+            Some(allowed[0].id)
+        } else if allowed.len() > 1 {
+            invalid!(branch_id => "Pilih cabang terlebih dahulu.");
+        } else {
+            invalid!(identifier => "Akun Anda belum memiliki akses cabang aktif. Hubungi Admin.");
+        }
     };
 
     auth.login(&user).remember(form.remember).await?;

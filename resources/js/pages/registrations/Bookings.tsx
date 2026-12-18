@@ -67,6 +67,35 @@ const STATUS_FILTER_OPTIONS: SelectSearchOption[] = [
     { value: 'cancelled', label: 'Dibatalkan' },
 ];
 
+function nowWibInput(): string {
+    const parts = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'Asia/Jakarta',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+    }).formatToParts(new Date());
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+    return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;
+}
+
+function formatBookingWib(raw: string): string {
+    const normalized = raw.includes('T') ? raw : raw.replace(' ', 'T');
+    const parsed = new Date(normalized);
+    if (Number.isNaN(parsed.getTime())) return raw.slice(0, 16).replace('T', ' ');
+    return new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'Asia/Jakarta',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+    }).format(parsed);
+}
+
 export default function RegistrationsBookings({
     bookings,
     patients,
@@ -88,7 +117,7 @@ export default function RegistrationsBookings({
         purpose: 'doctor',
         consultant_id: allDoctors[0]?.id ?? '',
         source: 'online',
-        scheduled_at: new Date().toISOString().slice(0, 16),
+        scheduled_at: nowWibInput(),
         notes: '',
     });
 
@@ -172,7 +201,7 @@ export default function RegistrationsBookings({
         {
             key: 'scheduledAt',
             header: 'Jadwal',
-            render: (b) => <span className="font-mono text-xs">{b.scheduledAt.slice(0, 16).replace('T', ' ')}</span>,
+            render: (b) => <span className="font-mono text-xs">{formatBookingWib(b.scheduledAt)}</span>,
         },
         {
             key: 'patientName',
@@ -429,10 +458,7 @@ export default function RegistrationsBookings({
                             Anda yakin ingin membatalkan booking untuk{' '}
                             <span className="font-semibold text-[var(--color-text)]">{cancelTarget.patientName}</span>{' '}
                             pada jadwal{' '}
-                            <span className="font-mono text-xs">
-                                {cancelTarget.scheduledAt.slice(0, 16).replace('T', ' ')}
-                            </span>
-                            ?
+                            <span className="font-mono text-xs">{formatBookingWib(cancelTarget.scheduledAt)}</span>?
                         </p>
                         <div className="flex justify-end gap-2">
                             <Button type="button" variant="outline" onClick={() => setCancelTarget(null)}>

@@ -339,7 +339,8 @@ pub async fn list_bookings_data(
                         COALESCE(p.name, 'Pasien') AS patient_name,
                         COALESCE(p.patient_code, '—') AS patient_code,
                         doc.name AS doctor_name,
-                        a.purpose, a.source, a.scheduled_at::text AS scheduled_at,
+                        a.purpose, a.source,
+                        (to_char(a.scheduled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || 'Z') AS scheduled_at,
                         a.status, a.notes
                  FROM appointments a
                  LEFT JOIN patients p ON p.id = a.patient_id
@@ -412,8 +413,49 @@ pub async fn list_bookings_data(
 
 pub async fn create_booking_appointment(input: CreateBookingInput) -> laravel::Result<Appointment> {
     let scheduled_at = parse_booking_timestamp(&input.scheduled_at)?;
+    if scheduled_at < laravel::now().into() {
+        return Err(laravel::abort_with(422, "Waktu booking tidak boleh di masa lalu."));
+    }
+    if input.patient_id.is_none()
+        && input
+            .new_patient_name
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+    {
+        return Err(laravel::abort_with(422, "Nama pasien baru wajib diisi."));
+    }
+
     let branch_id = input.branch.id;
     let branch_code = input.branch.code.clone();
+
+    if let Some(doc_id) = input.consultant_id {
+        let company_id = input.branch.company_id;
+        let doc_exists: bool = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id = {doc_id} AND company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !doc_exists {
+            return Err(laravel::abort_with(422, "Dokter/konsultan tidak ditemukan atau tidak aktif."));
+        }
+        let conflict: bool = db::query!(
+            "SELECT EXISTS(
+                SELECT 1 FROM appointments
+                WHERE branch_id = {branch_id}
+                  AND consultant_id = {doc_id}
+                  AND status = 'scheduled'
+                  AND scheduled_at = {scheduled_at}
+            )"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if conflict {
+            return Err(laravel::abort_with(422, "Dokter sudah memiliki booking pada jam tersebut."));
+        }
+    }
 
     let (period_year, period_month) =
         crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
@@ -797,7 +839,7 @@ async fn fetch_all_clinic_doctors(company_id: Uuid, branch_id: Option<Uuid>) -> 
          INNER JOIN user_roles ur ON ur.user_id = u.id
          INNER JOIN roles r ON r.id = ur.role_id
          WHERE u.company_id = {company_id} AND r.company_id = u.company_id
-           AND u.is_active = TRUE AND u.deleted_at IS NULL AND r.code IN ('dokter', 'doctor', 'super_admin')
+           AND u.is_active = TRUE AND u.deleted_at IS NULL AND r.code IN ('dokter', 'doctor')
            AND ({branch_id}::uuid IS NULL OR EXISTS (
              SELECT 1 FROM user_branches ub WHERE ub.user_id = u.id AND ub.branch_id = {branch_id}
            ))

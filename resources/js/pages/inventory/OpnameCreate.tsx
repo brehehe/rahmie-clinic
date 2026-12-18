@@ -85,7 +85,12 @@ export default function OpnameCreate({
                         options={warehouses.map((w) => ({ value: w.id, label: w.name }))}
                     />
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Nama PIC *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Nama PIC{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <Input
                             required
                             value={picName}

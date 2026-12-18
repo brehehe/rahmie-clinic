@@ -12,6 +12,7 @@ pub fn routes(route: &mut Router) {
     route.get("/uploads/clinical/{*path}", async || laravel::abort(404));
 
     route.get("/login", auth::show_login);
+    route.get("/logout", async || Redirect::to("/login"));
     route
         .post("/login", auth::store)
         .middleware(Throttle::per_minute(5).bucket("login"));
@@ -53,6 +54,8 @@ pub fn routes(route: &mut Router) {
         auth_routes.post("/clinical/visits/{visit}/photos/delete", clinical::destroy_photo);
         auth_routes.get("/clinical/photos/{photo}", clinical::photo);
         auth_routes.post("/clinical/visits/{visit}/addendum", clinical::store_addendum);
+        auth_routes.post("/clinical/visits/{visit}/allergies", clinical::store_allergy);
+        auth_routes.post("/clinical/visits/{visit}/allergies/delete", clinical::destroy_allergy);
 
         auth_routes.get("/treatments/orders", treatments::index);
         auth_routes.post("/treatments/orders/{treatment_order}/start", treatments::start);
@@ -157,15 +160,24 @@ pub fn routes(route: &mut Router) {
         auth_routes.get("/inventory/mutations", inventory::mutations);
         auth_routes.get("/inventory/transfers/create", inventory::create_transfer);
         auth_routes.post("/inventory/transfers", inventory::store_transfer);
-        auth_routes.get("/inventory/transfers/{transfer}", inventory::show_transfer);
-        auth_routes.post("/inventory/transfers/{transfer}/approve", inventory::approve_transfer);
-        auth_routes.post("/inventory/transfers/{transfer}/dispatch", inventory::dispatch_transfer);
-        auth_routes.post("/inventory/transfers/{transfer}/receive", inventory::receive_transfer);
+        auth_routes.get("/inventory/transfers/{stock_transfer}", inventory::show_transfer);
+        auth_routes.post(
+            "/inventory/transfers/{stock_transfer}/approve",
+            inventory::approve_transfer,
+        );
+        auth_routes.post(
+            "/inventory/transfers/{stock_transfer}/dispatch",
+            inventory::dispatch_transfer,
+        );
+        auth_routes.post(
+            "/inventory/transfers/{stock_transfer}/receive",
+            inventory::receive_transfer,
+        );
         auth_routes.get("/inventory/opnames", inventory::opnames);
         auth_routes.get("/inventory/opnames/create", inventory::create_opname);
         auth_routes.post("/inventory/opnames", inventory::store_opname);
-        auth_routes.get("/inventory/opnames/{opname}", inventory::show_opname);
-        auth_routes.post("/inventory/opnames/{opname}/approve", inventory::approve_opname);
+        auth_routes.get("/inventory/opnames/{stock_opname}", inventory::show_opname);
+        auth_routes.post("/inventory/opnames/{stock_opname}/approve", inventory::approve_opname);
         auth_routes.get("/inventory/stock-in", inventory::stock_in);
         auth_routes.get("/inventory/stock-in/create", inventory::create_stock_in);
         auth_routes.post("/inventory/stock-in", inventory::store_stock_in);

@@ -98,7 +98,12 @@ export default function StockAdjustmentCreate({
                         }
                     />
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Jumlah Qty *</label>
+                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                            Jumlah Qty{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
                         <input
                             type="number"
                             min={1}

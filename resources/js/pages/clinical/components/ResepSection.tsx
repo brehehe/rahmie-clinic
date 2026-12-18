@@ -156,7 +156,7 @@ export function ResepSection({
                 dosageForm: preset?.unit ?? 'Tablet',
                 dosePerUnit: '1',
                 frequency: '3 x sehari',
-                route: 'Oral',
+                route: 'Topikal',
                 durationDays: '5',
                 qty: 10,
                 dosageInstruction: '3x1 sesudah makan',
@@ -201,8 +201,10 @@ export function ResepSection({
                     <dt className="text-slate-600">Status alergi</dt>
                     <dd className="mt-1">
                         <StatusBadge
-                            label={allergiesCount > 0 ? `${allergiesCount} alergi tercatat` : 'Tidak ada alergi'}
-                            tone={allergiesCount > 0 ? 'danger' : 'success'}
+                            label={
+                                allergiesCount > 0 ? `${allergiesCount} alergi tercatat` : 'Belum tercatat (verifikasi)'
+                            }
+                            tone={allergiesCount > 0 ? 'danger' : 'warning'}
                         />
                     </dd>
                 </div>
@@ -279,8 +281,8 @@ export function ResepSection({
                                             key={idx}
                                             className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 text-xs"
                                         >
-                                            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12 md:items-end">
-                                                <div className="md:col-span-4">
+                                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-12 lg:items-end">
+                                                <div className="sm:col-span-2 lg:col-span-4">
                                                     <label className="mb-1 block font-medium text-slate-700">
                                                         {idx + 1}. Pilih Katalog / Nama Obat
                                                     </label>
@@ -314,8 +316,20 @@ export function ResepSection({
                                                             {productAvailability(row.productId)}
                                                         </p>
                                                     )}
+                                                    {(() => {
+                                                        const prod = products.find((p) => p.id === row.productId);
+                                                        if (!prod || row.qty <= prod.availableStock) {
+                                                            return null;
+                                                        }
+                                                        return (
+                                                            <p className="mt-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                                                                Peringatan stok: jumlah resep ({row.qty}) melebihi stok
+                                                                tersedia ({prod.availableStock}).
+                                                            </p>
+                                                        );
+                                                    })()}
                                                 </div>
-                                                <div className="md:col-span-3">
+                                                <div className="lg:col-span-2">
                                                     <label className="mb-1 block font-medium text-slate-700">
                                                         Nama Obat
                                                     </label>
@@ -332,7 +346,7 @@ export function ResepSection({
                                                         className="min-h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
                                                     />
                                                 </div>
-                                                <div className="md:col-span-2">
+                                                <div className="lg:col-span-2">
                                                     <label className="mb-1 block font-medium text-slate-700">
                                                         Dosis / Kali
                                                     </label>
@@ -349,7 +363,7 @@ export function ResepSection({
                                                         className="min-h-9 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs"
                                                     />
                                                 </div>
-                                                <div className="md:col-span-2">
+                                                <div className="lg:col-span-2">
                                                     <label className="mb-1 block font-medium text-slate-700">
                                                         Frekuensi
                                                     </label>
@@ -367,7 +381,7 @@ export function ResepSection({
                                                         options={FREQUENCIES.map((f) => ({ value: f, label: f }))}
                                                     />
                                                 </div>
-                                                <div className="flex justify-end md:col-span-1">
+                                                <div className="flex justify-end sm:col-span-2 lg:col-span-2">
                                                     {!isFinalized && (
                                                         <Button
                                                             type="button"
@@ -711,7 +725,7 @@ export function ResepSection({
                                                                     className="min-h-8 w-full rounded border border-slate-200 px-2 text-xs"
                                                                 />
                                                             </div>
-                                                            <div className="flex justify-end md:col-span-1">
+                                                            <div className="flex justify-end sm:col-span-2 lg:col-span-2">
                                                                 {!isFinalized && rac.ingredients.length > 1 && (
                                                                     <button
                                                                         type="button"
@@ -845,8 +859,8 @@ export function ResepSection({
                             <div className="flex items-center justify-between">
                                 <span className="text-slate-600">Alergi pasien</span>
                                 <StatusBadge
-                                    label={allergiesCount > 0 ? 'Perlu perhatian' : 'Aman / Tidak ada'}
-                                    tone={allergiesCount > 0 ? 'danger' : 'success'}
+                                    label={allergiesCount > 0 ? 'Perlu perhatian' : 'Belum tercatat (verifikasi)'}
+                                    tone={allergiesCount > 0 ? 'danger' : 'warning'}
                                 />
                             </div>
                             <div className="flex items-center justify-between">

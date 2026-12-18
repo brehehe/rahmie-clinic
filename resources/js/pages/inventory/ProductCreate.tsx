@@ -76,8 +76,19 @@ export default function ProductCreate({ categories }: { categories: CategoryOpti
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">SKU / Kode Produk *</label>
-                        <Input required value={sku} onChange={(e) => setSku(e.target.value)} placeholder="SKN-001" />
+                        <label htmlFor="product-sku" className="mb-1 block text-xs font-medium text-slate-700">
+                            SKU / Kode Produk{' '}
+                            <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                *
+                            </span>
+                        </label>
+                        <Input
+                            id="product-sku"
+                            required
+                            value={sku}
+                            onChange={(e) => setSku(e.target.value)}
+                            placeholder="SKN-001"
+                        />
                     </div>
                     <SelectSearch
                         label="Kategori"
@@ -90,8 +101,14 @@ export default function ProductCreate({ categories }: { categories: CategoryOpti
                     />
                 </div>
                 <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">Nama Produk *</label>
+                    <label htmlFor="product-name" className="mb-1 block text-xs font-medium text-slate-700">
+                        Nama Produk{' '}
+                        <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                            *
+                        </span>
+                    </label>
                     <Input
+                        id="product-name"
                         required
                         value={name}
                         onChange={(e) => setName(e.target.value)}
@@ -100,12 +117,17 @@ export default function ProductCreate({ categories }: { categories: CategoryOpti
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Satuan</label>
-                        <Input value={unit} onChange={(e) => setUnit(e.target.value)} />
+                        <label htmlFor="product-unit" className="mb-1 block text-xs font-medium text-slate-700">
+                            Satuan
+                        </label>
+                        <Input id="product-unit" value={unit} onChange={(e) => setUnit(e.target.value)} />
                     </div>
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Min. Stok</label>
+                        <label htmlFor="product-min-stock" className="mb-1 block text-xs font-medium text-slate-700">
+                            Min. Stok
+                        </label>
                         <Input
+                            id="product-min-stock"
                             type="number"
                             min={0}
                             value={minStock}
@@ -113,8 +135,14 @@ export default function ProductCreate({ categories }: { categories: CategoryOpti
                         />
                     </div>
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Harga Beli (Rp)</label>
+                        <label
+                            htmlFor="product-purchase-price"
+                            className="mb-1 block text-xs font-medium text-slate-700"
+                        >
+                            Harga Beli (Rp)
+                        </label>
                         <Input
+                            id="product-purchase-price"
                             inputMode="numeric"
                             value={formatThousandsId(purchasePrice)}
                             onChange={(e) => setPurchasePrice(parseDigitsId(e.target.value))}
@@ -122,8 +150,11 @@ export default function ProductCreate({ categories }: { categories: CategoryOpti
                         />
                     </div>
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Harga Jual (Rp)</label>
+                        <label htmlFor="product-sell-price" className="mb-1 block text-xs font-medium text-slate-700">
+                            Harga Jual (Rp)
+                        </label>
                         <Input
+                            id="product-sell-price"
                             inputMode="numeric"
                             value={formatThousandsId(sellPrice)}
                             onChange={(e) => setSellPrice(parseDigitsId(e.target.value))}
@@ -131,6 +162,14 @@ export default function ProductCreate({ categories }: { categories: CategoryOpti
                         />
                     </div>
                 </div>
+                {sellPrice > 0 && sellPrice < purchasePrice && (
+                    <div
+                        role="alert"
+                        className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800"
+                    >
+                        Peringatan: Harga jual lebih rendah dari harga beli (margin negatif).
+                    </div>
+                )}
                 <div className="flex flex-wrap gap-6 text-xs text-slate-700">
                     <label className="inline-flex items-center gap-2">
                         <input type="checkbox" checked={requiresRx} onChange={(e) => setRequiresRx(e.target.checked)} />

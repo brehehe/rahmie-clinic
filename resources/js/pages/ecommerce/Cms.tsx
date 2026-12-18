@@ -233,7 +233,12 @@ export default function EcommerceCms({
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
-                            <label className="mb-1 block text-xs font-medium text-slate-700">Judul Konten *</label>
+                            <label className="mb-1 block text-xs font-medium text-slate-700">
+                                Judul Konten{' '}
+                                <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                    *
+                                </span>
+                            </label>
                             <Input required value={title} onChange={(e) => setTitle(e.target.value)} />
                         </div>
                         <div>

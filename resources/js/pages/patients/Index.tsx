@@ -160,6 +160,42 @@ export default function PatientsIndex({ patients, consultants = [], summary, fil
 
     const handleCreate = (e: FormEvent) => {
         e.preventDefault();
+        const name = createForm.data.name.trim();
+        const nik = createForm.data.nik.trim();
+        const phone = createForm.data.phone.trim();
+        const email = createForm.data.email.trim();
+        const address = createForm.data.address.trim();
+
+        if (name.length < 3) {
+            toast.error('Data belum lengkap', 'Nama sesuai KTP minimal 3 karakter.');
+            return;
+        }
+        if (!createForm.data.birth_date) {
+            toast.error('Data belum lengkap', 'Tanggal lahir wajib diisi.');
+            return;
+        }
+        if (!createForm.data.gender) {
+            toast.error('Data belum lengkap', 'Jenis kelamin wajib dipilih.');
+            return;
+        }
+        if (!/^\d{16}$/.test(nik)) {
+            toast.error('NIK tidak valid', 'No. KTP (NIK) wajib tepat 16 digit angka.');
+            return;
+        }
+        const phoneDigits = phone.replace(/\D/g, '');
+        if (!/^[+\d\s()-]+$/.test(phone) || phoneDigits.length < 8 || phoneDigits.length > 15) {
+            toast.error('Nomor telepon tidak valid', 'Telepon HP wajib 8–15 digit angka.');
+            return;
+        }
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            toast.error('Email tidak valid', 'Periksa format alamat email.');
+            return;
+        }
+        if (address.length < 5) {
+            toast.error('Data belum lengkap', 'Alamat lengkap wajib diisi (minimal 5 karakter).');
+            return;
+        }
+
         createForm.post('/patients', {
             onSuccess: () => {
                 createForm.reset();
@@ -430,10 +466,13 @@ export default function PatientsIndex({ patients, consultants = [], summary, fil
                             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                                 <div>
                                     <label className="mb-1 block text-xs font-medium text-slate-700">
-                                        Tanggal Lahir
+                                        Tanggal Lahir <span className="text-rose-500">*</span>
                                     </label>
                                     <input
                                         type="date"
+                                        required
+                                        min="1900-01-01"
+                                        max={new Date().toISOString().slice(0, 10)}
                                         value={createForm.data.birth_date}
                                         onChange={(e) => createForm.setData('birth_date', e.target.value)}
                                         className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-teal-600 focus:outline-none"
@@ -445,6 +484,7 @@ export default function PatientsIndex({ patients, consultants = [], summary, fil
                                     value={createForm.data.gender}
                                     onChange={(v) => createForm.setData('gender', v)}
                                     options={GENDER_OPTIONS}
+                                    required
                                     error={createForm.errors.gender}
                                 />
                                 <SelectSearch
@@ -505,10 +545,12 @@ export default function PatientsIndex({ patients, consultants = [], summary, fil
                                 </div>
                                 <TextField
                                     name="nik"
-                                    label="No. KTP"
+                                    label="No. KTP (NIK)"
                                     value={createForm.data.nik}
-                                    onChange={(v) => createForm.setData('nik', v)}
+                                    onChange={(v) => createForm.setData('nik', v.replace(/\D/g, '').slice(0, 16))}
                                     placeholder="16 digit NIK"
+                                    required
+                                    error={createForm.errors.nik}
                                 />
                             </div>
 
@@ -520,6 +562,7 @@ export default function PatientsIndex({ patients, consultants = [], summary, fil
                                     value={createForm.data.phone}
                                     onChange={(v) => createForm.setData('phone', v)}
                                     placeholder="0812..."
+                                    required
                                     error={createForm.errors.phone}
                                 />
                                 <TextField
@@ -534,12 +577,15 @@ export default function PatientsIndex({ patients, consultants = [], summary, fil
                             </div>
 
                             <div>
-                                <label className="mb-1 block text-xs font-medium text-slate-700">Alamat</label>
+                                <label className="mb-1 block text-xs font-medium text-slate-700">
+                                    Alamat <span className="text-rose-500">*</span>
+                                </label>
                                 <textarea
                                     rows={2}
+                                    required
                                     value={createForm.data.address}
                                     onChange={(e) => createForm.setData('address', e.target.value)}
-                                    placeholder="Alamat lengkap pasien..."
+                                    placeholder="Alamat lengkap pasien (minimal 5 karakter)..."
                                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
                                 />
                             </div>
