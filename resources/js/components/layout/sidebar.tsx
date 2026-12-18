@@ -175,7 +175,6 @@ export const navItems: NavItem[] = [
         icon: 'shopping-bag',
         permission: 'ecommerce.manage',
         children: [
-            { label: 'Alokasi Stok Ecommerce', href: '/ecommerce/allocations' },
             { label: 'Katalog & Order Online', href: '/ecommerce/orders' },
             { label: 'CMS Konten & Banner', href: '/ecommerce/cms' },
         ],

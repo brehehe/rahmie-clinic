@@ -348,6 +348,46 @@ pub async fn update_order(
         return Err(laravel::abort(404));
     }
 
+    let mut requested_by_product: std::collections::HashMap<Uuid, i32> = std::collections::HashMap::new();
+    for line in &input.items {
+        if line.qty <= 0 {
+            return Err(laravel::abort_with(422, "Jumlah produk minimal 1 pcs."));
+        }
+        *requested_by_product.entry(line.product_id).or_insert(0) += line.qty;
+    }
+
+    for (pid, req_qty) in requested_by_product {
+        let row = laravel::db::query!(
+            "SELECT p.name,
+                    COALESCE((
+                        SELECT SUM(GREATEST(ps.on_hand_qty - ps.reserved_qty - ps.quarantined_qty, 0))::int4
+                        FROM product_stocks ps
+                        INNER JOIN warehouses w ON w.id = ps.warehouse_id
+                        LEFT JOIN product_batches pb ON pb.id = ps.product_batch_id
+                        WHERE ps.product_id = p.id
+                          AND w.branch_id = {order.branch_id}
+                          AND w.is_active = TRUE
+                          AND w.deleted_at IS NULL
+                          AND (pb.expired_date IS NULL OR pb.expired_date >= CURRENT_DATE)
+                    ), 0) AS available_stock
+             FROM products p
+             WHERE p.id = {pid} AND p.deleted_at IS NULL"
+        )
+        .select()
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| laravel::abort_with(422, "Produk tidak ditemukan atau tidak aktif."))?;
+        let prod_name: String = row.try_get("name").unwrap_or_else(|_| "Produk".to_string());
+        let available: i32 = row.try_get("available_stock").unwrap_or(0);
+        if req_qty > available {
+            return Err(laravel::abort_with(
+                422,
+                format!("Stok tidak mencukupi untuk {prod_name}: diminta {req_qty} pcs, tersedia {available} pcs."),
+            ));
+        }
+    }
+
     let updated = update_pharmacy_order(UpdatePharmacyOrderInput {
         order_id: order.id,
         branch_id: order.branch_id,
@@ -361,7 +401,7 @@ pub async fn update_order(
             .map(|i| UpdatePharmacyOrderLine {
                 product_id: i.product_id,
                 qty: i.qty,
-                unit_price: i.unit_price,
+                unit_price: None,
                 description: None,
                 billing_note: None,
             })
@@ -498,6 +538,14 @@ pub async fn store_handover(
     }
     if !user_has_branch_access(user.id, order.branch_id).await? {
         return Err(laravel::abort(404));
+    }
+    if input
+        .received_by_name
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        return Err(laravel::abort_with(422, "Nama penerima obat wajib diisi."));
     }
 
     handover_pharmacy_order(order.id, order.branch_id, user.id, input.received_by_name).await?;

@@ -38,7 +38,11 @@ export default function Error({ error }: Props) {
                     </div>
                     <h1 className="text-lg font-bold text-[var(--color-text)]">{title}</h1>
                     <p className="mt-1.5 text-sm text-[var(--color-text-muted)]">
-                        {error.message || 'Permintaan tidak dapat diproses. Silakan coba lagi.'}
+                        {error.message === 'Conflict'
+                            ? 'Status data sudah berubah (konflik). Muat ulang halaman dan periksa data terbaru.'
+                            : error.message === 'Unprocessable Content' || error.message === 'Unprocessable Entity'
+                              ? 'Periksa kembali isian formulir yang dikirim.'
+                              : error.message || 'Permintaan tidak dapat diproses. Silakan coba lagi.'}
                     </p>
                     <div className="mt-5 flex justify-center gap-2">
                         <button

@@ -9,7 +9,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { Money } from '@/components/shared/money';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
-import { formatRupiah, formatThousandsId, parseDigitsId } from '@/lib/formatters';
+import { formatRupiah } from '@/lib/formatters';
 import { CompoundFulfillmentForm } from './CompoundFulfillmentForm';
 import type { DirectSaleCatalogData, PharmacyOrderDetailData } from './types';
 import { VisitBillingPanel } from './VisitBillingPanel';
@@ -105,6 +105,20 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
         if (!customerName.trim()) {
             toast.error('Nama wajib diisi', 'Masukkan nama pelanggan / pasien.');
             return;
+        }
+        const qtyByProd = new Map<string, number>();
+        for (const l of lines) {
+            qtyByProd.set(l.product_id, (qtyByProd.get(l.product_id) ?? 0) + Math.max(1, Number(l.qty) || 1));
+        }
+        for (const [pid, reqQty] of qtyByProd.entries()) {
+            const prod = catalog.products.find((p) => p.id === pid);
+            if (prod && reqQty > prod.availableStock) {
+                toast.error(
+                    'Stok tidak mencukupi',
+                    `${prod.name}: diminta ${reqQty} pcs, tersedia ${prod.availableStock} pcs.`,
+                );
+                return;
+            }
         }
 
         setIsSubmitting(true);
@@ -241,20 +255,10 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                                             />
                                         </div>
                                         <div className="md:col-span-2">
-                                            <TextField
-                                                name={`unit-price-${index}`}
-                                                label="Harga"
-                                                value={formatThousandsId(line.unit_price)}
-                                                onChange={(val) =>
-                                                    setLines((prev) =>
-                                                        prev.map((item, idx) =>
-                                                            idx === index
-                                                                ? { ...item, unit_price: parseDigitsId(val) }
-                                                                : item,
-                                                        ),
-                                                    )
-                                                }
-                                            />
+                                            <p className="text-xs text-[var(--color-text-secondary)]">Harga Master</p>
+                                            <p className="py-2 text-sm font-medium tabular-nums">
+                                                <Money amount={line.unit_price} />
+                                            </p>
                                         </div>
                                         <div className="md:col-span-2">
                                             <TextField

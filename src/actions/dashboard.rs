@@ -376,7 +376,7 @@ async fn compute_kpis(
                     COALESCE(SUM(CASE WHEN created_at < {cur_start_date}::date::timestamp THEN grand_total ELSE 0 END), 0)::float8 AS prev_prod
                  FROM pharmacy_orders
                  WHERE branch_id IN ({...branch_ids})
-                   AND handover_status <> 'cancelled'
+                   AND handover_status IN ('ready_for_pickup', 'handed_over')
                    AND created_at >= {prev_start_date}::date::timestamp"
             )
             .select()

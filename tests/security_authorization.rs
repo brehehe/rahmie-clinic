@@ -669,9 +669,10 @@ async fn booking_creates_one_visit_and_invalid_time_creates_no_patient() -> lara
     app.assert_database_missing("patients", json!({ "name": "Uji Jam Salah" }))
         .await;
 
+    let today_booking_at = format!("{}T13:30", app::support::business_date::clinic_date_now());
     app.post("/registrations/bookings")
         .acting_as(&front_desk)
-        .json(json!({ "new_patient_name": "Uji Pasien Booking", "purpose": "doctor", "source": "booking", "scheduled_at": "2027-12-10T13:30" }))
+        .json(json!({ "new_patient_name": "Uji Pasien Booking", "purpose": "doctor", "source": "booking", "scheduled_at": today_booking_at }))
         .await
         .assert_redirect();
 

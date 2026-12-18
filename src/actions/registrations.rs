@@ -526,6 +526,15 @@ pub async fn create_booking_appointment(input: CreateBookingInput) -> laravel::R
 }
 
 pub async fn checkin_booking_appointment(appointment: Appointment, actor_id: Uuid) -> laravel::Result<Visit> {
+    let booking_date = clinic_date(appointment.scheduled_at);
+    let today = clinic_date_now();
+    if booking_date > today {
+        return Err(laravel::abort_with(
+            422,
+            "Booking untuk tanggal mendatang belum dapat di-check-in hari ini.",
+        ));
+    }
+
     let appointment_id = appointment.id;
     let visit = db::transaction(async |tx| {
         let claimed = db::query!(

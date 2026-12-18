@@ -963,7 +963,16 @@ pub async fn update_expense_status(
     next_status: &str,
 ) -> laravel::Result<Expense> {
     if expense.status != "pending" {
-        return Err(laravel::abort(422));
+        return Err(laravel::abort_with(
+            422,
+            "Hanya pengajuan biaya berstatus pending yang dapat diproses.",
+        ));
+    }
+    if expense.created_by == Some(actor_id) {
+        return Err(laravel::abort_with(
+            403,
+            "Pembuat biaya tidak dapat menyetujui atau menolak pengajuannya sendiri.",
+        ));
     }
 
     let status_str = match next_status {

@@ -13,6 +13,7 @@ interface ProductOption {
     name: string;
     extra?: string | null;
     price: number;
+    availableStock: number;
 }
 
 export default function OnlineOrderCreate({ products }: { products: ProductOption[] }) {
@@ -22,13 +23,35 @@ export default function OnlineOrderCreate({ products }: { products: ProductOptio
         { product_id: products[0]?.id ?? '', qty: 1, unit_price: products[0]?.price ?? 0 },
     ]);
     const [submitting, setSubmitting] = useState(false);
+    const [showErrors, setShowErrors] = useState(false);
 
     const grandTotal = lines.reduce((s, l) => s + Math.max(0, l.qty) * Math.max(0, l.unit_price), 0);
 
+    const qtyByProduct = lines.reduce<Record<string, number>>((acc, l) => {
+        if (l.product_id) acc[l.product_id] = (acc[l.product_id] ?? 0) + (Number(l.qty) || 0);
+        return acc;
+    }, {});
+
+    const stockIssues = Object.entries(qtyByProduct)
+        .map(([pid, reqQty]) => {
+            const p = products.find((x) => x.id === pid);
+            if (!p) return null;
+            if (reqQty > p.availableStock) {
+                return `${p.name}: diminta ${reqQty} pcs, stok global tersedia ${p.availableStock} pcs.`;
+            }
+            return null;
+        })
+        .filter((m): m is string => Boolean(m));
+
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
+        setShowErrors(true);
         if (!customerName.trim() || !customerPhone.trim() || lines.some((l) => !l.product_id || l.qty <= 0)) {
-            toast.error('Lengkapi nama pelanggan, no. HP, produk, dan qty > 0.');
+            toast.error('Data belum lengkap', 'Lengkapi nama pelanggan, no. HP, produk, dan qty > 0.');
+            return;
+        }
+        if (stockIssues.length > 0) {
+            toast.error('Stok global tidak mencukupi', stockIssues[0]);
             return;
         }
         setSubmitting(true);
@@ -41,7 +64,10 @@ export default function OnlineOrderCreate({ products }: { products: ProductOptio
             },
             {
                 onSuccess: () => toast.success('Order online berhasil dibuat.'),
-                onError: () => toast.error('Gagal membuat order online.'),
+                onError: (errs) => {
+                    const firstErr = Object.values(errs)[0];
+                    toast.error('Gagal membuat order online', firstErr ?? 'Periksa kembali isian formulir.');
+                },
                 onFinish: () => setSubmitting(false),
             },
         );
@@ -130,13 +156,19 @@ export default function OnlineOrderCreate({ products }: { products: ProductOptio
                                     options={products.map((p) => ({
                                         value: p.id,
                                         label: p.extra ? `${p.extra} — ${p.name}` : p.name,
+                                        description: `Stok Global: ${p.availableStock} pcs`,
                                     }))}
                                     createHref="/inventory/products/create"
                                     createLabel="Tambah Produk Baru"
                                 />
                             </div>
                             <div className="sm:col-span-2">
-                                <label className="mb-1 block text-xs font-medium text-slate-700">Qty</label>
+                                <label className="mb-1 block text-xs font-medium text-slate-700">
+                                    Qty{' '}
+                                    <span className="ml-0.5 text-[var(--color-danger)]" aria-hidden="true">
+                                        *
+                                    </span>
+                                </label>
                                 <input
                                     type="number"
                                     min={1}
@@ -144,12 +176,27 @@ export default function OnlineOrderCreate({ products }: { products: ProductOptio
                                     onChange={(e) =>
                                         setLines((prev) =>
                                             prev.map((row, i) =>
-                                                i === idx ? { ...row, qty: Number(e.target.value) || 1 } : row,
+                                                i === idx ? { ...row, qty: Number(e.target.value) || 0 } : row,
                                             ),
                                         )
                                     }
                                     className="h-10 w-full rounded-lg border border-slate-300 px-2.5 text-sm"
                                 />
+                                {(() => {
+                                    const prod = products.find((p) => p.id === line.product_id);
+                                    if (!prod) return null;
+                                    const totalReq = qtyByProduct[prod.id] ?? 0;
+                                    const over = totalReq > prod.availableStock;
+                                    return (
+                                        <p
+                                            className={`mt-1 text-[11px] font-medium ${
+                                                over ? 'text-[var(--color-danger)]' : 'text-slate-500'
+                                            }`}
+                                        >
+                                            Stok: {prod.availableStock} pcs
+                                        </p>
+                                    );
+                                })()}
                             </div>
                             <div className="sm:col-span-3">
                                 <span className="mb-1 block text-xs font-medium text-slate-700">Harga Master</span>
@@ -171,6 +218,16 @@ export default function OnlineOrderCreate({ products }: { products: ProductOptio
                             </div>
                         </div>
                     ))}
+                    {showErrors && stockIssues.length > 0 && (
+                        <div
+                            role="alert"
+                            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-[var(--color-danger)]"
+                        >
+                            {stockIssues.map((msg, i) => (
+                                <div key={i}>{msg}</div>
+                            ))}
+                        </div>
+                    )}
                 </div>
 
                 <div className="flex items-center justify-between border-t border-slate-200 pt-4">

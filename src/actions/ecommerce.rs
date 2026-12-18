@@ -10,6 +10,7 @@ pub struct EcommerceOption {
     pub name: String,
     pub extra: Option<String>,
     pub price: f64,
+    pub available_stock: i32,
 }
 
 #[derive(Debug, Serialize)]
@@ -244,6 +245,7 @@ pub async fn list_allocations_data(
                     name: r.try_get("name").unwrap_or_default(),
                     extra: r.try_get::<Option<String>>("extra").ok().flatten(),
                     price: r.try_get("price").unwrap_or(0.0),
+                    available_stock: r.try_get("available_stock").unwrap_or(0),
                 })
                 .collect()
         };
@@ -420,10 +422,21 @@ pub async fn list_online_orders_data(
 
 pub async fn list_online_order_products(company_id: Uuid) -> laravel::Result<Vec<EcommerceOption>> {
     let rows = db::query!(
-        "SELECT id::text AS id, name, sku AS extra, COALESCE(sell_price, 0)::float8 AS price
-         FROM products
-         WHERE is_active = TRUE AND deleted_at IS NULL AND company_id = {company_id}
-         ORDER BY name ASC LIMIT 120"
+        "SELECT p.id::text AS id, p.name, p.sku AS extra, COALESCE(p.sell_price, 0)::float8 AS price,
+                COALESCE((
+                    SELECT SUM(GREATEST(ps.on_hand_qty - ps.reserved_qty - ps.quarantined_qty, 0))::int4
+                    FROM product_stocks ps
+                    INNER JOIN warehouses w ON w.id = ps.warehouse_id
+                    LEFT JOIN product_batches pb ON pb.id = ps.product_batch_id
+                    WHERE ps.product_id = p.id
+                      AND w.company_id = {company_id}
+                      AND w.is_active = TRUE
+                      AND w.deleted_at IS NULL
+                      AND (pb.expired_date IS NULL OR pb.expired_date >= CURRENT_DATE)
+                ), 0) AS available_stock
+         FROM products p
+         WHERE p.is_active = TRUE AND p.deleted_at IS NULL AND p.company_id = {company_id}
+         ORDER BY p.name ASC LIMIT 120"
     )
     .select()
     .await
@@ -436,6 +449,7 @@ pub async fn list_online_order_products(company_id: Uuid) -> laravel::Result<Vec
             name: r.try_get("name").unwrap_or_default(),
             extra: r.try_get::<Option<String>>("extra").ok().flatten(),
             price: r.try_get("price").unwrap_or(0.0),
+            available_stock: r.try_get("available_stock").unwrap_or(0),
         })
         .collect())
 }
@@ -449,7 +463,10 @@ pub async fn create_online_order(
     let clean_name = customer_name.trim().to_string();
     let clean_phone = customer_phone.trim().to_string();
     if clean_name.is_empty() || clean_phone.is_empty() || items.is_empty() || items.iter().any(|i| i.qty <= 0) {
-        return Err(laravel::abort(422));
+        return Err(laravel::abort_with(
+            422,
+            "Nama pelanggan, nomor HP, dan daftar produk (qty > 0) wajib diisi.",
+        ));
     }
 
     let order_id = laravel::str::uuid7();
@@ -466,6 +483,39 @@ pub async fn create_online_order(
             .into_iter()
             .map(|product| (product.id, product))
             .collect::<std::collections::HashMap<_, _>>();
+        let mut requested_by_product: std::collections::HashMap<Uuid, i32> = std::collections::HashMap::new();
+        for line in &items {
+            *requested_by_product.entry(line.product_id).or_insert(0) += line.qty;
+        }
+        for (pid, req_qty) in requested_by_product {
+            let product = products
+                .get(&pid)
+                .ok_or_else(|| laravel::abort(404))?;
+            let available: i32 = db::query!(
+                tx,
+                "SELECT COALESCE(SUM(GREATEST(ps.on_hand_qty - ps.reserved_qty - ps.quarantined_qty, 0)), 0)::int4
+                 FROM product_stocks ps
+                 INNER JOIN warehouses w ON w.id = ps.warehouse_id
+                 LEFT JOIN product_batches pb ON pb.id = ps.product_batch_id
+                 WHERE ps.product_id = {pid}
+                   AND w.company_id = {company_id}
+                   AND w.is_active = TRUE
+                   AND w.deleted_at IS NULL
+                   AND (pb.expired_date IS NULL OR pb.expired_date >= CURRENT_DATE)"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+            if req_qty > available {
+                return Err(laravel::abort_with(
+                    422,
+                    format!(
+                        "Stok global tidak mencukupi untuk {}: diminta {} pcs, tersedia {} pcs.",
+                        product.name, req_qty, available
+                    ),
+                ));
+            }
+        }
         let mut priced = Vec::with_capacity(items.len());
         let mut grand_total = Decimal::from(0);
         for line in items {

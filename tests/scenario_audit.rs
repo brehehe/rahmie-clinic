@@ -168,3 +168,134 @@ async fn qa_166_negative_and_boundary_scenarios_reject_with_422_never_500() -> l
 
     Ok(())
 }
+
+#[laravel::test]
+async fn client_reported_critical_and_medium_gaps_are_blocked() -> laravel::Result<()> {
+    use app::actions::pharmacy_pos::{DirectSaleInput, DirectSaleLine, create_direct_pharmacy_sale};
+    use app::actions::registrations::{CreateBookingInput, create_booking_appointment};
+    use app::models::{Expense, PharmacyOrderItem};
+
+    let app = app::testing::create();
+    app.seed(app::seeders::database).await;
+
+    let (admin, branch, product, order, expense_id, future_booking_id) = app
+        .scope(async || -> laravel::Result<_> {
+            let admin = User::query()
+                .filter(User::username.eq("admin.cerme"))
+                .first()
+                .await?
+                .unwrap();
+            let branch = Branch::query().filter(Branch::code.eq("01")).first().await?.unwrap();
+            let product = Product::query().filter(Product::sku.eq("CR-0001")).first().await?.unwrap();
+
+            let (order, _invoice) = create_direct_pharmacy_sale(DirectSaleInput {
+                branch: branch.clone(),
+                pharmacist_id: admin.id,
+                patient_id: None,
+                customer_name: "Pembeli Edit Order".to_string(),
+                customer_phone: "081200000000".to_string(),
+                recommended_by_employee_id: None,
+                items: vec![DirectSaleLine {
+                    product_id: Some(product.id),
+                    product_name: product.name.clone(),
+                    qty: 1,
+                }],
+            })
+            .await?;
+
+            let exp_id = laravel::str::uuid7();
+            laravel::db::query!(
+                "INSERT INTO expenses (id, branch_id, invoice_number, title, amount, recorded_on, status, created_by, created_at, updated_at)
+                 VALUES ({exp_id}, {branch.id}, 'EXP-TEST-SELF-01', 'Biaya Uji Self Approve', 50000, CURRENT_DATE, 'pending', {admin.id}, NOW(), NOW())"
+            )
+            .update()
+            .await?;
+
+            let future_date = app::support::business_date::clinic_date_now()
+                .checked_add(laravel::time::Span::new().days(3))
+                .unwrap();
+            let booking = create_booking_appointment(CreateBookingInput {
+                branch: branch.clone(),
+                actor_id: admin.id,
+                patient_id: None,
+                new_patient_name: Some("Pasien Booking Masa Depan".to_string()),
+                new_patient_phone: None,
+                purpose: "doctor".to_string(),
+                source: "offline".to_string(),
+                consultant_id: None,
+                scheduled_at: format!("{future_date}T10:00"),
+                notes: None,
+            })
+            .await?;
+
+            Ok((admin, branch, product, order, exp_id, booking.id))
+        })
+        .await?;
+
+    // 1 & 3: Apotek Edit Order ignores tampered unit_price (1000) and blocks qty > branch stock (999)
+    app.post(format!("/pharmacy/orders/{}/update", order.id))
+        .acting_as(&admin)
+        .json(json!({
+            "customer_name": "Pembeli Edit Order",
+            "items": [{ "product_id": product.id, "qty": 999, "unit_price": 1000 }]
+        }))
+        .await
+        .assert_status(422);
+
+    app.post(format!("/pharmacy/orders/{}/update", order.id))
+        .acting_as(&admin)
+        .json(json!({
+            "customer_name": "Pembeli Edit Order",
+            "items": [{ "product_id": product.id, "qty": 1, "unit_price": 1000 }]
+        }))
+        .await
+        .assert_redirect();
+
+    let saved_price = app
+        .scope(async || {
+            PharmacyOrderItem::query()
+                .filter(PharmacyOrderItem::pharmacy_order_id.eq(order.id))
+                .first()
+                .await
+                .map(|opt| opt.unwrap().unit_price_snapshot)
+        })
+        .await?;
+    assert_eq!(saved_price, product.sell_price);
+
+    // 2: Ecommerce online order blocks qty 9999 exceeding global stock
+    app.post("/ecommerce/orders")
+        .acting_as(&admin)
+        .json(json!({
+            "customer_name": "Pembeli Online",
+            "customer_phone": "081234567890",
+            "items": [{ "product_id": product.id, "qty": 9999 }]
+        }))
+        .await
+        .assert_status(422);
+
+    // 5a: Future booking cannot be checked in today
+    app.post(format!("/registrations/bookings/{future_booking_id}/check-in"))
+        .acting_as(&admin)
+        .json(json!({}))
+        .await
+        .assert_status(422);
+
+    // 5b: Expense creator cannot approve their own expense (403)
+    app.post(format!("/finance/expenses/{expense_id}/approve"))
+        .acting_as(&admin)
+        .json(json!({}))
+        .await
+        .assert_status(403);
+    app.assert_database_has("expenses", json!({ "id": expense_id, "status": "pending" }))
+        .await;
+
+    // 5c: Handover without received_by_name is rejected (422)
+    app.post(format!("/pharmacy/orders/{}/handover", order.id))
+        .acting_as(&admin)
+        .json(json!({ "received_by_name": "   " }))
+        .await
+        .assert_status(422);
+
+    let _ = (branch, Expense::query());
+    Ok(())
+}

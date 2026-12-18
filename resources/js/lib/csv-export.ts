@@ -6,7 +6,7 @@ function csvCell(value: string): string {
 }
 
 export function downloadCsv(filename: string, headers: string[], rows: string[][]): void {
-    const csv = [headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
+    const csv = [headers, ...rows].map((row) => row.map(csvCell).join(';')).join('\r\n');
     const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url;
