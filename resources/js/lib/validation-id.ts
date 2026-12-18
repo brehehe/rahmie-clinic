@@ -27,9 +27,20 @@ const FIELD_LABELS: Record<string, string> = {
     supplier_id: 'Supplier',
     patient_id: 'Pasien',
     consultant_id: 'Dokter/Konsultan',
+    category_id: 'Kategori',
+    product_id: 'Produk',
+    treatment_id: 'Tindakan',
+    doctor_id: 'Dokter',
+    customer_name: 'Nama Pelanggan',
+    customer_phone: 'Telepon Pelanggan',
+    prescriptions: 'Resep',
+    items: 'Item',
+    visit: 'Kunjungan',
+    notes: 'Catatan',
+    description: 'Keterangan',
 };
 
-function labelFor(raw: string): string {
+export function fieldLabel(raw: string): string {
     const key = raw.trim().toLowerCase().replace(/\s+/g, '_');
     return FIELD_LABELS[key] ?? raw;
 }
@@ -42,25 +53,61 @@ export function translateValidationMessage(message: string): string {
     if (!trimmed) return trimmed;
 
     let match = trimmed.match(/^The (.+?) field is required\.$/i);
-    if (match) return `${labelFor(match[1])} wajib diisi.`;
+    if (match) return `${fieldLabel(match[1])} wajib diisi.`;
+
+    match = trimmed.match(/^The (.+?) field must not be empty\.$/i);
+    if (match) return `${fieldLabel(match[1])} tidak boleh kosong.`;
 
     match = trimmed.match(/^The (.+?) field must be a valid email address\.$/i);
-    if (match) return `Format email ${labelFor(match[1])} tidak valid.`;
+    if (match) return `Format email ${fieldLabel(match[1])} tidak valid.`;
+
+    match = trimmed.match(/^The (.+?) field must be a valid UUID\.$/i);
+    if (match) return `${fieldLabel(match[1])} harus berupa pilihan yang valid.`;
+
+    match = trimmed.match(/^The (.+?) field must be a valid date\.$/i);
+    if (match) return `Format tanggal ${fieldLabel(match[1])} tidak valid.`;
+
+    match = trimmed.match(/^The (.+?) field must be an integer\.$/i);
+    if (match) return `${fieldLabel(match[1])} harus berupa bilangan bulat.`;
+
+    match = trimmed.match(/^The (.+?) field must be a number\.$/i);
+    if (match) return `${fieldLabel(match[1])} harus berupa angka.`;
+
+    match = trimmed.match(/^The (.+?) field must be true or false\.$/i);
+    if (match) return `${fieldLabel(match[1])} harus bernilai ya atau tidak.`;
+
+    match = trimmed.match(/^The (.+?) field format is invalid\.$/i);
+    if (match) return `Format ${fieldLabel(match[1])} tidak valid.`;
 
     match = trimmed.match(/^The (.+?) field is invalid\.$/i);
-    if (match) return `${labelFor(match[1])} tidak valid.`;
+    if (match) return `${fieldLabel(match[1])} tidak valid.`;
 
     match = trimmed.match(/^The selected (.+?) is invalid\.$/i);
-    if (match) return `Pilihan ${labelFor(match[1])} tidak valid.`;
+    if (match) return `Pilihan ${fieldLabel(match[1])} tidak valid.`;
 
     match = trimmed.match(/^The (.+?) field must be at least (\d+)(?: characters)?\.$/i);
-    if (match) return `${labelFor(match[1])} minimal ${match[2]} karakter/nilai.`;
+    if (match) return `${fieldLabel(match[1])} minimal ${match[2]} karakter/nilai.`;
 
     match = trimmed.match(/^The (.+?) field must not be greater than (\d+)(?: characters)?\.$/i);
-    if (match) return `${labelFor(match[1])} maksimal ${match[2]} karakter/nilai.`;
+    if (match) return `${fieldLabel(match[1])} maksimal ${match[2]} karakter/nilai.`;
+
+    match = trimmed.match(/^The (.+?) field must be between (\d+) and (\d+)(?: characters)?\.$/i);
+    if (match) return `${fieldLabel(match[1])} harus antara ${match[2]} sampai ${match[3]}.`;
 
     match = trimmed.match(/^The (.+?) has already been taken\.$/i);
-    if (match) return `${labelFor(match[1])} sudah digunakan.`;
+    if (match) return `${fieldLabel(match[1])} sudah digunakan.`;
 
     return trimmed;
+}
+
+export function formatValidationErrorSummary(errors: Record<string, string>): string {
+    const entries = Object.entries(errors).filter(([, msg]) => Boolean(msg && msg.trim()));
+    if (entries.length === 0) return 'Periksa kembali isian formulir.';
+    const [key, msg] = entries[0];
+    const translated = translateValidationMessage(msg);
+    const label = fieldLabel(key);
+    if (translated.toLowerCase().startsWith(label.toLowerCase())) {
+        return translated;
+    }
+    return `${label}: ${translated}`;
 }

@@ -1,6 +1,7 @@
 import { Head, Link, router, useForm } from '@inertiajs/react';
 import { type FormEvent, useMemo, useState } from 'react';
 import { toast } from '@/components/feedback/toast';
+import { formatValidationErrorSummary } from '@/lib/validation-id';
 import { FormActions } from '@/components/forms/form-actions';
 import { SelectSearch, type SelectSearchOption } from '@/components/forms/select-search';
 import { TextField } from '@/components/forms/text-field';
@@ -179,11 +180,8 @@ export default function PharmacyDirectSales({
                         'Pelanggan dapat langsung membayar di Kasir. Promo produk aktif sudah diterapkan bila ada.',
                     );
                 },
-                onError: () => {
-                    toast.error(
-                        'Gagal membuat penjualan langsung',
-                        'Pastikan produk bukan obat wajib resep dokter dan data lengkap.',
-                    );
+                onError: (errors) => {
+                    toast.error('Gagal membuat penjualan langsung', formatValidationErrorSummary(errors));
                 },
             },
         );

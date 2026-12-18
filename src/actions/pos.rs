@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
 use crate::actions::clinical::{VisitBillingSummary, list_visit_billing_summaries};
-use crate::actions::document_sequences::next_document_number;
+use crate::actions::document_sequences::next_document_number_in_tx;
 use crate::models::{Branch, CashierSession, Deposit, Invoice, InvoiceItem, InvoiceStatus, Patient};
 use crate::support::document_number::DocumentType;
 use crate::support::promotions::{
@@ -1735,21 +1735,21 @@ pub async fn create_pos_invoice(
     let (period_year, period_month) =
         crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
 
-    let invoice_number = next_document_number(
-        branch.company_id,
-        branch.id,
-        &branch.code,
-        DocumentType::Invoice,
-        period_year,
-        period_month,
-    )
-    .await?;
-
     // Computed outside the transaction so the same text can go into both the invoice header and
     // the audit entry: a discount with no reason on the audit trail is what the finding was about.
     let invoice_discount_reason = manual_discount_reason(&priced);
 
-    let invoice = db::transaction(async |_tx| {
+    let invoice = db::transaction(async |tx| {
+        let invoice_number = next_document_number_in_tx(
+            tx,
+            branch.company_id,
+            branch.id,
+            &branch.code,
+            DocumentType::Invoice,
+            period_year,
+            period_month,
+        )
+        .await?;
         let subtotal = priced
             .iter()
             .fold(Decimal::from(0), |acc, line| acc + line.line_total.clone());

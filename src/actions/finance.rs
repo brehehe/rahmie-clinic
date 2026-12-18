@@ -3,6 +3,7 @@ use laravel::model::{create, update};
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::time::{Timestamp, civil::Date};
+use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
 
@@ -155,23 +156,36 @@ async fn resolve_branch_label(branch_id: Option<Uuid>) -> laravel::Result<String
     }
 }
 
+fn validate_finance_amount(amount: &Decimal) -> laravel::Result<f64> {
+    let amount_f: f64 = amount.to_string().parse().unwrap_or(0.0);
+    if !amount_f.is_finite() || amount_f <= 0.0 || amount_f > 9_999_999_999_999.99 {
+        invalid!(amount => "Nominal harus lebih dari 0 dan maksimal Rp 9.999.999.999.999,99.");
+    }
+    Ok(amount_f)
+}
+
 fn parse_strict_transaction_date(raw: &str) -> laravel::Result<Date> {
     let trimmed = raw.trim();
     let parts: Vec<&str> = trimmed.split('-').collect();
     if parts.len() != 3 {
-        return Err(laravel::abort_with(422, "Format tanggal transaksi tidak valid (YYYY-MM-DD)."));
+        invalid!(recorded_on => "Format tanggal transaksi tidak valid (YYYY-MM-DD).");
     }
-    let y = parts[0].parse::<i16>().map_err(|_| laravel::abort_with(422, "Tanggal transaksi tidak valid."))?;
-    let m = parts[1].parse::<i8>().map_err(|_| laravel::abort_with(422, "Tanggal transaksi tidak valid."))?;
-    let d = parts[2].parse::<i8>().map_err(|_| laravel::abort_with(422, "Tanggal transaksi tidak valid."))?;
-    let date = Date::new(y, m, d).map_err(|_| laravel::abort_with(422, "Tanggal transaksi tidak valid."))?;
+    let Ok(y) = parts[0].parse::<i16>() else {
+        invalid!(recorded_on => "Tanggal transaksi tidak valid.");
+    };
+    let Ok(m) = parts[1].parse::<i8>() else {
+        invalid!(recorded_on => "Tanggal transaksi tidak valid.");
+    };
+    let Ok(d) = parts[2].parse::<i8>() else {
+        invalid!(recorded_on => "Tanggal transaksi tidak valid.");
+    };
+    let Ok(date) = Date::new(y, m, d) else {
+        invalid!(recorded_on => "Tanggal transaksi tidak valid.");
+    };
     let today = crate::support::business_date::clinic_date_now();
     let min_date = Date::constant(2000, 1, 1);
     if date < min_date || date > today {
-        return Err(laravel::abort_with(
-            422,
-            "Tanggal transaksi tidak boleh di masa depan atau sebelum tahun 2000.",
-        ));
+        invalid!(recorded_on => "Tanggal transaksi tidak boleh di masa depan atau sebelum tahun 2000.");
     }
     Ok(date)
 }
@@ -705,10 +719,22 @@ pub async fn create_income_record(
     amount: Decimal,
     notes: Option<String>,
 ) -> laravel::Result<Income> {
-    let amount_f: f64 = amount.to_string().parse().unwrap_or(0.0);
+    let amount_f = validate_finance_amount(&amount)?;
     let clean_title = title.trim().to_string();
-    if amount_f <= 0.0 || clean_title.is_empty() {
-        return Err(laravel::abort(422));
+    if clean_title.is_empty() {
+        invalid!(title => "Judul pendapatan wajib diisi.");
+    }
+    if let Some(cid) = category_id {
+        let company_id = branch.company_id;
+        let exists: Option<i32> = db::query!(
+            "SELECT 1 FROM income_categories
+             WHERE id = {cid} AND company_id = {company_id} AND is_active = TRUE"
+        )
+        .scalar()
+        .await?;
+        if exists.is_none() {
+            invalid!(category_id => "Kategori pendapatan tidak valid atau tidak ditemukan.");
+        }
     }
 
     let ts = Timestamp::now().to_string();
@@ -876,10 +902,22 @@ pub async fn create_expense_record(
     recorded_on: String,
     amount: Decimal,
 ) -> laravel::Result<Expense> {
-    let amount_f: f64 = amount.to_string().parse().unwrap_or(0.0);
+    let amount_f = validate_finance_amount(&amount)?;
     let clean_title = title.trim().to_string();
-    if amount_f <= 0.0 || clean_title.is_empty() {
-        return Err(laravel::abort(422));
+    if clean_title.is_empty() {
+        invalid!(title => "Judul biaya wajib diisi.");
+    }
+    if let Some(cid) = category_id {
+        let company_id = branch.company_id;
+        let exists: Option<i32> = db::query!(
+            "SELECT 1 FROM expense_categories
+             WHERE id = {cid} AND company_id = {company_id} AND is_active = TRUE"
+        )
+        .scalar()
+        .await?;
+        if exists.is_none() {
+            invalid!(category_id => "Kategori biaya tidak valid atau tidak ditemukan.");
+        }
     }
 
     let ts = Timestamp::now().to_string();

@@ -379,12 +379,23 @@ export default function ClinicalQueue({
                               ? 'Panggil ulang'
                               : 'Panggil'}
                     </Button>
-                    <Link
-                        href={`/clinical/visits/${r.id}`}
-                        className="inline-flex min-h-9 items-center rounded-[var(--radius-control)] bg-[var(--color-primary)] px-3 text-xs font-medium text-white hover:bg-[var(--color-primary-hover)]"
-                    >
-                        Periksa
-                    </Link>
+                    {r.status === 'waiting' || r.status === 'registered' ? (
+                        <Button
+                            type="button"
+                            size="sm"
+                            disabled
+                            title="Panggil pasien terlebih dahulu sebelum memeriksa"
+                        >
+                            Periksa
+                        </Button>
+                    ) : (
+                        <Link
+                            href={`/clinical/visits/${r.id}`}
+                            className="inline-flex min-h-9 items-center rounded-[var(--radius-control)] bg-[var(--color-primary)] px-3 text-xs font-medium text-white hover:bg-[var(--color-primary-hover)]"
+                        >
+                            Periksa
+                        </Link>
+                    )}
                 </div>
             ),
         },

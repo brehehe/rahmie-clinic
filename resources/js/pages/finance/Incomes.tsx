@@ -1,6 +1,7 @@
 import { Head, router } from '@inertiajs/react';
 import { useState } from 'react';
 import { toast } from '@/components/feedback/toast';
+import { formatValidationErrorSummary } from '@/lib/validation-id';
 import { SelectSearch } from '@/components/forms/select-search';
 import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader } from '@/components/layout/page-header';
@@ -91,7 +92,7 @@ export default function FinanceIncomes({ incomes, categories, summary, branchNam
                     setAmountDigits(0);
                     setNotes('');
                 },
-                onError: () => toast.error('Gagal menyimpan pendapatan non-POS.'),
+                onError: (errors) => toast.error('Gagal menyimpan pendapatan non-POS.', formatValidationErrorSummary(errors)),
                 onFinish: () => setSubmitting(false),
             },
         );

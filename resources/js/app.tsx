@@ -2,7 +2,7 @@ import '../css/app.css';
 import type { ActiveVisit, HttpExceptionResponse } from '@inertiajs/core';
 import { createInertiaApp, http, router } from '@inertiajs/react';
 import { toast } from '@/components/feedback/toast';
-import { translateValidationMessage } from '@/lib/validation-id';
+import { formatValidationErrorSummary, translateValidationMessage } from '@/lib/validation-id';
 
 function submissionError({ status, data }: Pick<HttpExceptionResponse, 'status' | 'data'>): string {
     if (status === 401 || status === 419) return 'Sesi berakhir. Silakan masuk kembali.';
@@ -27,8 +27,16 @@ function submissionError({ status, data }: Pick<HttpExceptionResponse, 'status' 
             (typeof props?.message === 'string' && props.message) ||
             (typeof obj?.message === 'string' && obj.message) ||
             '';
+        const fieldErrors =
+            (props && typeof props.errors === 'object' && props.errors
+                ? (props.errors as Record<string, string>)
+                : null) ??
+            (obj && typeof obj.errors === 'object' && obj.errors ? (obj.errors as Record<string, string>) : null);
+        if (fieldErrors && Object.keys(fieldErrors).length > 0) {
+            return formatValidationErrorSummary(fieldErrors);
+        }
         if (rawMsg.trim() && !['Conflict', 'Unprocessable Entity', 'Unprocessable Content'].includes(rawMsg.trim())) {
-            return rawMsg.trim();
+            return translateValidationMessage(rawMsg.trim());
         }
         return status === 409
             ? 'Status data sudah berubah. Periksa kembali data terbaru.'

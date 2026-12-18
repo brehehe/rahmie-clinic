@@ -1,6 +1,7 @@
 import { Head, router } from '@inertiajs/react';
 import { useState } from 'react';
 import { toast } from '@/components/feedback/toast';
+import { formatValidationErrorSummary } from '@/lib/validation-id';
 import { SelectSearch } from '@/components/forms/select-search';
 import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader } from '@/components/layout/page-header';
@@ -93,7 +94,7 @@ export default function FinanceExpenses({ expenses, categories, summary, branchN
                     setTitle('');
                     setAmountDigits(0);
                 },
-                onError: () => toast.error('Gagal mencatat biaya operasional.'),
+                onError: (errors) => toast.error('Gagal mencatat biaya operasional.', formatValidationErrorSummary(errors)),
                 onFinish: () => setSubmitting(false),
             },
         );

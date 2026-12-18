@@ -593,11 +593,45 @@ export default function Examine({
         return msgs;
     }, [nonRacikanRows, racikanRows]);
 
+    const isVisitUncalled = visit.status === 'waiting' || visit.status === 'registered';
+
     const submitExamination = (finalize: boolean) => {
+        if (isVisitUncalled) {
+            toast.error('Pasien belum dipanggil', 'Panggil pasien dari antrean terlebih dahulu sebelum memeriksa atau memfinalisasi.');
+            return;
+        }
         if (treatmentRows.some((row) => !row.treatmentId || !Number.isInteger(row.qty) || row.qty < 1)) {
             setActiveTab('treatments');
             toast.error('Tindakan belum lengkap', 'Pilih tindakan dan isi jumlah minimal satu untuk setiap baris.');
             return;
+        }
+
+        const requestedByProduct = new Map<string, number>();
+        for (const row of nonRacikanRows) {
+            if (row.productId && row.productName.trim() && row.qty > 0) {
+                requestedByProduct.set(row.productId, (requestedByProduct.get(row.productId) ?? 0) + row.qty);
+            }
+        }
+        for (const row of racikanRows) {
+            if (row.name.trim() && row.qty > 0) {
+                for (const ing of row.ingredients) {
+                    if (ing.productId && ing.name.trim()) {
+                        const q = Math.max(1, Math.ceil(Number(ing.qty || '1') || 1));
+                        requestedByProduct.set(ing.productId, (requestedByProduct.get(ing.productId) ?? 0) + q);
+                    }
+                }
+            }
+        }
+        for (const [pid, wanted] of requestedByProduct.entries()) {
+            const prod = products.find((p) => p.id === pid);
+            if (prod && wanted > prod.availableStock) {
+                setActiveTab('prescriptions');
+                toast.error(
+                    'Stok resep tidak mencukupi',
+                    `Stok ${prod.name} hanya tersedia ${prod.availableStock} (diminta ${wanted}).`,
+                );
+                return;
+            }
         }
 
         router.post(
@@ -674,8 +708,9 @@ export default function Examine({
                             : 'Anda masih dapat melengkapi data sebelum finalisasi.',
                     );
                 },
-                onError: () => {
-                    toast.error('Gagal menyimpan rekam medis', 'Periksa kembali isian formulir lalu coba lagi.');
+                onError: (errors) => {
+                    const firstErr = Object.values(errors)[0];
+                    toast.error('Gagal menyimpan rekam medis', firstErr || 'Periksa kembali isian formulir lalu coba lagi.');
                 },
             },
         );
@@ -2066,11 +2101,22 @@ export default function Examine({
                                     </ul>
                                 </div>
                             )}
+                        {isVisitUncalled && (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                                Pasien belum dipanggil. Klik tombol <strong>Panggil</strong> di halaman Antrean Dokter
+                                terlebih dahulu sebelum menyimpan atau memfinalisasi pemeriksaan.
+                            </div>
+                        )}
                         <div className="flex flex-wrap items-center justify-end gap-2.5">
-                            <Button type="submit" variant="outline" disabled={processing}>
+                            <Button type="submit" variant="outline" disabled={processing || isVisitUncalled}>
                                 Simpan Draft
                             </Button>
-                            <Button type="button" variant="primary" disabled={processing} onClick={handleFinalizeClick}>
+                            <Button
+                                type="button"
+                                variant="primary"
+                                disabled={processing || isVisitUncalled}
+                                onClick={handleFinalizeClick}
+                            >
                                 Finalisasi Rekam Medis
                             </Button>
                         </div>

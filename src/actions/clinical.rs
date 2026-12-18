@@ -3,10 +3,11 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
+use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
-use crate::actions::document_sequences::next_document_number;
+use crate::actions::document_sequences::{next_document_number, next_document_number_in_tx};
 use crate::actions::visits_queue::{default_poli_for_purpose, next_queue_number, poli_key};
 use crate::events::clinical::{PrescriptionCreated, TreatmentOrdered, VisitAssigned};
 use crate::models::{
@@ -280,20 +281,40 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
     let branch_id = visit.branch_id;
     let company_id = visit.company_id;
 
-    let product_ids: std::collections::HashSet<_> = input
+    if matches!(visit.status.as_str(), "registered" | "waiting") {
+        invalid!(visit => "Pasien belum dipanggil. Panggil pasien dari antrean terlebih dahulu sebelum memeriksa atau memfinalisasi.");
+    }
+    if matches!(visit.status.as_str(), "completed" | "cancelled") {
+        invalid!(visit => "Kunjungan ini sudah selesai atau dibatalkan dan tidak dapat diperiksa.");
+    }
+
+    let mut requested_stock: std::collections::HashMap<Uuid, i32> = std::collections::HashMap::new();
+    for line in input
         .prescriptions
         .iter()
         .filter(|line| line.qty > 0 && !line.product_name.trim().is_empty())
-        .flat_map(|line| {
-            line.product_id
-                .into_iter()
-                .chain(line.ingredients.iter().filter_map(|ingredient| ingredient.product_id))
-        })
-        .collect();
+    {
+        if let Some(pid) = line.product_id {
+            *requested_stock.entry(pid).or_insert(0) += line.qty;
+        }
+        for ingredient in &line.ingredients {
+            if let Some(pid) = ingredient.product_id {
+                let qty_val = ingredient
+                    .qty
+                    .as_deref()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .unwrap_or(1.0);
+                let ing_qty = (qty_val.ceil() as i32).max(1);
+                *requested_stock.entry(pid).or_insert(0) += ing_qty;
+            }
+        }
+    }
+    let product_ids: std::collections::HashSet<_> = requested_stock.keys().copied().collect();
     if !product_ids.is_empty() {
+        let pid_list: Vec<_> = product_ids.iter().copied().collect();
         let found = Product::query()
             .filter(
-                Product::id.is_in(product_ids.iter().copied().collect::<Vec<_>>())
+                Product::id.is_in(pid_list.clone())
                     & Product::company_id.eq(company_id)
                     & Product::is_active.eq(true)
                     & Product::deleted_at.is_null(),
@@ -301,7 +322,18 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
             .get()
             .await?;
         if found.len() != product_ids.len() {
-            return Err(laravel::abort(404));
+            invalid!(prescriptions => "Produk pada resep tidak ditemukan atau sudah tidak aktif.");
+        }
+
+        let available = crate::actions::pharmacy_pos::branch_available_stock(branch_id, &pid_list).await?;
+        let name_by_id: std::collections::HashMap<Uuid, String> =
+            found.into_iter().map(|p| (p.id, p.name)).collect();
+        for (pid, wanted) in &requested_stock {
+            let have = available.get(pid).copied().unwrap_or(0);
+            if *wanted > have {
+                let prod_name = name_by_id.get(pid).map(String::as_str).unwrap_or("Produk");
+                invalid!(prescriptions => format!("Stok {prod_name} tidak mencukupi (tersedia {have}, diminta {wanted})."));
+            }
         }
     }
 
@@ -315,23 +347,6 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
     let mut written_paths = Vec::with_capacity(photos.len());
 
     let visit_id = visit.id;
-    let branch_code_for_trt = Branch::query()
-        .filter(Branch::id.eq(branch_id))
-        .first()
-        .await?
-        .map(|b| b.code)
-        .unwrap_or_else(|| "01".to_string());
-    let (trt_year, trt_month) =
-        crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
-    let next_trt_number = next_document_number(
-        company_id,
-        branch_id,
-        &branch_code_for_trt,
-        DocumentType::TreatmentOrder,
-        trt_year,
-        trt_month,
-    )
-    .await?;
     let result = db::transaction(async |tx| {
         lock_visit(visit_id).await?;
         let existing = MedicalRecord::query()
@@ -422,12 +437,23 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 update!(order { status: status }).await?;
                 order
             } else {
+                let (trt_year, trt_month) = document_period(clinic_date_now());
+                let next_trt_number = next_document_number_in_tx(
+                    tx,
+                    company_id,
+                    branch_id,
+                    &input.branch_code,
+                    DocumentType::TreatmentOrder,
+                    trt_year,
+                    trt_month,
+                )
+                .await?;
                 create!(TreatmentOrder {
                     branch_id,
                     visit_id: visit.id,
                     patient_id: visit.patient_id,
                     doctor_id: input.doctor_id,
-                    order_number: next_trt_number.clone(),
+                    order_number: next_trt_number,
                     status: status,
                 })
                 .await?
@@ -485,8 +511,14 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 rid
             } else {
                 let (year, month) = document_period(clinic_date_now());
-                let number = next_document_number(
-                    company_id, branch_id, &input.branch_code, DocumentType::Prescription, year, month,
+                let number = next_document_number_in_tx(
+                    tx,
+                    company_id,
+                    branch_id,
+                    &input.branch_code,
+                    DocumentType::Prescription,
+                    year,
+                    month,
                 )
                 .await?;
                 create!(Prescription {

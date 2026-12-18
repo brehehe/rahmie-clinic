@@ -5,10 +5,11 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
+use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
-use crate::actions::document_sequences::next_document_number;
+use crate::actions::document_sequences::{next_document_number, next_document_number_in_tx};
 use crate::events::pharmacy::{InvoiceCreated, PaymentConfirmed, ProductsHandedOver};
 use crate::models::{
     Branch, Deposit, DepositTransaction, Handover, HandoverStatus, Invoice, InvoiceItem, InvoiceStatus, Patient,
@@ -54,11 +55,17 @@ pub(crate) async fn validate_branch_sale_stock(
 
     let product_ids: Vec<Uuid> = requested.keys().copied().collect();
     let available = branch_available_stock(branch_id, &product_ids).await?;
+    let products = Product::query()
+        .filter(Product::id.is_in(product_ids))
+        .get()
+        .await?;
+    let name_by_id: HashMap<Uuid, String> = products.into_iter().map(|p| (p.id, p.name)).collect();
 
     for (pid, wanted) in requested {
         let have = available.get(&pid).copied().unwrap_or(0);
         if wanted > have {
-            return Err(laravel::abort(422));
+            let name = name_by_id.get(&pid).map(String::as_str).unwrap_or("Produk");
+            invalid!(items => format!("Stok {name} tidak mencukupi (tersedia {have}, diminta {wanted})."));
         }
     }
 
@@ -135,26 +142,6 @@ pub async fn create_direct_pharmacy_sale(input: DirectSaleInput) -> laravel::Res
     let (period_year, period_month) =
         crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
 
-    let bill_number = next_document_number(
-        company_id,
-        branch_id,
-        &input.branch.code,
-        DocumentType::PharmacyBill,
-        period_year,
-        period_month,
-    )
-    .await?;
-
-    let invoice_number = next_document_number(
-        company_id,
-        branch_id,
-        &input.branch.code,
-        DocumentType::Invoice,
-        period_year,
-        period_month,
-    )
-    .await?;
-
     // Prices are resolved from the product master; the request may only say which product and how
     // many. Free-text lines without a product are rejected so a sale always has a real price.
     //
@@ -217,15 +204,37 @@ pub async fn create_direct_pharmacy_sale(input: DirectSaleInput) -> laravel::Res
         }
     }
 
-    let (order, invoice) = db::transaction(async |_tx| {
+    let (order, invoice) = db::transaction(async |tx| {
         let discount_total = priced
             .iter()
             .fold(Decimal::from(0), |acc, line| acc + line.discount_amount.clone());
         let grand_total = subtotal.clone() - discount_total.clone();
 
         if grand_total == Decimal::from(0) && priced.iter().any(|line| line.member_discount_id.is_some()) {
-            return Err(laravel::abort(422));
+            invalid!(items => "Total tagihan tidak boleh nol dengan diskon anggota.");
         }
+
+        let bill_number = next_document_number_in_tx(
+            tx,
+            company_id,
+            branch_id,
+            &input.branch.code,
+            DocumentType::PharmacyBill,
+            period_year,
+            period_month,
+        )
+        .await?;
+
+        let invoice_number = next_document_number_in_tx(
+            tx,
+            company_id,
+            branch_id,
+            &input.branch.code,
+            DocumentType::Invoice,
+            period_year,
+            period_month,
+        )
+        .await?;
 
         let order = create!(PharmacyOrder {
             branch_id,

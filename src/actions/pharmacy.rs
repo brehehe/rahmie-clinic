@@ -124,7 +124,11 @@ pub async fn list_pharmacy_orders_data(
                  FROM pharmacy_orders po
                  LEFT JOIN users rec ON rec.id = po.recommended_by_employee_id
                  WHERE ({branch_id}::uuid IS NULL OR po.branch_id = {branch_id})
-                   AND ({type_filter}::text IS NULL OR LOWER(po.sale_type) = {type_filter})
+                   AND (
+                     {type_filter}::text IS NULL
+                     OR ({type_filter} = 'direct' AND LOWER(po.sale_type) IN ('direct', 'direct_sale'))
+                     OR LOWER(po.sale_type) = {type_filter}
+                   )
                    AND ({st_filter}::text IS NULL OR LOWER(po.handover_status) = {st_filter})
                    AND (
                      {search_pattern}::text IS NULL
@@ -148,7 +152,11 @@ pub async fn list_pharmacy_orders_data(
                     COALESCE(SUM(grand_total), 0)::float8 AS total_amount
                  FROM pharmacy_orders
                  WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
-                   AND ({type_filter}::text IS NULL OR LOWER(sale_type) = {type_filter})"
+                   AND (
+                     {type_filter}::text IS NULL
+                     OR ({type_filter} = 'direct' AND LOWER(sale_type) IN ('direct', 'direct_sale'))
+                     OR LOWER(sale_type) = {type_filter}
+                   )"
             )
             .select()
             .await
