@@ -904,6 +904,39 @@ pub async fn revise_pharmacy_order(
     if product_map.values().any(|product| product.company_id != company_id) {
         return Err(laravel::abort(422));
     }
+
+    let mut requested_by_product: HashMap<Uuid, i32> = HashMap::new();
+    for line in &input.items {
+        *requested_by_product.entry(line.product_id).or_insert(0) += line.qty;
+    }
+    for (pid, req_qty) in requested_by_product {
+        let product = product_map.get(&pid).expect("validated product");
+        let branch_id = input.branch_id;
+        let available: i32 = db::query!(
+            "SELECT COALESCE(SUM(GREATEST(ps.on_hand_qty - ps.reserved_qty - ps.quarantined_qty, 0)), 0)::int4
+             FROM product_stocks ps
+             INNER JOIN warehouses w ON w.id = ps.warehouse_id
+             LEFT JOIN product_batches pb ON pb.id = ps.product_batch_id
+             WHERE ps.product_id = {pid}
+               AND w.branch_id = {branch_id}
+               AND w.is_active = TRUE
+               AND w.deleted_at IS NULL
+               AND (pb.expired_date IS NULL OR pb.expired_date >= CURRENT_DATE)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if req_qty > available {
+            return Err(laravel::abort_with(
+                422,
+                format!(
+                    "Stok tidak mencukupi untuk {}: diminta {req_qty} pcs, tersedia {available} pcs.",
+                    product.name
+                ),
+            ));
+        }
+    }
+
     let promotions = active_promotion_rules(company_id).await?;
 
     let updated = db::transaction(async |tx| {

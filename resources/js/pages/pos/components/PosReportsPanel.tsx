@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from '@/components/feedback/toast';
 import { Money } from '@/components/shared/money';
+import { downloadCsv } from '@/lib/csv-export';
 import { formatDateId, formatNumber } from '@/lib/formatters';
 import { downloadTablePdf } from '@/lib/pdf-export';
 import type { PosCommissionRow, PosInvoiceRow, PosMethodRecapRow, PosProductSalesRow, PosWindowKey } from '../types';
@@ -218,14 +219,7 @@ export function PosReportsPanel({
                     inv.status,
                 ]),
             ];
-            const csv = rows.map((r) => r.map((v) => `"${v.replace(/"/g, '""')}"`).join(',')).join('\n');
-            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = `${reportKey}-${todayStr}.csv`;
-            link.click();
-            URL.revokeObjectURL(url);
+            downloadCsv(`${reportKey}-${todayStr}.csv`, rows[0], rows.slice(1));
             toast.success(
                 'Export CSV berhasil',
                 `${formatNumber(exportRows.length)} baris data diunduh ke ${reportKey}-${todayStr}.csv.`,

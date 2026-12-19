@@ -937,7 +937,7 @@ async fn compounded_prescription_split_payment_and_handover_deduct_each_ingredie
     for (method, amount) in [("cash", 100_000), ("qris", 385_000)] {
         app.post(&handover)
             .acting_as(&pharmacist)
-            .json(json!({}))
+            .json(json!({"received_by_name": "Pasien Uji"}))
             .await
             .assert_status(409);
         let payload = json!({"payment_method":method,"amount":amount.to_string(),"cash_received":(method=="cash").then(||amount.to_string()),"reference_no":(method=="qris").then(||"QRIS-RX-001"),"idempotency_key":format!("rx-{method}")});
@@ -953,12 +953,12 @@ async fn compounded_prescription_split_payment_and_handover_deduct_each_ingredie
         .await;
     app.post(&handover)
         .acting_as(&pharmacist)
-        .json(json!({}))
+        .json(json!({"received_by_name": "Pasien Uji"}))
         .await
         .assert_redirect();
     app.post(&handover)
         .acting_as(&pharmacist)
-        .json(json!({}))
+        .json(json!({"received_by_name": "Pasien Uji"}))
         .await
         .assert_status(409);
     for (product_id, remaining) in [(first.id, 23), (second.id, 24)] {

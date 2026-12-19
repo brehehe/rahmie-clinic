@@ -366,7 +366,7 @@ pub async fn get_pharmacy_report(
         async {
             db::query!(
                 "SELECT COUNT(*)::bigint AS total_orders,
-                        COALESCE(SUM(grand_total), 0)::float8 AS total_revenue,
+                        COALESCE(SUM(grand_total) FILTER (WHERE handover_status IN ('ready_for_pickup', 'handed_over')), 0)::float8 AS total_revenue,
                         COUNT(*) FILTER (WHERE sale_type IN ('direct', 'direct_sale'))::bigint AS direct_count,
                         COUNT(*) FILTER (WHERE sale_type NOT IN ('direct', 'direct_sale'))::bigint AS prescription_count
                  FROM pharmacy_orders

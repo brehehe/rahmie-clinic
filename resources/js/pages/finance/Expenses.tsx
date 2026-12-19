@@ -109,7 +109,8 @@ export default function FinanceExpenses({ expenses, categories, summary, branchN
                 preserveScroll: true,
                 onSuccess: () =>
                     toast.success(action === 'approve' ? 'Biaya operasional disetujui.' : 'Biaya operasional ditolak.'),
-                onError: () => toast.error('Gagal memperbarui status biaya.'),
+                onError: (errors) =>
+                    toast.error('Gagal memperbarui status biaya.', formatValidationErrorSummary(errors)),
             },
         );
     };

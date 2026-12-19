@@ -430,7 +430,7 @@ pub async fn revise_order_items(
                 .map(|line| UpdatePharmacyOrderLine {
                     product_id: line.product_id,
                     qty: line.qty,
-                    unit_price: line.unit_price,
+                    unit_price: None,
                     description: line.description,
                     billing_note: line.billing_detail.map(|detail| detail.note),
                 })

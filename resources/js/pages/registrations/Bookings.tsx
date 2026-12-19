@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Modal } from '@/components/ui/modal';
 import { formatNumber } from '@/lib/formatters';
+import { formatValidationErrorSummary } from '@/lib/validation-id';
 
 interface BookingRow {
     id: string;
@@ -168,8 +169,8 @@ export default function RegistrationsBookings({
                 onSuccess: () => {
                     toast.success('Check-in berhasil', `${booking.patientName} masuk ke antrean poli.`);
                 },
-                onError: () => {
-                    toast.error('Gagal melakukan check-in booking');
+                onError: (errors) => {
+                    toast.error('Gagal melakukan check-in booking', formatValidationErrorSummary(errors));
                 },
                 onFinish: () => setActionId(null),
             },
