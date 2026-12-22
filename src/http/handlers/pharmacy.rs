@@ -2,10 +2,11 @@ use laravel::inertia::{self, Page, props};
 use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::str::Uuid;
+use laravel::validation::invalid;
 
 use crate::actions::pharmacy::{
     UpdatePharmacyOrderInput, UpdatePharmacyOrderLine, get_pharmacy_order_detail, list_pharmacy_orders_data,
-    list_sale_catalog, update_pharmacy_order,
+    list_sale_catalog, revise_pharmacy_order, update_pharmacy_order,
 };
 use crate::actions::pharmacy_pos::{
     DirectSaleInput, DirectSaleLine, create_direct_pharmacy_sale, handover_pharmacy_order,
@@ -351,7 +352,7 @@ pub async fn update_order(
     let mut requested_by_product: std::collections::HashMap<Uuid, i32> = std::collections::HashMap::new();
     for line in &input.items {
         if line.qty <= 0 {
-            return Err(laravel::abort_with(422, "Jumlah produk minimal 1 pcs."));
+            invalid!(items => "Jumlah produk minimal 1 pcs.");
         }
         *requested_by_product.entry(line.product_id).or_insert(0) += line.qty;
     }
@@ -381,14 +382,13 @@ pub async fn update_order(
         let prod_name: String = row.try_get("name").unwrap_or_else(|_| "Produk".to_string());
         let available: i32 = row.try_get("available_stock").unwrap_or(0);
         if req_qty > available {
-            return Err(laravel::abort_with(
-                422,
-                format!("Stok tidak mencukupi untuk {prod_name}: diminta {req_qty} pcs, tersedia {available} pcs."),
-            ));
+            invalid!(
+                items => format!("Stok tidak mencukupi untuk {prod_name}: diminta {req_qty} pcs, tersedia {available} pcs.")
+            );
         }
     }
 
-    let updated = update_pharmacy_order(UpdatePharmacyOrderInput {
+    let update_input = UpdatePharmacyOrderInput {
         order_id: order.id,
         branch_id: order.branch_id,
         actor_id: user.id,
@@ -406,8 +406,12 @@ pub async fn update_order(
                 billing_note: None,
             })
             .collect(),
-    })
-    .await?;
+    };
+    let updated = if order.prescription_id.is_some() {
+        revise_pharmacy_order(update_input, None, false).await?
+    } else {
+        update_pharmacy_order(update_input).await?
+    };
 
     let target = if updated.sale_type == "direct_sale" {
         format!("/pharmacy/direct-sales/{}", updated.id)

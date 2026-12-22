@@ -5,7 +5,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { Money } from '@/components/shared/money';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { DataTable, type ColumnDef } from '@/components/tables/data-table';
-import { formatDateId, formatNumber } from '@/lib/formatters';
+import { formatDateId, formatDateTimeWib, formatNumber } from '@/lib/formatters';
 import { downloadTablePdf } from '@/lib/pdf-export';
 import { ReportToolbar, downloadCsv } from './components/ReportToolbar';
 
@@ -77,7 +77,7 @@ export default function TreatmentsReport({
                 String(r.commissionRate),
                 String(r.commissionAmount),
                 r.status,
-                r.createdAt,
+                formatDateTimeWib(r.createdAt),
             ]),
         );
     };

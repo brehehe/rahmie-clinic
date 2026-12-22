@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { toast } from '@/components/feedback/toast';
 import { Money } from '@/components/shared/money';
 import { downloadCsv } from '@/lib/csv-export';
-import { formatDateId, formatNumber } from '@/lib/formatters';
+import { formatDateId, formatDateTimeWib, formatDateWib, formatNumber } from '@/lib/formatters';
 import { downloadTablePdf } from '@/lib/pdf-export';
 import type { PosCommissionRow, PosInvoiceRow, PosMethodRecapRow, PosProductSalesRow, PosWindowKey } from '../types';
 
@@ -44,7 +44,7 @@ export function PosReportsPanel({
     branchName?: string;
     cashierName?: string;
 }) {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = formatDateWib(new Date().toISOString());
     const [filterCollapsed, setFilterCollapsed] = useState(false);
     const [startDate, setStartDate] = useState(todayStr);
     const [endDate, setEndDate] = useState(todayStr);
@@ -124,7 +124,7 @@ export function PosReportsPanel({
                 if (!includeTreatment && inv.items.every((it) => it.itemType === 'treatment')) return false;
                 if (!includePharmacy && inv.items.every((it) => it.itemType === 'pharmacy')) return false;
                 if (appliedRange) {
-                    const invDate = inv.issuedAt.slice(0, 10);
+                    const invDate = formatDateWib(inv.issuedAt);
                     if (appliedRange.start && invDate < appliedRange.start) return false;
                     if (appliedRange.end && invDate > appliedRange.end) return false;
                 }
@@ -207,7 +207,7 @@ export function PosReportsPanel({
                 ],
                 ...exportRows.map((inv, idx) => [
                     String(idx + 1),
-                    inv.issuedAt,
+                    formatDateTimeWib(inv.issuedAt),
                     inv.invoiceNumber,
                     inv.patientName,
                     String(inv.grandTotal),

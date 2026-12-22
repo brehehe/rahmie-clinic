@@ -212,7 +212,12 @@ pub async fn receive_stock_transfer(transfer_id: Uuid, actor_id: Uuid) -> larave
 }
 
 pub async fn approve_stock_opname(opname_id: Uuid, approver_id: Uuid) -> laravel::Result<StockOpname> {
-    let opname = db::transaction(async |_tx| {
+    let opname = db::transaction(async |tx| {
+        db::query!(tx, "SELECT id FROM stock_opnames WHERE id = {opname_id} FOR UPDATE")
+            .scalar::<Uuid>()
+            .await?
+            .ok_or_else(|| laravel::abort(404))?;
+
         let mut opname = StockOpname::query()
             .filter(StockOpname::id.eq(opname_id))
             .first()
@@ -242,10 +247,39 @@ pub async fn approve_stock_opname(opname_id: Uuid, approver_id: Uuid) -> laravel
                 None => stock_query = stock_query.filter(ProductStock::product_batch_id.is_null()),
             }
             if let Some(mut stock) = stock_query.first().await? {
-                let new_on_hand = (stock.on_hand_qty + item.variance_qty).max(0);
+                let min_allowed = stock.reserved_qty + stock.quarantined_qty;
+                let new_on_hand = (stock.on_hand_qty + item.variance_qty).max(min_allowed);
+                let applied_delta = new_on_hand - stock.on_hand_qty;
                 update!(stock {
                     on_hand_qty: new_on_hand,
                     updated_at: laravel::now(),
+                })
+                .await?;
+
+                if applied_delta != 0 {
+                    create!(StockMovement {
+                        warehouse_id: opname.warehouse_id,
+                        product_id: item.product_id,
+                        product_batch_id: item.product_batch_id,
+                        movement_type: "adjustment",
+                        qty_delta: applied_delta,
+                        balance_after: new_on_hand,
+                        document_number: opname.document_number.clone(),
+                        reference_type: Some("stock_opname".to_string()),
+                        reference_id: Some(opname.id),
+                        actor_id: Some(approver_id),
+                        created_at: laravel::now(),
+                    })
+                    .await?;
+                }
+            } else if item.variance_qty > 0 {
+                create!(ProductStock {
+                    warehouse_id: opname.warehouse_id,
+                    product_id: item.product_id,
+                    product_batch_id: item.product_batch_id,
+                    on_hand_qty: item.variance_qty,
+                    reserved_qty: 0,
+                    quarantined_qty: 0,
                 })
                 .await?;
 
@@ -255,7 +289,7 @@ pub async fn approve_stock_opname(opname_id: Uuid, approver_id: Uuid) -> laravel
                     product_batch_id: item.product_batch_id,
                     movement_type: "adjustment",
                     qty_delta: item.variance_qty,
-                    balance_after: new_on_hand,
+                    balance_after: item.variance_qty,
                     document_number: opname.document_number.clone(),
                     reference_type: Some("stock_opname".to_string()),
                     reference_id: Some(opname.id),
@@ -1261,7 +1295,30 @@ pub async fn create_stock_opname(
 ) -> laravel::Result<StockOpname> {
     let clean_pic = pic_name.trim().to_string();
     if clean_pic.is_empty() || items.is_empty() || items.iter().any(|(_, q)| *q < 0) {
-        return Err(laravel::abort(422));
+        return Err(laravel::abort_with(422, "Nama PIC dan daftar produk opname wajib diisi dengan jumlah fisik >= 0."));
+    }
+    let mut seen_products = std::collections::HashSet::new();
+    for (pid, _) in &items {
+        if !seen_products.insert(*pid) {
+            return Err(laravel::abort_with(422, "Produk yang sama tidak boleh dimasukkan dua kali dalam satu opname."));
+        }
+    }
+    let warehouse_company_id: Uuid = db::query!(
+        "SELECT company_id FROM warehouses WHERE id = {warehouse_id} AND deleted_at IS NULL LIMIT 1"
+    )
+    .scalar()
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
+    let pids: Vec<Uuid> = seen_products.iter().copied().collect();
+    let valid_count: i64 = db::query!(
+        "SELECT COUNT(*)::bigint FROM products
+         WHERE id IN ({...pids}) AND company_id = {warehouse_company_id} AND deleted_at IS NULL"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    if valid_count != pids.len() as i64 {
+        return Err(laravel::abort_with(422, "Terdapat produk yang tidak valid atau sudah dihapus."));
     }
 
     let doc_no =

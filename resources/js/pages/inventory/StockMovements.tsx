@@ -1,4 +1,4 @@
-import { Head, Link, router } from '@inertiajs/react';
+import { Head, router } from '@inertiajs/react';
 import { useState } from 'react';
 import { SelectSearch } from '@/components/forms/select-search';
 import { AppShell } from '@/components/layout/app-shell';
@@ -102,16 +102,8 @@ export default function InventoryStockMovements({
                 title={isIn ? 'Stok Masuk (Stock In)' : 'Stok Keluar (Stock Out)'}
                 description={
                     isIn
-                        ? 'Riwayat seluruh penambahan stok (Penerimaan PO, Transfer Masuk, Opname +, Penyesuaian Masuk).'
-                        : 'Riwayat seluruh pengurangan stok (Penjualan POS, Transfer Keluar, Rusak/Expired, Penyesuaian Keluar).'
-                }
-                actions={
-                    <Link href={`${basePath}/create`}>
-                        <Button type="button">
-                            <Icon name="plus" size={16} />
-                            {isIn ? 'Catat Stok Masuk' : 'Catat Stok Keluar'}
-                        </Button>
-                    </Link>
+                        ? 'Riwayat otomatis seluruh penambahan stok (Penerimaan PO, Transfer Masuk, dan Stock Opname disetujui).'
+                        : 'Riwayat otomatis seluruh pengurangan stok (Penjualan POS/Apotek, Transfer Keluar, dan Stock Opname disetujui).'
                 }
             />
 

@@ -306,7 +306,7 @@ pub async fn get_pharmacy_report(
                             COALESCE(b.name, '-') AS branch_name,
                             po.handover_status,
                             COALESCE(po.grand_total, 0)::float8 AS grand_total,
-                            po.created_at::text AS created_at
+                            to_char(po.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM pharmacy_orders po
                      LEFT JOIN branches b ON b.id = po.branch_id
                      WHERE po.branch_id = {bid}
@@ -324,7 +324,7 @@ pub async fn get_pharmacy_report(
                             COALESCE(b.name, '-') AS branch_name,
                             po.handover_status,
                             COALESCE(po.grand_total, 0)::float8 AS grand_total,
-                            po.created_at::text AS created_at
+                            to_char(po.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM pharmacy_orders po
                      LEFT JOIN branches b ON b.id = po.branch_id
                      WHERE po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
@@ -439,7 +439,7 @@ pub async fn get_treatments_report(
                             COALESCE(c.commission_rate, 0)::float8 AS commission_rate,
                             COALESCE(c.commission_amount, 0)::float8 AS commission_amount,
                             c.status,
-                            c.created_at::text AS created_at
+                            to_char(c.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM commissions c
                      LEFT JOIN users u ON u.id = c.employee_user_id
                      WHERE c.branch_id = {bid}
@@ -460,7 +460,7 @@ pub async fn get_treatments_report(
                             COALESCE(c.commission_rate, 0)::float8 AS commission_rate,
                             COALESCE(c.commission_amount, 0)::float8 AS commission_amount,
                             c.status,
-                            c.created_at::text AS created_at
+                            to_char(c.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM commissions c
                      LEFT JOIN users u ON u.id = c.employee_user_id
                      WHERE c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
@@ -595,8 +595,8 @@ pub async fn get_cashier_report(
                     "SELECT cs.id::text AS id,
                             COALESCE(u.name, '-') AS cashier_name,
                             COALESCE(b.name, '-') AS branch_name,
-                            cs.opened_at::text AS opened_at,
-                            cs.closed_at::text AS closed_at,
+                            to_char(cs.opened_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS opened_at,
+                            to_char(cs.closed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS closed_at,
                             COALESCE(cs.opening_cash, 0)::float8 AS opening_cash,
                             COALESCE(cs.expected_cash, 0)::float8 AS expected_cash,
                             COALESCE(cs.actual_cash, 0)::float8 AS actual_cash,
@@ -619,8 +619,8 @@ pub async fn get_cashier_report(
                     "SELECT cs.id::text AS id,
                             COALESCE(u.name, '-') AS cashier_name,
                             COALESCE(b.name, '-') AS branch_name,
-                            cs.opened_at::text AS opened_at,
-                            cs.closed_at::text AS closed_at,
+                            to_char(cs.opened_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS opened_at,
+                            to_char(cs.closed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS closed_at,
                             COALESCE(cs.opening_cash, 0)::float8 AS opening_cash,
                             COALESCE(cs.expected_cash, 0)::float8 AS expected_cash,
                             COALESCE(cs.actual_cash, 0)::float8 AS actual_cash,
@@ -815,7 +815,8 @@ pub async fn get_finance_report(
                              p.payment_number AS document_number,
                              (CASE WHEN p.is_deposit_topup THEN 'Deposit · ' ELSE 'Kasir · ' END || UPPER(p.payment_method)) AS category,
                              COALESCE(pat.name, 'Pelanggan Walk-in') AS description,
-                             COALESCE(p.amount, 0)::float8 AS amount, p.status, p.paid_at::text AS tx_date
+                             COALESCE(p.amount, 0)::float8 AS amount, p.status,
+                             to_char(p.paid_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS tx_date
                       FROM payments p
                       LEFT JOIN patients pat ON pat.id = p.patient_id
                       WHERE p.branch_id = {bid}
@@ -846,6 +847,18 @@ pub async fn get_finance_report(
                         AND e.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
                       ORDER BY e.recorded_on DESC
                       LIMIT {branch_limit})
+                     UNION ALL
+                     (SELECT oo.id::text AS id, 'Pemasukan' AS entry_type, oo.order_number AS document_number,
+                             'E-Commerce · Online' AS category, oo.customer_name AS description,
+                             COALESCE(oo.grand_total, 0)::float8 AS amount, oo.payment_status AS status,
+                             to_char(COALESCE(oo.updated_at, oo.created_at) AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS tx_date
+                      FROM online_orders oo
+                      WHERE oo.payment_status = 'paid'
+                        AND oo.company_id = (SELECT company_id FROM branches WHERE id = {bid})
+                        AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
+                        AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp
+                      ORDER BY COALESCE(oo.updated_at, oo.created_at) DESC
+                      LIMIT {branch_limit})
                      ORDER BY tx_date DESC
                      LIMIT {limit} OFFSET {offset}"
                 )
@@ -861,7 +874,8 @@ pub async fn get_finance_report(
                              p.payment_number AS document_number,
                              (CASE WHEN p.is_deposit_topup THEN 'Deposit · ' ELSE 'Kasir · ' END || UPPER(p.payment_method)) AS category,
                              COALESCE(pat.name, 'Pelanggan Walk-in') AS description,
-                             COALESCE(p.amount, 0)::float8 AS amount, p.status, p.paid_at::text AS tx_date
+                             COALESCE(p.amount, 0)::float8 AS amount, p.status,
+                             to_char(p.paid_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS tx_date
                       FROM payments p
                       LEFT JOIN patients pat ON pat.id = p.patient_id
                       WHERE p.status = 'succeeded'
@@ -889,6 +903,17 @@ pub async fn get_finance_report(
                         AND e.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
                       ORDER BY e.recorded_on DESC
                       LIMIT {branch_limit})
+                     UNION ALL
+                     (SELECT oo.id::text AS id, 'Pemasukan' AS entry_type, oo.order_number AS document_number,
+                             'E-Commerce · Online' AS category, oo.customer_name AS description,
+                             COALESCE(oo.grand_total, 0)::float8 AS amount, oo.payment_status AS status,
+                             to_char(COALESCE(oo.updated_at, oo.created_at) AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS tx_date
+                      FROM online_orders oo
+                      WHERE oo.payment_status = 'paid'
+                        AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
+                        AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp
+                      ORDER BY COALESCE(oo.updated_at, oo.created_at) DESC
+                      LIMIT {branch_limit})
                      ORDER BY tx_date DESC
                      LIMIT {limit} OFFSET {offset}"
                 )
@@ -907,7 +932,13 @@ pub async fn get_finance_report(
                 (SELECT COUNT(*) FROM expenses
                  WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
                    AND recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
-                   AND recorded_on <= COALESCE({ed}::date, '2999-12-31'::date))"
+                   AND recorded_on <= COALESCE({ed}::date, '2999-12-31'::date))
+                +
+                (SELECT COUNT(*) FROM online_orders oo
+                 WHERE oo.payment_status = 'paid'
+                   AND ({branch_id}::uuid IS NULL OR oo.company_id = (SELECT company_id FROM branches WHERE id = {branch_id}))
+                   AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
+                   AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp)"
         )
         .scalar::<i64>(),
         // In UTC, a Jakarta payment date maps to that date or the preceding date.
@@ -968,12 +999,22 @@ pub async fn get_finance_report(
         .select(),
         async {
             db::query!(
-                "SELECT COALESCE((
-                            SELECT SUM(amount)::float8 FROM incomes
-                            WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
-                              AND recorded_on >= COALESCE({sd}::date, CURRENT_DATE - 30)
-                              AND recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
-                        ), 0) AS other_income,
+                "SELECT (
+                            COALESCE((
+                                SELECT SUM(amount)::float8 FROM incomes
+                                WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
+                                  AND recorded_on >= COALESCE({sd}::date, CURRENT_DATE - 30)
+                                  AND recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
+                            ), 0)
+                            +
+                            COALESCE((
+                                SELECT SUM(oo.grand_total)::float8 FROM online_orders oo
+                                WHERE oo.payment_status = 'paid'
+                                  AND ({branch_id}::uuid IS NULL OR oo.company_id = (SELECT company_id FROM branches WHERE id = {branch_id}))
+                                  AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
+                                  AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp
+                            ), 0)
+                        ) AS other_income,
                         COALESCE((
                             SELECT SUM(amount)::float8 FROM expenses
                             WHERE status = 'approved'
@@ -998,6 +1039,15 @@ pub async fn get_finance_report(
                      WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
                        AND recorded_on >= COALESCE({sd}::date, CURRENT_DATE - 30)
                        AND recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
+                     UNION ALL
+                     SELECT (COALESCE(oo.updated_at, oo.created_at) AT TIME ZONE 'Asia/Jakarta')::date::text AS tx_day,
+                            COALESCE(oo.grand_total, 0)::float8 AS inc_amt,
+                            0::float8 AS exp_amt
+                     FROM online_orders oo
+                     WHERE oo.payment_status = 'paid'
+                       AND ({branch_id}::uuid IS NULL OR oo.company_id = (SELECT company_id FROM branches WHERE id = {branch_id}))
+                       AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
+                       AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp
                      UNION ALL
                      SELECT recorded_on::text AS tx_day, 0::float8 AS inc_amt, amount::float8 AS exp_amt
                      FROM expenses
@@ -1229,7 +1279,7 @@ pub async fn get_visits_report(
                             COALESCE(p.patient_code, '-') AS patient_code,
                             COALESCE(b.name, '-') AS branch_name,
                             v.purpose AS visit_type, v.poli_name, v.status,
-                            v.created_at::text AS created_at
+                            to_char(v.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM visits v
                      LEFT JOIN patients p ON p.id = v.patient_id
                      LEFT JOIN branches b ON b.id = v.branch_id
@@ -1248,7 +1298,7 @@ pub async fn get_visits_report(
                             COALESCE(p.patient_code, '-') AS patient_code,
                             COALESCE(b.name, '-') AS branch_name,
                             v.purpose AS visit_type, v.poli_name, v.status,
-                            v.created_at::text AS created_at
+                            to_char(v.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM visits v
                      LEFT JOIN patients p ON p.id = v.patient_id
                      LEFT JOIN branches b ON b.id = v.branch_id
@@ -1487,7 +1537,7 @@ pub async fn get_pharmacy_detail_report(
                             poi.qty,
                             COALESCE(poi.unit_price_snapshot, 0)::float8 AS unit_price,
                             COALESCE(poi.subtotal, 0)::float8 AS subtotal,
-                            po.created_at::text AS created_at
+                            to_char(po.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM pharmacy_order_items poi
                      INNER JOIN pharmacy_orders po ON po.id = poi.pharmacy_order_id
                      WHERE po.branch_id = {bid}
@@ -1506,7 +1556,7 @@ pub async fn get_pharmacy_detail_report(
                             poi.qty,
                             COALESCE(poi.unit_price_snapshot, 0)::float8 AS unit_price,
                             COALESCE(poi.subtotal, 0)::float8 AS subtotal,
-                            po.created_at::text AS created_at
+                            to_char(po.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM pharmacy_order_items poi
                      INNER JOIN pharmacy_orders po ON po.id = poi.pharmacy_order_id
                      WHERE po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
@@ -1590,7 +1640,7 @@ pub async fn get_treatments_detail_report(
                             COALESCE(ex.name, doc.name, '-') AS executor_name,
                             COALESCE(toi.subtotal, 0)::float8 AS price,
                             toi.status,
-                            tord.created_at::text AS created_at
+                            to_char(tord.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM treatment_order_items toi
                      INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
                      LEFT JOIN patients p ON p.id = tord.patient_id
@@ -1620,7 +1670,7 @@ pub async fn get_treatments_detail_report(
                             COALESCE(ex.name, doc.name, '-') AS executor_name,
                             COALESCE(toi.subtotal, 0)::float8 AS price,
                             toi.status,
-                            tord.created_at::text AS created_at
+                            to_char(tord.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM treatment_order_items toi
                      INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
                      LEFT JOIN patients p ON p.id = tord.patient_id
@@ -1727,7 +1777,7 @@ pub async fn get_mutations_detail_report(
                             COALESCE(p.sku, '-') AS sku,
                             COALESCE(p.name, '-') AS product_name,
                             sm.movement_type, sm.qty_delta, sm.balance_after,
-                            sm.created_at::text AS created_at
+                            to_char(sm.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM stock_movements sm
                      LEFT JOIN warehouses w ON w.id = sm.warehouse_id
                      LEFT JOIN products p ON p.id = sm.product_id
@@ -1748,7 +1798,7 @@ pub async fn get_mutations_detail_report(
                             COALESCE(p.sku, '-') AS sku,
                             COALESCE(p.name, '-') AS product_name,
                             sm.movement_type, sm.qty_delta, sm.balance_after,
-                            sm.created_at::text AS created_at
+                            to_char(sm.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
                      FROM stock_movements sm
                      LEFT JOIN warehouses w ON w.id = sm.warehouse_id
                      LEFT JOIN products p ON p.id = sm.product_id
@@ -1840,12 +1890,40 @@ pub async fn get_payroll_report(
     let (rows, total_count) = tokio::join!(
         async {
             db::query!(
-                "WITH paged_emp AS (
+                "WITH roster AS (
                      SELECT e.id, e.employee_code, e.name, e.branch_id, e.department_id, e.user_id
                      FROM employees e
                      WHERE e.deleted_at IS NULL
                        AND ({branch_id}::uuid IS NULL OR e.branch_id = {branch_id})
-                     ORDER BY e.name ASC, e.id ASC
+                     UNION ALL
+                     SELECT u.id,
+                            COALESCE(NULLIF(u.username, ''), 'USR') AS employee_code,
+                            u.name,
+                            COALESCE(u.default_branch_id, (
+                                SELECT c2.branch_id FROM commissions c2
+                                WHERE c2.employee_user_id = u.id
+                                ORDER BY c2.created_at DESC LIMIT 1
+                            )) AS branch_id,
+                            NULL::uuid AS department_id,
+                            u.id AS user_id
+                     FROM users u
+                     WHERE u.deleted_at IS NULL
+                       AND NOT EXISTS (
+                           SELECT 1 FROM employees e2
+                           WHERE e2.user_id = u.id AND e2.deleted_at IS NULL
+                       )
+                       AND EXISTS (
+                           SELECT 1 FROM commissions c
+                           WHERE c.employee_user_id = u.id
+                             AND ({branch_id}::uuid IS NULL OR c.branch_id = {branch_id})
+                             AND c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                             AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                       )
+                 ),
+                 paged_emp AS (
+                     SELECT id, employee_code, name, branch_id, department_id, user_id
+                     FROM roster
+                     ORDER BY name ASC, id ASC
                      LIMIT {limit} OFFSET {offset}
                  ),
                  comm_agg AS (
@@ -1862,7 +1940,7 @@ pub async fn get_payroll_report(
                  )
                  SELECT pe.id::text AS id, pe.employee_code, pe.name,
                         COALESCE(b.name, '-') AS branch_name,
-                        COALESCE(d.name, '-') AS department_name,
+                        COALESCE(d.name, 'Dokter / Staf') AS department_name,
                         COALESCE(ca.commission_count, 0)::bigint AS commission_count,
                         COALESCE(ca.earned_commission, 0)::float8 AS earned_commission,
                         COALESCE(ca.paid_commission, 0)::float8 AS paid_commission
@@ -1878,9 +1956,25 @@ pub async fn get_payroll_report(
         },
         async {
             db::query!(
-                "SELECT COUNT(*)::bigint FROM employees e
-                 WHERE e.deleted_at IS NULL
-                   AND ({branch_id}::uuid IS NULL OR e.branch_id = {branch_id})"
+                "SELECT (
+                    (SELECT COUNT(*) FROM employees e
+                     WHERE e.deleted_at IS NULL
+                       AND ({branch_id}::uuid IS NULL OR e.branch_id = {branch_id}))
+                    +
+                    (SELECT COUNT(*) FROM users u
+                     WHERE u.deleted_at IS NULL
+                       AND NOT EXISTS (
+                           SELECT 1 FROM employees e2
+                           WHERE e2.user_id = u.id AND e2.deleted_at IS NULL
+                       )
+                       AND EXISTS (
+                           SELECT 1 FROM commissions c
+                           WHERE c.employee_user_id = u.id
+                             AND ({branch_id}::uuid IS NULL OR c.branch_id = {branch_id})
+                             AND c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                             AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                       ))
+                 )::bigint"
             )
             .scalar::<i64>()
             .await
@@ -2028,7 +2122,13 @@ pub async fn get_incomes_report(
                         (SELECT COUNT(*) FROM incomes i
                          WHERE i.branch_id = {bid}
                            AND i.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
-                           AND i.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date))"
+                           AND i.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date))
+                        +
+                        (SELECT COUNT(*) FROM online_orders oo
+                         WHERE oo.payment_status = 'paid'
+                           AND oo.company_id = (SELECT company_id FROM branches WHERE id = {bid})
+                           AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
+                           AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp)"
             )
             .scalar::<i64>()
             .await
@@ -2042,7 +2142,12 @@ pub async fn get_incomes_report(
                         +
                         (SELECT COUNT(*) FROM incomes i
                          WHERE i.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
-                           AND i.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date))"
+                           AND i.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date))
+                        +
+                        (SELECT COUNT(*) FROM online_orders oo
+                         WHERE oo.payment_status = 'paid'
+                           AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
+                           AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp)"
             )
             .scalar::<i64>()
             .await
@@ -2053,7 +2158,7 @@ pub async fn get_incomes_report(
     let rows = if offset < total_count {
         db::query!(
             "WITH page_keys AS MATERIALIZED (
-                (SELECT p.id, p.paid_at AS sort_date, TRUE AS is_payment
+                (SELECT p.id, p.paid_at AS sort_date, 1 AS src_kind
                 FROM payments p
                 WHERE ({branch_id}::uuid IS NULL OR p.branch_id = {branch_id})
                   AND p.status = 'succeeded'
@@ -2061,28 +2166,53 @@ pub async fn get_incomes_report(
                   AND p.paid_at <= {pay_end}::timestamp
                 ORDER BY p.paid_at DESC, p.id DESC)
                 UNION ALL
-                (SELECT i.id, i.recorded_on::timestamp AS sort_date, FALSE
+                (SELECT i.id, i.recorded_on::timestamp AS sort_date, 2 AS src_kind
                 FROM incomes i
                 WHERE ({branch_id}::uuid IS NULL OR i.branch_id = {branch_id})
                   AND i.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
                   AND i.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
                 ORDER BY sort_date DESC, i.id DESC)
-                ORDER BY sort_date DESC, id DESC, is_payment DESC
+                UNION ALL
+                (SELECT oo.id, COALESCE(oo.updated_at, oo.created_at) AS sort_date, 3 AS src_kind
+                FROM online_orders oo
+                WHERE oo.payment_status = 'paid'
+                  AND ({branch_id}::uuid IS NULL OR oo.company_id = (SELECT company_id FROM branches WHERE id = {branch_id}))
+                  AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
+                  AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp
+                ORDER BY sort_date DESC, oo.id DESC)
+                ORDER BY sort_date DESC, id DESC, src_kind ASC
                 LIMIT {limit} OFFSET {offset}
             )
             SELECT k.id::text AS id,
-                   CASE WHEN k.is_payment THEN 'Pembayaran Kasir' ELSE 'Pemasukan Lain' END AS source_label,
-                   COALESCE(p.payment_number, i.invoice_number) AS document_number,
-                   CASE WHEN k.is_payment THEN UPPER(p.payment_method) ELSE COALESCE(ic.name, 'Umum') END AS category,
-                   CASE WHEN k.is_payment THEN COALESCE(pat.name, 'Walk-in') ELSE i.title END AS description,
-                   COALESCE(p.amount, i.amount, 0)::float8 AS amount,
-                   COALESCE(p.paid_at::text, i.recorded_on::text) AS tx_date
+                   CASE k.src_kind
+                       WHEN 1 THEN 'Pembayaran Kasir'
+                       WHEN 3 THEN 'E-Commerce'
+                       ELSE 'Pemasukan Lain'
+                   END AS source_label,
+                   COALESCE(p.payment_number, oo.order_number, i.invoice_number) AS document_number,
+                   CASE k.src_kind
+                       WHEN 1 THEN UPPER(p.payment_method)
+                       WHEN 3 THEN 'E-Commerce · Online'
+                       ELSE COALESCE(ic.name, 'Umum')
+                   END AS category,
+                   CASE k.src_kind
+                       WHEN 1 THEN COALESCE(pat.name, 'Walk-in')
+                       WHEN 3 THEN oo.customer_name
+                       ELSE i.title
+                   END AS description,
+                   COALESCE(p.amount, oo.grand_total, i.amount, 0)::float8 AS amount,
+                   COALESCE(
+                       to_char(p.paid_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00'),
+                       to_char(COALESCE(oo.updated_at, oo.created_at) AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00'),
+                       i.recorded_on::text
+                   ) AS tx_date
             FROM page_keys k
-            LEFT JOIN payments p ON k.is_payment AND p.id = k.id
-            LEFT JOIN incomes i ON NOT k.is_payment AND i.id = k.id
+            LEFT JOIN payments p ON k.src_kind = 1 AND p.id = k.id
+            LEFT JOIN incomes i ON k.src_kind = 2 AND i.id = k.id
+            LEFT JOIN online_orders oo ON k.src_kind = 3 AND oo.id = k.id
             LEFT JOIN patients pat ON pat.id = p.patient_id
             LEFT JOIN income_categories ic ON ic.id = i.category_id
-            ORDER BY k.sort_date DESC, k.id DESC, k.is_payment DESC"
+            ORDER BY k.sort_date DESC, k.id DESC, k.src_kind ASC"
         )
         .select_as::<IncomeReportRow>()
         .await?
@@ -2135,7 +2265,7 @@ pub async fn get_transactions_report(
                         COALESCE(inv.grand_total, 0)::float8 AS grand_total,
                         COALESCE(inv.paid_amount, 0)::float8 AS paid_amount,
                         GREATEST(COALESCE(inv.grand_total, 0) - COALESCE(inv.paid_amount, 0), 0)::float8 AS balance_due,
-                        inv.issued_at::text AS issued_at
+                        to_char(inv.issued_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS issued_at
                  FROM invoices inv
                  LEFT JOIN patients p ON p.id = inv.patient_id
                  LEFT JOIN branches b ON b.id = inv.branch_id
@@ -2160,7 +2290,7 @@ pub async fn get_transactions_report(
                         COALESCE(inv.grand_total, 0)::float8 AS grand_total,
                         COALESCE(inv.paid_amount, 0)::float8 AS paid_amount,
                         GREATEST(COALESCE(inv.grand_total, 0) - COALESCE(inv.paid_amount, 0), 0)::float8 AS balance_due,
-                        inv.issued_at::text AS issued_at
+                        to_char(inv.issued_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS issued_at
                  FROM invoices inv
                  LEFT JOIN patients p ON p.id = inv.patient_id
                  LEFT JOIN branches b ON b.id = inv.branch_id
@@ -2188,7 +2318,7 @@ pub async fn get_transactions_report(
                         COALESCE(inv.grand_total, 0)::float8 AS grand_total,
                         COALESCE(inv.paid_amount, 0)::float8 AS paid_amount,
                         GREATEST(COALESCE(inv.grand_total, 0) - COALESCE(inv.paid_amount, 0), 0)::float8 AS balance_due,
-                        inv.issued_at::text AS issued_at
+                        to_char(inv.issued_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS issued_at
                  FROM invoices inv
                  LEFT JOIN patients p ON p.id = inv.patient_id
                  LEFT JOIN branches b ON b.id = inv.branch_id
@@ -2213,7 +2343,7 @@ pub async fn get_transactions_report(
                         COALESCE(inv.grand_total, 0)::float8 AS grand_total,
                         COALESCE(inv.paid_amount, 0)::float8 AS paid_amount,
                         GREATEST(COALESCE(inv.grand_total, 0) - COALESCE(inv.paid_amount, 0), 0)::float8 AS balance_due,
-                        inv.issued_at::text AS issued_at
+                        to_char(inv.issued_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS issued_at
                  FROM invoices inv
                  LEFT JOIN patients p ON p.id = inv.patient_id
                  LEFT JOIN branches b ON b.id = inv.branch_id

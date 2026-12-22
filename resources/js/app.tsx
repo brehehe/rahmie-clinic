@@ -103,6 +103,12 @@ if (typeof document !== 'undefined') {
     });
 }
 
+if (typeof window !== 'undefined') {
+    window.addEventListener('vite:preloadError', () => {
+        window.location.reload();
+    });
+}
+
 void createInertiaApp({
     serverHead: true,
     progress: {

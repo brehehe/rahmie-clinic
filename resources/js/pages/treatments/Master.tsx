@@ -17,9 +17,12 @@ interface MasterTreatmentRow {
     id: string;
     code: string;
     name: string;
+    categoryId: string | null;
     categoryName: string;
     serviceType: string;
     basePrice: number;
+    commissionRate: number;
+    recommendationRate: number;
     durationMinutes: number;
     requiresDoctor: boolean;
     isActive: boolean;
@@ -37,6 +40,7 @@ interface MasterProps {
 }
 
 const SERVICE_TYPE_OPTIONS: SelectSearchOption[] = [
+    { value: 'consultation', label: 'Konsultasi Dokter' },
     { value: 'facial', label: 'Facial & Perawatan Kulit' },
     { value: 'aesthetic', label: 'Tindakan Estetika Medis' },
     { value: 'laser', label: 'Laser & Alat Medis' },
@@ -45,6 +49,7 @@ const SERVICE_TYPE_OPTIONS: SelectSearchOption[] = [
 
 export default function TreatmentsMaster({ treatments, categories, filters }: MasterProps) {
     const [showCreateModal, setShowCreateModal] = useState(false);
+    const [editingItem, setEditingItem] = useState<MasterTreatmentRow | null>(null);
     const [search, setSearch] = useState(filters.search ?? '');
     const [categoryId, setCategoryId] = useState(filters.categoryId ?? 'all');
 
@@ -54,9 +59,38 @@ export default function TreatmentsMaster({ treatments, categories, filters }: Ma
         category_id: categories[0]?.id ?? '',
         service_type: 'facial',
         base_price: 150000,
+        commission_rate: 5,
+        recommendation_rate: 0,
         duration_minutes: 45,
         requires_doctor: false,
     });
+
+    const editForm = useForm({
+        name: '',
+        category_id: '',
+        service_type: 'facial',
+        base_price: 150000,
+        commission_rate: 5,
+        recommendation_rate: 0,
+        duration_minutes: 45,
+        requires_doctor: false,
+        is_active: true,
+    });
+
+    const openEditModal = (row: MasterTreatmentRow) => {
+        setEditingItem(row);
+        editForm.setData({
+            name: row.name,
+            category_id: row.categoryId ?? '',
+            service_type: row.serviceType || 'facial',
+            base_price: row.basePrice,
+            commission_rate: row.commissionRate,
+            recommendation_rate: row.recommendationRate,
+            duration_minutes: row.durationMinutes,
+            requires_doctor: row.requiresDoctor,
+            is_active: row.isActive,
+        });
+    };
 
     const categoryFilterOptions: SelectSearchOption[] = useMemo(
         () => [{ value: 'all', label: 'Semua Kategori' }, ...categories.map((c) => ({ value: c.id, label: c.name }))],
@@ -95,6 +129,20 @@ export default function TreatmentsMaster({ treatments, categories, filters }: Ma
         });
     };
 
+    const handleUpdate = (e: FormEvent) => {
+        e.preventDefault();
+        if (!editingItem) return;
+        editForm.post(`/treatments/master/${editingItem.id}/update`, {
+            onSuccess: () => {
+                setEditingItem(null);
+                toast.success('Tindakan diperbarui', 'Tarif layanan dan persentase komisi berhasil disimpan.');
+            },
+            onError: () => {
+                toast.error('Gagal memperbarui tindakan', 'Periksa kembali tarif, durasi, dan persentase komisi.');
+            },
+        });
+    };
+
     const columns: ColumnDef<MasterTreatmentRow>[] = [
         {
             key: 'code',
@@ -111,6 +159,16 @@ export default function TreatmentsMaster({ treatments, categories, filters }: Ma
             render: (t) => <span className="font-semibold tabular-nums">{formatRupiah(t.basePrice)}</span>,
         },
         {
+            key: 'commissionRate',
+            header: 'Komisi Dokter / Rek.',
+            align: 'right',
+            render: (t) => (
+                <span className="text-xs tabular-nums">
+                    {t.commissionRate}% / {t.recommendationRate}%
+                </span>
+            ),
+        },
+        {
             key: 'requiresDoctor',
             header: 'Pelaksana',
             render: (t) => (
@@ -118,6 +176,16 @@ export default function TreatmentsMaster({ treatments, categories, filters }: Ma
                     label={t.requiresDoctor ? 'Wajib Dokter' : 'Dokter / Therapist'}
                     tone={t.requiresDoctor ? 'warning' : 'info'}
                 />
+            ),
+        },
+        {
+            key: 'actions',
+            header: 'Aksi',
+            align: 'right',
+            render: (t) => (
+                <Button type="button" size="sm" variant="outline" onClick={() => openEditModal(t)}>
+                    Atur Tarif & Komisi
+                </Button>
             ),
         },
     ];
@@ -228,6 +296,18 @@ export default function TreatmentsMaster({ treatments, categories, filters }: Ma
                         onChange={(v) => form.setData('duration_minutes', Number(v) || 30)}
                         required
                     />
+                    <TextField
+                        name="commission_rate"
+                        label="Komisi Dokter / Pelaksana (%)"
+                        value={String(form.data.commission_rate)}
+                        onChange={(v) => form.setData('commission_rate', Number(v) || 0)}
+                    />
+                    <TextField
+                        name="recommendation_rate"
+                        label="Komisi Rekomendasi (%)"
+                        value={String(form.data.recommendation_rate)}
+                        onChange={(v) => form.setData('recommendation_rate', Number(v) || 0)}
+                    />
                     <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm md:col-span-2">
                         <input
                             type="checkbox"
@@ -242,6 +322,90 @@ export default function TreatmentsMaster({ treatments, categories, filters }: Ma
                             submitLabel="Simpan Tindakan"
                             submitting={form.processing}
                             onCancel={() => setShowCreateModal(false)}
+                        />
+                    </div>
+                </form>
+            </Modal>
+
+            <Modal
+                open={editingItem !== null}
+                onClose={() => setEditingItem(null)}
+                title={editingItem ? `Atur Tarif & Komisi — ${editingItem.code}` : 'Edit Tindakan'}
+                size="lg"
+            >
+                <form onSubmit={handleUpdate} className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <TextField
+                        name="edit_name"
+                        label="Nama Tindakan"
+                        value={editForm.data.name}
+                        onChange={(v) => editForm.setData('name', v)}
+                        required
+                        error={editForm.errors.name}
+                    />
+                    <SelectSearch
+                        id="edit_category_id"
+                        label="Kategori"
+                        value={editForm.data.category_id}
+                        onChange={(v) => editForm.setData('category_id', v)}
+                        options={categoryOptions}
+                        emptyOptionLabel="— Umum —"
+                    />
+                    <SelectSearch
+                        id="edit_service_type"
+                        label="Tipe Layanan"
+                        value={editForm.data.service_type}
+                        onChange={(v) => editForm.setData('service_type', v)}
+                        options={SERVICE_TYPE_OPTIONS}
+                    />
+                    <TextField
+                        name="edit_base_price"
+                        label="Tarif Dasar (Rp)"
+                        value={formatThousandsId(editForm.data.base_price)}
+                        onChange={(v) => editForm.setData('base_price', parseDigitsId(v))}
+                        required
+                    />
+                    <TextField
+                        name="edit_duration_minutes"
+                        label="Durasi (Menit)"
+                        value={String(editForm.data.duration_minutes)}
+                        onChange={(v) => editForm.setData('duration_minutes', Number(v) || 30)}
+                        required
+                    />
+                    <TextField
+                        name="edit_commission_rate"
+                        label="Komisi Dokter / Pelaksana (%)"
+                        value={String(editForm.data.commission_rate)}
+                        onChange={(v) => editForm.setData('commission_rate', Number(v) || 0)}
+                    />
+                    <TextField
+                        name="edit_recommendation_rate"
+                        label="Komisi Rekomendasi (%)"
+                        value={String(editForm.data.recommendation_rate)}
+                        onChange={(v) => editForm.setData('recommendation_rate', Number(v) || 0)}
+                    />
+                    <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm">
+                        <input
+                            type="checkbox"
+                            checked={editForm.data.requires_doctor}
+                            onChange={(e) => editForm.setData('requires_doctor', e.target.checked)}
+                            className="h-4 w-4 accent-[var(--color-primary)]"
+                        />
+                        <span>Wajib dikerjakan oleh Dokter</span>
+                    </label>
+                    <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm">
+                        <input
+                            type="checkbox"
+                            checked={editForm.data.is_active}
+                            onChange={(e) => editForm.setData('is_active', e.target.checked)}
+                            className="h-4 w-4 accent-[var(--color-primary)]"
+                        />
+                        <span>Layanan Aktif</span>
+                    </label>
+                    <div className="md:col-span-2">
+                        <FormActions
+                            submitLabel="Simpan Perubahan"
+                            submitting={editForm.processing}
+                            onCancel={() => setEditingItem(null)}
                         />
                     </div>
                 </form>

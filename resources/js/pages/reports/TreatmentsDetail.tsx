@@ -4,7 +4,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { Money } from '@/components/shared/money';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { DataTable, type ColumnDef } from '@/components/tables/data-table';
-import { formatDateId } from '@/lib/formatters';
+import { formatDateId, formatDateTimeWib } from '@/lib/formatters';
 import { downloadTablePdf } from '@/lib/pdf-export';
 import { ReportToolbar, downloadCsv } from './components/ReportToolbar';
 
@@ -104,7 +104,7 @@ export default function TreatmentsDetailReport({
                             r.executorName,
                             String(r.price),
                             r.status,
-                            r.createdAt,
+                            formatDateTimeWib(r.createdAt),
                         ]),
                     )
                 }

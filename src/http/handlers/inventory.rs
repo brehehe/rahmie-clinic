@@ -11,7 +11,7 @@ use crate::actions::inventory::{
     get_purchase_detail, get_receipt_detail, get_supplier_detail, get_transfer_detail, list_mutations_data,
     list_opnames_data, list_products_and_categories, list_purchases_data, list_receipts_data, list_receivable_pos_data,
     list_stock_movements_filtered, list_stocks_workspace, list_suppliers_data, receive_purchase_order,
-    receive_stock_transfer, record_manual_stock_movement, reject_goods_receipt, submit_purchase_order,
+    receive_stock_transfer, reject_goods_receipt, submit_purchase_order,
     update_inventory_product, update_inventory_supplier, update_product_prices_only, update_purchase_order,
 };
 use crate::actions::rbac::{require_permission, require_warehouse_access, warehouse_ids_for_user};
@@ -548,32 +548,17 @@ pub async fn stock_in(
     ))
 }
 
-pub async fn create_stock_in(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    require_permission(user.id, "inventory.adjust").await?;
-    let allowed = warehouse_ids_for_user(user.id, None).await?;
-    let (_, warehouses, products) = list_stock_movements_filtered(&allowed, "in", None, None).await?;
-    Ok(inertia::render(
-        "inventory/StockAdjustmentCreate",
-        props! { direction => "in", warehouses, products },
-    ))
+pub async fn create_stock_in(Authenticated(_user): Authenticated<User>) -> laravel::Result<Redirect> {
+    Ok(Redirect::to("/inventory/stock-in"))
 }
 
 pub async fn store_stock_in(
-    Authenticated(user): Authenticated<User>,
-    Valid(input): Valid<StoreManualMovementForm>,
+    Authenticated(_user): Authenticated<User>,
 ) -> laravel::Result<Redirect> {
-    require_permission(user.id, "inventory.adjust").await?;
-    require_warehouse_access(user.id, input.warehouse_id).await?;
-    record_manual_stock_movement(
-        input.warehouse_id,
-        input.product_id,
-        "in",
-        input.qty,
-        input.movement_type.unwrap_or_else(|| "adjustment_in".to_string()),
-        user.id,
-    )
-    .await?;
-    Ok(Redirect::to("/inventory/stock-in"))
+    Err(laravel::abort_with(
+        403,
+        "Input manual stok masuk dinonaktifkan. Gunakan Penerimaan PO, Mutasi Gudang, atau Stock Opname.",
+    ))
 }
 
 pub async fn stock_out(
@@ -598,32 +583,17 @@ pub async fn stock_out(
     ))
 }
 
-pub async fn create_stock_out(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    require_permission(user.id, "inventory.adjust").await?;
-    let allowed = warehouse_ids_for_user(user.id, None).await?;
-    let (_, warehouses, products) = list_stock_movements_filtered(&allowed, "out", None, None).await?;
-    Ok(inertia::render(
-        "inventory/StockAdjustmentCreate",
-        props! { direction => "out", warehouses, products },
-    ))
+pub async fn create_stock_out(Authenticated(_user): Authenticated<User>) -> laravel::Result<Redirect> {
+    Ok(Redirect::to("/inventory/stock-out"))
 }
 
 pub async fn store_stock_out(
-    Authenticated(user): Authenticated<User>,
-    Valid(input): Valid<StoreManualMovementForm>,
+    Authenticated(_user): Authenticated<User>,
 ) -> laravel::Result<Redirect> {
-    require_permission(user.id, "inventory.adjust").await?;
-    require_warehouse_access(user.id, input.warehouse_id).await?;
-    record_manual_stock_movement(
-        input.warehouse_id,
-        input.product_id,
-        "out",
-        input.qty,
-        input.movement_type.unwrap_or_else(|| "adjustment_out".to_string()),
-        user.id,
-    )
-    .await?;
-    Ok(Redirect::to("/inventory/stock-out"))
+    Err(laravel::abort_with(
+        403,
+        "Input manual stok keluar dinonaktifkan. Gunakan Penjualan POS/Apotek, Mutasi Gudang, atau Stock Opname.",
+    ))
 }
 
 pub async fn store_product(

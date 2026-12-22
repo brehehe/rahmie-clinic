@@ -2,6 +2,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::str::Uuid;
+use laravel::validation::invalid;
 
 use crate::actions::finance::{
     create_expense_record, create_income_record, list_expenses_data, list_incomes_data, update_expense_status,
@@ -19,7 +20,7 @@ pub struct FinanceFilters {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct StoreIncomeForm {
-    pub category_id: Option<Uuid>,
+    pub category_id: Option<String>,
     #[validate(required, max_length(255))]
     pub title: String,
     #[validate(required, max_length(20))]
@@ -31,12 +32,22 @@ pub struct StoreIncomeForm {
 #[laravel::input]
 #[validate(authenticated)]
 pub struct StoreExpenseForm {
-    pub category_id: Option<Uuid>,
+    pub category_id: Option<String>,
     #[validate(required, max_length(255))]
     pub title: String,
     #[validate(required, max_length(20))]
     pub recorded_on: String,
     pub amount: Decimal,
+}
+
+fn parse_optional_category_id(raw: Option<&str>) -> laravel::Result<Option<Uuid>> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let Ok(id) = Uuid::parse_str(trimmed) else {
+        invalid!(category_id => "Kategori tidak valid.");
+    };
+    Ok(Some(id))
 }
 
 fn active_branch_for_user(session: &Session, user: &User) -> Option<Uuid> {
@@ -100,10 +111,11 @@ pub async fn store_income(
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
+    let category_id = parse_optional_category_id(input.category_id.as_deref())?;
     create_income_record(
         branch,
         user.id,
-        input.category_id,
+        category_id,
         input.title,
         input.recorded_on,
         input.amount,
@@ -170,10 +182,11 @@ pub async fn store_expense(
         .await?
         .ok_or_else(|| laravel::abort(404))?;
 
+    let category_id = parse_optional_category_id(input.category_id.as_deref())?;
     create_expense_record(
         branch,
         user.id,
-        input.category_id,
+        category_id,
         input.title,
         input.recorded_on,
         input.amount,

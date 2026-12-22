@@ -10,6 +10,7 @@ import { Money } from '@/components/shared/money';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { formatRupiah } from '@/lib/formatters';
+import { formatValidationErrorSummary } from '@/lib/validation-id';
 import { CompoundFulfillmentForm } from './CompoundFulfillmentForm';
 import type { DirectSaleCatalogData, PharmacyOrderDetailData } from './types';
 import { VisitBillingPanel } from './VisitBillingPanel';
@@ -66,10 +67,25 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
         [catalog.recommenders],
     );
 
-    const productPriceMap = useMemo(
-        () => new Map(catalog.products.map((p) => [p.id, p.sellPrice])),
+    const productMap = useMemo(
+        () => new Map(catalog.products.map((p) => [p.id, p])),
         [catalog.products],
     );
+
+    const prescribedQtyByProduct = useMemo(() => {
+        const map = new Map<string, number>();
+        if (!order.prescriptionItems || order.prescriptionItems.length === 0) return map;
+        const rxById = new Map(order.prescriptionItems.map((rx) => [rx.id, rx]));
+        for (const item of order.items) {
+            if (item.productId && item.prescriptionItemId) {
+                const rx = rxById.get(item.prescriptionItemId);
+                if (rx && !rx.isCompounded) {
+                    map.set(item.productId, (map.get(item.productId) ?? 0) + rx.qty);
+                }
+            }
+        }
+        return map;
+    }, [order.items, order.prescriptionItems]);
 
     const subtotal = useMemo(
         () =>
@@ -110,6 +126,29 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
         for (const l of lines) {
             qtyByProd.set(l.product_id, (qtyByProd.get(l.product_id) ?? 0) + Math.max(1, Number(l.qty) || 1));
         }
+        if (order.prescriptionItems && order.prescriptionItems.length > 0) {
+            const rxById = new Map(order.prescriptionItems.map((rx) => [rx.id, rx]));
+            const prescribedByProd = new Map<string, number>();
+            for (const item of order.items) {
+                if (item.productId && item.prescriptionItemId) {
+                    const rx = rxById.get(item.prescriptionItemId);
+                    if (rx && !rx.isCompounded) {
+                        prescribedByProd.set(item.productId, (prescribedByProd.get(item.productId) ?? 0) + rx.qty);
+                    }
+                }
+            }
+            for (const [pid, reqQty] of qtyByProd.entries()) {
+                const maxQty = prescribedByProd.get(pid);
+                if (maxQty !== undefined && reqQty > maxQty) {
+                    const prodName = catalog.products.find((p) => p.id === pid)?.name ?? 'Produk resep';
+                    toast.error(
+                        'Melebihi resep dokter',
+                        `Jumlah ${prodName} (${reqQty} pcs) tidak boleh melebihi resep dokter (${maxQty} pcs) tanpa persetujuan dokter.`,
+                    );
+                    return;
+                }
+            }
+        }
         for (const [pid, reqQty] of qtyByProd.entries()) {
             const prod = catalog.products.find((p) => p.id === pid);
             if (prod && reqQty > prod.availableStock) {
@@ -138,8 +177,8 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                 onSuccess: () => {
                     toast.success('Order diperbarui', 'Item dan tagihan invoice kasir ikut diperbarui.');
                 },
-                onError: () => {
-                    toast.error('Gagal menyimpan', 'Periksa kembali data order atau status pembayaran.');
+                onError: (errors) => {
+                    toast.error('Gagal menyimpan perubahan order', formatValidationErrorSummary(errors));
                 },
                 onFinish: () => setIsSubmitting(false),
             },
@@ -227,6 +266,11 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                                 </div>
                             ))}
                             {lines.map((line, index) => {
+                                const prod = productMap.get(line.product_id);
+                                const prescribedMax = prescribedQtyByProduct.get(line.product_id);
+                                const exceedsPrescription =
+                                    prescribedMax !== undefined && line.qty > prescribedMax;
+                                const exceedsStock = prod !== undefined && line.qty > prod.availableStock;
                                 return (
                                     <div
                                         key={`${index}-${line.product_id}`}
@@ -238,7 +282,7 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                                                 options={productOptions}
                                                 value={line.product_id}
                                                 onChange={(val) => {
-                                                    const nextPrice = productPriceMap.get(val);
+                                                    const nextPrice = productMap.get(val)?.sellPrice;
                                                     setLines((prev) =>
                                                         prev.map((item, idx) =>
                                                             idx === index
@@ -253,6 +297,45 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                                                 }}
                                                 placeholder="Pilih produk..."
                                             />
+                                            <div className="mt-1 flex flex-wrap gap-3 text-xs text-[var(--color-text-secondary)]">
+                                                {prod && (
+                                                    <span>
+                                                        Stok tersedia:{' '}
+                                                        <strong
+                                                            className={
+                                                                exceedsStock ? 'text-rose-600' : 'text-slate-700'
+                                                            }
+                                                        >
+                                                            {prod.availableStock} {prod.unit}
+                                                        </strong>
+                                                    </span>
+                                                )}
+                                                {prescribedMax !== undefined && (
+                                                    <span>
+                                                        Batas resep dokter:{' '}
+                                                        <strong
+                                                            className={
+                                                                exceedsPrescription
+                                                                    ? 'text-rose-600'
+                                                                    : 'text-teal-700'
+                                                            }
+                                                        >
+                                                            {prescribedMax} pcs
+                                                        </strong>
+                                                    </span>
+                                                )}
+                                            </div>
+                                            {exceedsPrescription && (
+                                                <p className="mt-1 text-xs font-medium text-rose-600">
+                                                    Tidak boleh melebihi resep dokter ({prescribedMax} pcs) tanpa
+                                                    persetujuan dokter.
+                                                </p>
+                                            )}
+                                            {!exceedsPrescription && exceedsStock && prod && (
+                                                <p className="mt-1 text-xs font-medium text-rose-600">
+                                                    Stok tidak mencukupi (tersedia {prod.availableStock} {prod.unit}).
+                                                </p>
+                                            )}
                                         </div>
                                         <div className="md:col-span-2">
                                             <p className="text-xs text-[var(--color-text-secondary)]">Harga Master</p>

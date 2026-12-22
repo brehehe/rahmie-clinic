@@ -35,7 +35,30 @@ fn days_to_ymd(days_since_unix_epoch: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn resolve_date_range(start_date: Option<String>, end_date: Option<String>) -> (String, String) {
+fn parse_strict_report_date(raw: &str) -> laravel::Result<String> {
+    let trimmed = raw.trim();
+    let parts: Vec<&str> = trimmed.split('-').collect();
+    if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2 {
+        return Err(laravel::abort_with(
+            422,
+            "Format tanggal laporan tidak valid (gunakan YYYY-MM-DD).",
+        ));
+    }
+    let y = parts[0]
+        .parse::<i16>()
+        .map_err(|_| laravel::abort_with(422, "Format tanggal laporan tidak valid (gunakan YYYY-MM-DD)."))?;
+    let m = parts[1]
+        .parse::<i8>()
+        .map_err(|_| laravel::abort_with(422, "Format tanggal laporan tidak valid (gunakan YYYY-MM-DD)."))?;
+    let d = parts[2]
+        .parse::<i8>()
+        .map_err(|_| laravel::abort_with(422, "Format tanggal laporan tidak valid (gunakan YYYY-MM-DD)."))?;
+    let date = laravel::time::civil::Date::new(y, m, d)
+        .map_err(|_| laravel::abort_with(422, "Tanggal laporan tidak valid."))?;
+    Ok(format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day()))
+}
+
+fn resolve_date_range(start_date: Option<String>, end_date: Option<String>) -> laravel::Result<(String, String)> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -45,15 +68,15 @@ fn resolve_date_range(start_date: Option<String>, end_date: Option<String>) -> (
     let default_start = days_to_ymd(today_days - 29);
     let default_end = days_to_ymd(today_days);
 
-    let sd = start_date
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default_start);
-    let ed = end_date
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default_end);
-    (sd, ed)
+    let sd = match start_date.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(raw) => parse_strict_report_date(&raw)?,
+        None => default_start,
+    };
+    let ed = match end_date.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(raw) => parse_strict_report_date(&raw)?,
+        None => default_end,
+    };
+    Ok((sd, ed))
 }
 
 async fn resolve_report_branch(
@@ -126,7 +149,7 @@ pub async fn pharmacy_summary(
     }
 
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let data = get_pharmacy_report(
         branch_id,
         Some(start_date.as_str()),
@@ -162,7 +185,7 @@ pub async fn treatments(
     }
 
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let data = get_treatments_report(
         branch_id,
         Some(start_date.as_str()),
@@ -198,7 +221,7 @@ pub async fn cashier(
     }
 
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let data = get_cashier_report(
         branch_id,
         Some(start_date.as_str()),
@@ -235,7 +258,7 @@ pub async fn finance(
     }
 
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let data = get_finance_report(
         branch_id,
         Some(start_date.as_str()),
@@ -295,7 +318,7 @@ pub async fn visits(
     }
 
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let data = get_visits_report(
         branch_id,
         Some(start_date.as_str()),
@@ -330,7 +353,7 @@ pub async fn pharmacy_detail(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let (rows, pagination) = get_pharmacy_detail_report(
         branch_id,
         Some(start_date.as_str()),
@@ -363,7 +386,7 @@ pub async fn treatments_detail(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let (rows, pagination) = get_treatments_detail_report(
         branch_id,
         Some(start_date.as_str()),
@@ -394,7 +417,7 @@ pub async fn mutations_detail(
     if !user_has_permission(user.id, "reports.view").await? {
         return Err(laravel::abort(403));
     }
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let warehouse_ids = resolve_report_warehouses(&user, filters.warehouse_id).await?;
     let (rows, pagination, warehouses) = get_mutations_detail_report(
         filters.warehouse_id,
@@ -429,7 +452,7 @@ pub async fn payroll(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let (rows, pagination) = get_payroll_report(
         branch_id,
         Some(start_date.as_str()),
@@ -462,7 +485,7 @@ pub async fn attendance(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let (rows, pagination) = get_attendance_report(
         branch_id,
         Some(start_date.as_str()),
@@ -495,7 +518,7 @@ pub async fn incomes(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let (rows, pagination) = get_incomes_report(
         branch_id,
         Some(start_date.as_str()),
@@ -528,7 +551,7 @@ pub async fn transactions(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let data = get_transactions_report(
         branch_id,
         Some(start_date.as_str()),
@@ -563,7 +586,7 @@ pub async fn expenses(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date);
+    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
     let (rows, pagination) = get_expenses_report(
         branch_id,
         Some(start_date.as_str()),

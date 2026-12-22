@@ -2,6 +2,7 @@ import { Head, Link, router } from '@inertiajs/react';
 import { useMemo, useState } from 'react';
 import { toast } from '@/components/feedback/toast';
 import { SelectSearch } from '@/components/forms/select-search';
+import { SelectSearchMultiple } from '@/components/forms/select-search-multiple';
 import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader } from '@/components/layout/page-header';
 import { Button } from '@/components/ui/button';
@@ -29,6 +30,8 @@ export default function EmployeeCreate({
     const [phone, setPhone] = useState('');
     const [email, setEmail] = useState('');
     const [branchId, setBranchId] = useState(branches[0]?.id ?? '');
+    const [multiBranch, setMultiBranch] = useState(false);
+    const [branchIds, setBranchIds] = useState<string[]>(branches[0]?.id ? [branches[0].id] : []);
     const [departmentId, setDepartmentId] = useState('');
     const [positionId, setPositionId] = useState('');
     const [createAccount, setCreateAccount] = useState(true);
@@ -37,10 +40,21 @@ export default function EmployeeCreate({
     const [roleId, setRoleId] = useState(roles[0]?.id ?? '');
     const [submitting, setSubmitting] = useState(false);
 
+    const selectedDepartmentName = useMemo(
+        () => departments.find((d) => d.id === departmentId)?.name ?? '',
+        [departments, departmentId],
+    );
+    const isClinicalMultiBranchDept = /^(dokter|perawatan|admin management)$/i.test(selectedDepartmentName);
+
     const filteredPositions = useMemo(() => {
         if (!departmentId) return positions;
         return positions.filter((p) => !p.extra || p.extra === departmentId);
     }, [positions, departmentId]);
+
+    const effectiveBranchIds = useMemo(() => {
+        if (!branchId) return branchIds;
+        return Array.from(new Set([branchId, ...(multiBranch ? branchIds : [])]));
+    }, [branchId, branchIds, multiBranch]);
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
@@ -57,6 +71,7 @@ export default function EmployeeCreate({
                 phone: phone.trim() || null,
                 email: email.trim() || null,
                 branch_id: branchId,
+                branch_ids: effectiveBranchIds,
                 department_id: departmentId || null,
                 position_id: positionId || null,
                 is_active: true,
@@ -136,7 +151,12 @@ export default function EmployeeCreate({
                     <SelectSearch
                         label="Cabang Utama"
                         value={branchId}
-                        onChange={setBranchId}
+                        onChange={(nextBranch) => {
+                            setBranchId(nextBranch);
+                            if (nextBranch && !branchIds.includes(nextBranch)) {
+                                setBranchIds((prev) => Array.from(new Set([nextBranch, ...prev])));
+                            }
+                        }}
                         options={branches.map((b) => ({ value: b.id, label: b.name }))}
                     />
                     <SelectSearch
@@ -145,6 +165,10 @@ export default function EmployeeCreate({
                         onChange={(v) => {
                             setDepartmentId(v);
                             setPositionId('');
+                            const deptName = departments.find((d) => d.id === v)?.name ?? '';
+                            if (/^(dokter|perawatan|admin management)$/i.test(deptName)) {
+                                setMultiBranch(true);
+                            }
                         }}
                         options={departments.map((d) => ({ value: d.id, label: d.name }))}
                         emptyOptionLabel="— Pilih Departemen —"
@@ -157,6 +181,34 @@ export default function EmployeeCreate({
                         emptyOptionLabel="— Pilih Jabatan —"
                     />
                 </div>
+
+                {createAccount && branches.length > 1 && (
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                        <label className="flex items-center gap-2 text-sm font-medium text-slate-800">
+                            <input
+                                type="checkbox"
+                                checked={multiBranch}
+                                onChange={(e) => setMultiBranch(e.target.checked)}
+                                className="h-4 w-4 rounded border-slate-300"
+                            />
+                            <span>
+                                Bertugas di beberapa cabang (Multi-Cabang)
+                                {isClinicalMultiBranchDept ? ' — disarankan untuk Dokter / Tim Lintas Cabang' : ''}
+                            </span>
+                        </label>
+                        {multiBranch && (
+                            <SelectSearchMultiple
+                                label="Daftar Cabang yang Dapat Diakses"
+                                options={branches.map((b) => ({ value: b.id, label: b.name }))}
+                                values={effectiveBranchIds}
+                                onChange={(vals) =>
+                                    setBranchIds(branchId ? Array.from(new Set([branchId, ...vals])) : vals)
+                                }
+                                lockedValues={branchId ? [branchId] : []}
+                            />
+                        )}
+                    </div>
+                )}
 
                 <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
                     <label className="flex items-center gap-2 text-sm font-semibold text-slate-800">
@@ -185,7 +237,7 @@ export default function EmployeeCreate({
                                     type="password"
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
-                                    placeholder="Minimal 6 karakter"
+                                    placeholder="Minimal 10 karakter"
                                 />
                             </div>
                             {roles.length > 0 && (

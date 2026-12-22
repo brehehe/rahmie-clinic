@@ -4,7 +4,7 @@ import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader } from '@/components/layout/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { DataTable, type ColumnDef } from '@/components/tables/data-table';
-import { formatDateId, formatNumber } from '@/lib/formatters';
+import { formatDateId, formatDateTimeWib, formatDateWib, formatNumber } from '@/lib/formatters';
 import { downloadTablePdf } from '@/lib/pdf-export';
 import { ReportToolbar, downloadCsv } from './components/ReportToolbar';
 
@@ -59,7 +59,7 @@ export default function VisitsReport({
                 r.branchName,
                 r.poliName ?? r.visitType,
                 r.status,
-                r.createdAt.slice(0, 10),
+                formatDateWib(r.createdAt),
             ]),
         });
     };
@@ -76,7 +76,7 @@ export default function VisitsReport({
                 r.visitType,
                 r.poliName ?? '',
                 r.status,
-                r.createdAt,
+                formatDateTimeWib(r.createdAt),
             ]),
         );
     };

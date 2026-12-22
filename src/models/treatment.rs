@@ -29,6 +29,10 @@ pub struct Treatment {
     #[default]
     pub base_price: Decimal,
     #[default]
+    pub commission_rate: Decimal,
+    #[default]
+    pub recommendation_rate: Decimal,
+    #[default]
     pub duration_minutes: i32,
     #[default]
     pub requires_doctor: bool,

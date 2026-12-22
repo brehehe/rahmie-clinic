@@ -1,6 +1,6 @@
 use laravel::model::create;
 
-use crate::models::{Branch, Company, Department, Warehouse};
+use crate::models::{Branch, Company, Department, Position, Warehouse};
 
 pub async fn seed_organization() -> laravel::Result<Company> {
     if let Some(existing) = Company::query().filter(Company::code.eq("RAHMIE")).first().await? {
@@ -88,12 +88,39 @@ pub async fn seed_organization() -> laravel::Result<Company> {
         "Umum",
     ];
 
+    let positions_by_dept: &[(&str, &[&str])] = &[
+        ("Admin Management", &["Owner", "Super Admin", "Admin Cabang", "Manager Operasional"]),
+        ("Akunting", &["Staff Akunting", "Supervisor Akunting"]),
+        ("Apotik", &["Apoteker Penanggung Jawab", "Apoteker Pendamping", "Asisten Apoteker"]),
+        ("Dokter", &["Dokter Umum", "Dokter Estetika", "Dokter Spesialis"]),
+        ("Ecommerce", &["Admin Ecommerce", "Customer Service Online"]),
+        ("Gudang", &["Kepala Gudang", "Staff Gudang", "Admin Gudang"]),
+        ("IT", &["IT Admin", "IT Support"]),
+        ("Keuangan", &["Staff Keuangan", "Kasir", "Supervisor Keuangan"]),
+        ("Perawatan", &["Perawat", "Beauty Therapist", "Head Therapist"]),
+        ("Resepsionis", &["Resepsionis / Front Liner", "Koordinator Front Office"]),
+        ("SDM", &["HRD", "Staff SDM"]),
+        ("UGD", &["Dokter Jaga", "Perawat Jaga"]),
+        ("Umum", &["Staff Umum", "Operator", "Data Entry"]),
+    ];
+
     for dept_name in departments {
-        create!(Department {
+        let dept = create!(Department {
             company_id: company.id,
             name: dept_name,
         })
         .await?;
+
+        if let Some((_, pos_names)) = positions_by_dept.iter().find(|(d, _)| *d == dept_name) {
+            for pos_name in *pos_names {
+                create!(Position {
+                    company_id: company.id,
+                    department_id: dept.id,
+                    name: *pos_name,
+                })
+                .await?;
+            }
+        }
     }
 
     Ok(company)

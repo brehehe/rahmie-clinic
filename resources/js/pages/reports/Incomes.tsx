@@ -4,7 +4,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { Money } from '@/components/shared/money';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { DataTable, type ColumnDef } from '@/components/tables/data-table';
-import { formatDateId } from '@/lib/formatters';
+import { formatDateId, formatDateTimeWib, formatDateWib } from '@/lib/formatters';
 import { downloadTablePdf } from '@/lib/pdf-export';
 import { ReportToolbar, downloadCsv } from './components/ReportToolbar';
 
@@ -88,7 +88,7 @@ export default function IncomesReport({
                             r.category,
                             r.description,
                             String(r.amount),
-                            r.txDate.slice(0, 10),
+                            formatDateWib(r.txDate),
                         ]),
                     })
                 }
@@ -102,7 +102,7 @@ export default function IncomesReport({
                             r.category,
                             r.description,
                             String(r.amount),
-                            r.txDate,
+                            formatDateTimeWib(r.txDate),
                         ]),
                     )
                 }

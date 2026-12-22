@@ -1,4 +1,4 @@
-import { Head, router } from '@inertiajs/react';
+import { Head, Link, router } from '@inertiajs/react';
 import { type FormEvent, useState } from 'react';
 import { StatCard } from '@/components/cards/stat-card';
 import { SelectSearch, type SelectSearchOption } from '@/components/forms/select-search';
@@ -115,6 +115,13 @@ export default function TreatmentsCommissions({ commissions, summary, filters }:
             <PageHeader
                 title="Komisi Tindakan & Rekomendasi Produk"
                 description="Rekap komisi pelaksanaan tindakan dan rekomendasi produk oleh Dokter, Perawat, dan Beauty Therapist."
+                actions={
+                    <Link href="/treatments/master">
+                        <Button type="button" variant="outline" size="sm">
+                            Atur Persentase Komisi di Master Tindakan
+                        </Button>
+                    </Link>
+                }
             />
 
             <section className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-3">

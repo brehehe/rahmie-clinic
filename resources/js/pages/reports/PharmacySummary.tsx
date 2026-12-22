@@ -5,7 +5,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { Money } from '@/components/shared/money';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { DataTable, type ColumnDef } from '@/components/tables/data-table';
-import { formatDateId, formatNumber } from '@/lib/formatters';
+import { formatDateId, formatDateTimeWib, formatDateWib, formatNumber } from '@/lib/formatters';
 import { downloadTablePdf } from '@/lib/pdf-export';
 import { ReportToolbar, downloadCsv } from './components/ReportToolbar';
 
@@ -59,7 +59,7 @@ export default function PharmacySummary({
                 r.branchName,
                 r.handoverStatus,
                 String(r.grandTotal),
-                r.createdAt.slice(0, 10),
+                formatDateWib(r.createdAt),
             ]),
         });
     };
@@ -75,7 +75,7 @@ export default function PharmacySummary({
                 r.branchName,
                 r.handoverStatus,
                 String(r.grandTotal),
-                r.createdAt,
+                formatDateTimeWib(r.createdAt),
             ]),
         );
     };

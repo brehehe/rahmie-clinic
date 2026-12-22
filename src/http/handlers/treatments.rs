@@ -5,9 +5,9 @@ use laravel::str::Uuid;
 use crate::actions::rbac::{require_permission, user_has_branch_access, user_has_permission};
 use crate::actions::treatments::{
     complete_treatment_order, create_master_treatment, list_commissions_data, list_master_treatments,
-    list_treatment_orders_data, start_treatment_order,
+    list_treatment_orders_data, start_treatment_order, update_master_treatment,
 };
-use crate::models::{Branch, TreatmentOrder, User};
+use crate::models::{Branch, Treatment, TreatmentOrder, User};
 
 #[laravel::query]
 pub struct TreatmentFilters {
@@ -50,9 +50,39 @@ pub struct StoreMasterTreatmentInput {
     )]
     pub service_type: String,
     pub base_price: f64,
+    pub commission_rate: Option<f64>,
+    pub recommendation_rate: Option<f64>,
     pub duration_minutes: i32,
     #[serde(default)]
     pub requires_doctor: bool,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct UpdateMasterTreatmentInput {
+    #[validate(
+        required.message("Nama tindakan wajib diisi."),
+        max_length(255).message("Nama tindakan maksimal 255 karakter.")
+    )]
+    pub name: String,
+    pub category_id: Option<Uuid>,
+    #[validate(
+        required.message("Jenis layanan wajib diisi."),
+        max_length(32).message("Jenis layanan maksimal 32 karakter.")
+    )]
+    pub service_type: String,
+    pub base_price: f64,
+    pub commission_rate: Option<f64>,
+    pub recommendation_rate: Option<f64>,
+    pub duration_minutes: i32,
+    #[serde(default)]
+    pub requires_doctor: bool,
+    #[serde(default = "default_true")]
+    pub is_active: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn active_branch_for_user(session: &Session, user: &User) -> Option<Uuid> {
@@ -176,8 +206,51 @@ pub async fn store_master(
         input.category_id,
         input.service_type,
         input.base_price,
+        input.commission_rate.unwrap_or(5.0),
+        input.recommendation_rate.unwrap_or(0.0),
         input.duration_minutes,
         input.requires_doctor,
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+
+pub async fn update_master(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    treatment: Treatment,
+    Valid(input): Valid<UpdateMasterTreatmentInput>,
+) -> laravel::Result<Redirect> {
+    require_permission(user.id, "treatments.manage").await?;
+
+    let company_id = if let Some(cid) = user.company_id {
+        cid
+    } else {
+        let bid = active_branch_for_user(&session, &user).ok_or_else(|| laravel::abort(422))?;
+        Branch::query()
+            .filter(Branch::id.eq(bid))
+            .first()
+            .await?
+            .map(|b| b.company_id)
+            .ok_or_else(|| laravel::abort(404))?
+    };
+
+    if treatment.company_id != company_id || treatment.deleted_at.is_some() {
+        return Err(laravel::abort(404));
+    }
+
+    update_master_treatment(
+        treatment,
+        input.name,
+        input.category_id,
+        input.service_type,
+        input.base_price,
+        input.commission_rate.unwrap_or(5.0),
+        input.recommendation_rate.unwrap_or(0.0),
+        input.duration_minutes,
+        input.requires_doctor,
+        input.is_active,
     )
     .await?;
 

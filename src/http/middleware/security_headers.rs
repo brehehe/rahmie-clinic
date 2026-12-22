@@ -18,7 +18,7 @@ pub async fn apply_security_headers(request: Request, next: Next) -> Response {
     headers.insert(
         "content-security-policy-report-only",
         HeaderValue::from_static(
-            "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.bunny.net; font-src 'self' https://fonts.bunny.net data:; img-src 'self' data: blob: https:; connect-src 'self' ws: wss:; frame-ancestors 'self'",
+            "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.bunny.net; font-src 'self' https://fonts.bunny.net data:; img-src 'self' data: blob: https:; connect-src 'self' https://cloudflareinsights.com ws: wss:; frame-ancestors 'self'",
         ),
     );
 

@@ -58,9 +58,12 @@ pub struct MasterTreatmentRow {
     pub id: String,
     pub code: String,
     pub name: String,
+    pub category_id: Option<String>,
     pub category_name: String,
     pub service_type: String,
     pub base_price: f64,
+    pub commission_rate: f64,
+    pub recommendation_rate: f64,
     pub duration_minutes: i32,
     pub requires_doctor: bool,
     pub is_active: bool,
@@ -360,6 +363,8 @@ pub async fn complete_treatment_order(
             .await?;
 
         let mut total_base = Decimal::from(0);
+        let mut total_commission = Decimal::from(0);
+        let mut total_rec_commission = Decimal::from(0);
         let mut primary_executor = order.doctor_id;
 
         for item in items.into_iter().filter(|item| item.status != "cancelled") {
@@ -374,7 +379,29 @@ pub async fn complete_treatment_order(
             )
             .scalar::<Decimal>()
             .await?;
-            total_base += billed_base.unwrap_or(item.subtotal);
+            let item_base = billed_base.unwrap_or(item.subtotal);
+            total_base += item_base.clone();
+
+            let rates_row = db::query!(
+                tx,
+                "SELECT COALESCE(commission_rate, 5) AS commission_rate,
+                        COALESCE(recommendation_rate, 0) AS recommendation_rate
+                 FROM treatments WHERE id = {item.treatment_id} LIMIT 1"
+            )
+            .select()
+            .await?
+            .into_iter()
+            .next();
+            let (item_comm_rate, item_rec_rate) = match rates_row {
+                Some(r) => (
+                    r.try_get::<Decimal>("commission_rate").unwrap_or_else(|_| Decimal::from(5)),
+                    r.try_get::<Decimal>("recommendation_rate").unwrap_or_default(),
+                ),
+                None => (Decimal::from(5), Decimal::default()),
+            };
+            total_commission += (item_base.clone() * item_comm_rate / Decimal::from(100)).round(2);
+            total_rec_commission += (item_base * item_rec_rate / Decimal::from(100)).round(2);
+
             if let Some(ex_id) = item.assigned_executor_id {
                 primary_executor = ex_id;
             }
@@ -407,9 +434,8 @@ pub async fn complete_treatment_order(
         .await?
         .unwrap_or(false);
         let commission_status = if all_treatments_paid { "earned" } else { "pending" };
-        if total_base > Decimal::from(0) {
-            let rate = Decimal::from(5);
-            let amount = (total_base.clone() * rate.clone() / Decimal::from(100)).round(2);
+        if total_base > Decimal::from(0) && total_commission > Decimal::from(0) {
+            let rate = (total_commission.clone() * Decimal::from(100) / total_base.clone()).round(2);
 
             create!(Commission {
                 branch_id: order.branch_id,
@@ -417,9 +443,9 @@ pub async fn complete_treatment_order(
                 source_type: "treatment_order",
                 source_id: order.id,
                 reference_number: order.order_number.clone(),
-                base_amount: total_base,
+                base_amount: total_base.clone(),
                 commission_rate: rate,
-                commission_amount: amount,
+                commission_amount: total_commission,
                 status: commission_status,
                 notes: notes.clone(),
             })
@@ -428,15 +454,20 @@ pub async fn complete_treatment_order(
 
         // Optional nurse/therapist product recommendation marker, also settled on payment.
         if let Some(rec_emp_id) = recommended_by_employee_id {
+            let rec_rate = if total_base > Decimal::from(0) {
+                (total_rec_commission.clone() * Decimal::from(100) / total_base.clone()).round(2)
+            } else {
+                Decimal::default()
+            };
             create!(Commission {
                 branch_id: order.branch_id,
                 employee_user_id: rec_emp_id,
                 source_type: "product_recommendation",
                 source_id: order.id,
                 reference_number: order.order_number.clone(),
-                base_amount: Decimal::default(),
-                commission_rate: Decimal::default(),
-                commission_amount: Decimal::default(),
+                base_amount: total_base,
+                commission_rate: rec_rate,
+                commission_amount: total_rec_commission,
                 status: commission_status,
                 notes: Some(notes.unwrap_or_else(|| "Rekomendasi produk ruang tindakan".to_string())),
             })
@@ -516,9 +547,12 @@ pub async fn list_master_treatments(
         async {
             db::query!(
                 "SELECT t.id::text AS id, t.code, t.name,
+                        t.category_id::text AS category_id,
                         COALESCE(tc.name, 'Umum') AS category_name,
                         t.service_type,
                         COALESCE(t.base_price, 0)::float8 AS base_price,
+                        COALESCE(t.commission_rate, 5)::float8 AS commission_rate,
+                        COALESCE(t.recommendation_rate, 0)::float8 AS recommendation_rate,
                         t.duration_minutes, t.requires_doctor, t.is_active
                  FROM treatments t
                  LEFT JOIN treatment_categories tc ON tc.id = t.category_id
@@ -543,9 +577,12 @@ pub async fn list_master_treatments(
             id: row.try_get("id").unwrap_or_default(),
             code: row.try_get("code").unwrap_or_default(),
             name: row.try_get("name").unwrap_or_default(),
+            category_id: row.try_get::<Option<String>>("category_id").ok().flatten(),
             category_name: row.try_get("category_name").unwrap_or_else(|_| "Umum".to_string()),
             service_type: row.try_get("service_type").unwrap_or_default(),
             base_price: row.try_get("base_price").unwrap_or(0.0),
+            commission_rate: row.try_get("commission_rate").unwrap_or(5.0),
+            recommendation_rate: row.try_get("recommendation_rate").unwrap_or(0.0),
             duration_minutes: row.try_get("duration_minutes").unwrap_or(0),
             requires_doctor: row.try_get("requires_doctor").unwrap_or(false),
             is_active: row.try_get("is_active").unwrap_or(true),
@@ -574,6 +611,8 @@ pub async fn create_master_treatment(
     category_id: Option<Uuid>,
     service_type: String,
     base_price: f64,
+    commission_rate: f64,
+    recommendation_rate: f64,
     duration_minutes: i32,
     requires_doctor: bool,
 ) -> laravel::Result<Treatment> {
@@ -591,12 +630,16 @@ pub async fn create_master_treatment(
         || !base_price.is_finite()
         || base_price <= 0.0
         || base_price > 999_999_999_999.0
+        || !commission_rate.is_finite()
+        || !(0.0..=100.0).contains(&commission_rate)
+        || !recommendation_rate.is_finite()
+        || !(0.0..=100.0).contains(&recommendation_rate)
         || duration_minutes < 5
         || duration_minutes > 1440
     {
         return Err(laravel::abort_with(
             422,
-            "Periksa kode, nama tindakan, tarif (> 0), dan durasi (5-1440 menit).",
+            "Periksa kode, nama tindakan, tarif (> 0), durasi (5-1440 menit), dan persentase komisi (0-100%).",
         ));
     }
     if let Some(cat_id) = category_id {
@@ -621,6 +664,8 @@ pub async fn create_master_treatment(
     }
 
     let price_dec = format!("{base_price:.2}").parse::<Decimal>().unwrap_or_default();
+    let comm_dec = format!("{commission_rate:.2}").parse::<Decimal>().unwrap_or_default();
+    let rec_dec = format!("{recommendation_rate:.2}").parse::<Decimal>().unwrap_or_default();
     create!(Treatment {
         company_id,
         category_id,
@@ -628,11 +673,81 @@ pub async fn create_master_treatment(
         name: clean_name,
         service_type,
         base_price: price_dec,
+        commission_rate: comm_dec,
+        recommendation_rate: rec_dec,
         duration_minutes,
         requires_doctor,
         is_active: true,
     })
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_master_treatment(
+    mut treatment: Treatment,
+    name: String,
+    category_id: Option<Uuid>,
+    service_type: String,
+    base_price: f64,
+    commission_rate: f64,
+    recommendation_rate: f64,
+    duration_minutes: i32,
+    requires_doctor: bool,
+    is_active: bool,
+) -> laravel::Result<Treatment> {
+    let clean_name = name.trim().to_string();
+    let clean_service_type = service_type.trim().to_string();
+    if !matches!(
+        clean_service_type.to_ascii_lowercase().as_str(),
+        "facial" | "aesthetic" | "laser" | "injection" | "jasa" | "treatment" | "consultation"
+    ) {
+        return Err(laravel::abort_with(422, "Jenis layanan tindakan tidak valid."));
+    }
+    if clean_name.is_empty()
+        || !base_price.is_finite()
+        || base_price <= 0.0
+        || base_price > 999_999_999_999.0
+        || !commission_rate.is_finite()
+        || !(0.0..=100.0).contains(&commission_rate)
+        || !recommendation_rate.is_finite()
+        || !(0.0..=100.0).contains(&recommendation_rate)
+        || duration_minutes < 5
+        || duration_minutes > 1440
+    {
+        return Err(laravel::abort_with(
+            422,
+            "Periksa nama tindakan, tarif (> 0), durasi (5-1440 menit), dan persentase komisi (0-100%).",
+        ));
+    }
+    if let Some(cat_id) = category_id {
+        let cat_exists: bool = db::query!(
+            "SELECT EXISTS(SELECT 1 FROM treatment_categories WHERE id = {cat_id} AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !cat_exists {
+            return Err(laravel::abort_with(422, "Kategori tindakan tidak ditemukan."));
+        }
+    }
+
+    let price_dec = format!("{base_price:.2}").parse::<Decimal>().unwrap_or_default();
+    let comm_dec = format!("{commission_rate:.2}").parse::<Decimal>().unwrap_or_default();
+    let rec_dec = format!("{recommendation_rate:.2}").parse::<Decimal>().unwrap_or_default();
+    update!(treatment {
+        name: clean_name,
+        category_id,
+        service_type: clean_service_type,
+        base_price: price_dec,
+        commission_rate: comm_dec,
+        recommendation_rate: rec_dec,
+        duration_minutes,
+        requires_doctor,
+        is_active,
+    })
+    .await?;
+
+    Ok(treatment)
 }
 
 pub async fn list_commissions_data(

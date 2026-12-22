@@ -5,7 +5,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { Money } from '@/components/shared/money';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { DataTable, type ColumnDef } from '@/components/tables/data-table';
-import { formatDateId, formatNumber } from '@/lib/formatters';
+import { formatDateId, formatDateTimeWib, formatDateWib, formatNumber } from '@/lib/formatters';
 import { downloadTablePdf } from '@/lib/pdf-export';
 import { TransactionTrendChart, type TransactionChartPoint } from './components/ReportChart';
 import { ReportToolbar, downloadCsv } from './components/ReportToolbar';
@@ -192,7 +192,7 @@ export default function TransactionsReport({
                             String(r.grandTotal),
                             String(r.paidAmount),
                             String(r.balanceDue),
-                            r.issuedAt.slice(0, 10),
+                            formatDateWib(r.issuedAt),
                         ]),
                     })
                 }
@@ -223,7 +223,7 @@ export default function TransactionsReport({
                             String(r.grandTotal),
                             String(r.paidAmount),
                             String(r.balanceDue),
-                            r.issuedAt,
+                            formatDateTimeWib(r.issuedAt),
                         ]),
                     )
                 }

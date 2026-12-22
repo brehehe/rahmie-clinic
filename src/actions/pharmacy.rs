@@ -5,6 +5,7 @@ use laravel::model::create;
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
@@ -927,13 +928,12 @@ pub async fn revise_pharmacy_order(
         .await?
         .unwrap_or(0);
         if req_qty > available {
-            return Err(laravel::abort_with(
-                422,
-                format!(
+            invalid!(
+                items => format!(
                     "Stok tidak mencukupi untuk {}: diminta {req_qty} pcs, tersedia {available} pcs.",
                     product.name
-                ),
-            ));
+                )
+            );
         }
     }
 
@@ -984,11 +984,11 @@ pub async fn revise_pharmacy_order(
             .ok_or_else(|| laravel::abort(404))?;
 
         if order.handover_status != HandoverStatus::WaitingPayment.as_str() {
-            return Err(laravel::abort(409));
+            return Err(laravel::abort_with(409, "Order tidak dapat diubah karena sudah dibayar atau diproses."));
         }
 
         if !can_change_prescribed_products {
-            let mut current = HashMap::new();
+            let mut allowed_qty: HashMap<Uuid, i64> = HashMap::new();
             let protected = db::query!(
                 tx,
                 "SELECT poi.product_id, SUM(poi.qty)::bigint AS qty
@@ -999,8 +999,9 @@ pub async fn revise_pharmacy_order(
             .select()
             .await?;
             for row in protected {
-                current.insert(row.try_get::<Uuid>("product_id")?, row.try_get::<i64>("qty")?);
+                allowed_qty.insert(row.try_get::<Uuid>("product_id")?, row.try_get::<i64>("qty")?);
             }
+            let mut prescribed_ids = std::collections::HashSet::new();
             let prescribed = db::query!(
                 tx,
                 "SELECT product_id, SUM(qty)::bigint AS qty FROM prescription_items
@@ -1010,23 +1011,35 @@ pub async fn revise_pharmacy_order(
             .select()
             .await?;
             for row in prescribed {
-                let quantity = current.entry(row.try_get::<Uuid>("product_id")?).or_insert(0);
-                *quantity = (*quantity).max(row.try_get("qty")?);
+                let pid = row.try_get::<Uuid>("product_id")?;
+                prescribed_ids.insert(pid);
+                let qty = row.try_get::<i64>("qty")?;
+                allowed_qty.insert(pid, qty);
             }
             let mut submitted = HashMap::new();
             for line in &input.items {
-                if product_map
-                    .get(&line.product_id)
-                    .is_some_and(|product| product.requires_prescription)
+                if prescribed_ids.contains(&line.product_id)
+                    || product_map
+                        .get(&line.product_id)
+                        .is_some_and(|product| product.requires_prescription)
                 {
                     *submitted.entry(line.product_id).or_insert(0_i64) += i64::from(line.qty);
                 }
             }
-            if submitted
+            if let Some((pid, qty)) = submitted
                 .iter()
-                .any(|(product_id, qty)| *qty > current.get(product_id).copied().unwrap_or(0))
+                .find(|(product_id, qty)| **qty > allowed_qty.get(product_id).copied().unwrap_or(0))
             {
-                return Err(laravel::abort(403));
+                let max_qty = allowed_qty.get(pid).copied().unwrap_or(0);
+                let prod_name = product_map
+                    .get(pid)
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("Produk resep");
+                invalid!(
+                    items => format!(
+                        "Jumlah {prod_name} ({qty} pcs) tidak boleh melebihi resep dokter ({max_qty} pcs) tanpa persetujuan dokter."
+                    )
+                );
             }
         }
 

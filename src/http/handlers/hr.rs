@@ -35,6 +35,8 @@ pub struct StoreEmployeeForm {
     pub email: Option<String>,
     #[validate(required)]
     pub branch_id: Uuid,
+    #[serde(default)]
+    pub branch_ids: Vec<Uuid>,
     pub department_id: Option<Uuid>,
     pub position_id: Option<Uuid>,
     #[serde(default = "default_true")]
@@ -55,6 +57,8 @@ pub struct UpdateEmployeeForm {
     pub email: Option<String>,
     #[validate(required)]
     pub branch_id: Uuid,
+    #[serde(default)]
+    pub branch_ids: Vec<Uuid>,
     pub department_id: Option<Uuid>,
     pub position_id: Option<Uuid>,
     #[serde(default = "default_true")]
@@ -180,6 +184,7 @@ pub async fn store_employee(
         phone: input.phone,
         email: input.email,
         branch_id: input.branch_id,
+        branch_ids: input.branch_ids,
         department_id: input.department_id,
         position_id: input.position_id,
         is_active: input.is_active,
@@ -280,6 +285,7 @@ pub async fn update_employee(
             phone: input.phone,
             email: input.email,
             branch_id: input.branch_id,
+            branch_ids: input.branch_ids,
             department_id: input.department_id,
             position_id: input.position_id,
             is_active: input.is_active,

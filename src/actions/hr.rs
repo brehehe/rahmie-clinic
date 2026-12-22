@@ -92,6 +92,7 @@ pub struct CreateEmployeeInput {
     pub phone: Option<String>,
     pub email: Option<String>,
     pub branch_id: Uuid,
+    pub branch_ids: Vec<Uuid>,
     pub department_id: Option<Uuid>,
     pub position_id: Option<Uuid>,
     pub is_active: bool,
@@ -107,6 +108,7 @@ pub struct UpdateEmployeeInput {
     pub phone: Option<String>,
     pub email: Option<String>,
     pub branch_id: Uuid,
+    pub branch_ids: Vec<Uuid>,
     pub department_id: Option<Uuid>,
     pub position_id: Option<Uuid>,
     pub is_active: bool,
@@ -598,13 +600,22 @@ pub async fn create_employee_full(input: CreateEmployeeInput) -> laravel::Result
             })
             .await?;
 
-            create!(UserBranch {
-                user_id: user.id,
-                branch_id: branch.id,
-                is_default: true,
-                created_at: laravel::now(),
-            })
-            .await?;
+            let mut assigned_branches: Vec<Uuid> = Vec::new();
+            assigned_branches.push(branch.id);
+            for bid in &input.branch_ids {
+                if !assigned_branches.contains(bid) {
+                    assigned_branches.push(*bid);
+                }
+            }
+            for bid in assigned_branches {
+                create!(UserBranch {
+                    user_id: user.id,
+                    branch_id: bid,
+                    is_default: bid == branch.id,
+                    created_at: laravel::now(),
+                })
+                .await?;
+            }
 
             if let Some(rid) = input.role_id {
                 create!(UserRole {
@@ -735,12 +746,35 @@ pub async fn update_employee_full(employee_id: Uuid, input: UpdateEmployeeInput)
                 tx,
                 "UPDATE users
                  SET name = {name},
+                     default_branch_id = {branch_id},
                      is_active = {is_active},
                      updated_at = {now}
                  WHERE id = {uid}"
             )
             .update()
             .await?;
+
+            if !input.branch_ids.is_empty() {
+                let mut assigned_branches: Vec<Uuid> = Vec::new();
+                assigned_branches.push(branch_id);
+                for bid in &input.branch_ids {
+                    if !assigned_branches.contains(bid) {
+                        assigned_branches.push(*bid);
+                    }
+                }
+                db::query!(tx, "DELETE FROM user_branches WHERE user_id = {uid}")
+                    .update()
+                    .await?;
+                for bid in assigned_branches {
+                    create!(UserBranch {
+                        user_id: uid,
+                        branch_id: bid,
+                        is_default: bid == branch_id,
+                        created_at: now.clone(),
+                    })
+                    .await?;
+                }
+            }
         }
 
         Ok(())

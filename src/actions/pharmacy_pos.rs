@@ -865,7 +865,8 @@ pub async fn handover_pharmacy_order(
         let already_deducted: i64 = db::query!(
             tx,
             "SELECT COUNT(*)::bigint FROM stock_movements
-             WHERE reference_type = 'invoice' AND reference_id = {inv_id}"
+             WHERE (reference_type = 'invoice' AND reference_id = {inv_id})
+                OR (reference_type = 'pharmacy_order' AND reference_id = {order_id})"
         )
         .scalar()
         .await?

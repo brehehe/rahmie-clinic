@@ -4,7 +4,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { Money } from '@/components/shared/money';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { DataTable, type ColumnDef } from '@/components/tables/data-table';
-import { formatDateId } from '@/lib/formatters';
+import { formatDateId, formatDateWib } from '@/lib/formatters';
 import { downloadTablePdf } from '@/lib/pdf-export';
 import { ReportToolbar, downloadCsv } from './components/ReportToolbar';
 
@@ -101,7 +101,7 @@ export default function ExpensesReport({
                             r.description,
                             String(r.amount),
                             r.status,
-                            r.expenseDate.slice(0, 10),
+                            formatDateWib(r.expenseDate),
                         ]),
                     })
                 }
