@@ -339,6 +339,8 @@ async fn compute_kpis(
                  FROM payments
                  WHERE branch_id IN ({...branch_ids})
                    AND status NOT IN ('voided', 'refunded')
+                   AND NOT is_deposit_topup
+                   AND payment_method <> 'reward'
                    AND paid_at >= {prev_start_date}::date::timestamp
                    AND paid_at < ({today_date}::date + INTERVAL '1 day')::timestamp"
             )

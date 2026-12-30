@@ -4,10 +4,11 @@ use laravel::str::Uuid;
 
 use crate::actions::rbac::{user_branches, user_has_permission};
 use crate::actions::reports::{
-    ReportOption, get_attendance_report, get_cashier_report, get_expenses_report, get_finance_report,
-    get_incomes_report, get_inventory_report, get_mutations_detail_report, get_payroll_report,
-    get_pharmacy_detail_report, get_pharmacy_report, get_transactions_report, get_treatments_detail_report,
-    get_treatments_report, get_visits_report,
+    ReportDetailFilter, ReportOption, get_attendance_report_filtered, get_cashier_report_filtered,
+    get_expenses_report_filtered, get_finance_report_filtered, get_incomes_report_filtered,
+    get_inventory_report_filtered, get_mutations_detail_report_filtered, get_payroll_report_filtered,
+    get_pharmacy_detail_report_filtered, get_pharmacy_report_filtered, get_transactions_report_filtered,
+    get_treatments_detail_report_filtered, get_treatments_report_filtered, get_visits_report_filtered,
 };
 use crate::models::{Branch, User, Warehouse};
 
@@ -17,8 +18,21 @@ pub struct ReportFilters {
     pub warehouse_id: Option<Uuid>,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
+    pub search: Option<String>,
+    pub status: Option<String>,
+    pub category: Option<String>,
+    pub method: Option<String>,
     pub page: Option<i64>,
     pub per_page: Option<i64>,
+}
+
+fn detail_filter(filters: &ReportFilters) -> ReportDetailFilter {
+    ReportDetailFilter::from_opts(
+        filters.search.clone(),
+        filters.status.clone(),
+        filters.category.clone(),
+        filters.method.clone(),
+    )
 }
 
 fn days_to_ymd(days_since_unix_epoch: i64) -> String {
@@ -149,13 +163,15 @@ pub async fn pharmacy_summary(
     }
 
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let data = get_pharmacy_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let data = get_pharmacy_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
 
@@ -170,6 +186,9 @@ pub async fn pharmacy_summary(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                status => detail.status,
+                category => detail.category,
             },
         },
     ))
@@ -185,13 +204,15 @@ pub async fn treatments(
     }
 
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let data = get_treatments_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let data = get_treatments_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
 
@@ -206,6 +227,9 @@ pub async fn treatments(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                status => detail.status,
+                category => detail.category,
             },
         },
     ))
@@ -221,13 +245,15 @@ pub async fn cashier(
     }
 
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let data = get_cashier_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let data = get_cashier_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
 
@@ -243,6 +269,8 @@ pub async fn cashier(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                status => detail.status,
             },
         },
     ))
@@ -258,13 +286,15 @@ pub async fn finance(
     }
 
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let data = get_finance_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let data = get_finance_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
 
@@ -281,6 +311,9 @@ pub async fn finance(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                status => detail.status,
+                category => detail.category,
             },
         },
     ))
@@ -295,7 +328,15 @@ pub async fn inventory(
     }
 
     let warehouses = resolve_report_warehouses(&user, filters.warehouse_id).await?;
-    let data = get_inventory_report(filters.warehouse_id, &warehouses, filters.page, filters.per_page).await?;
+    let detail = detail_filter(&filters);
+    let data = get_inventory_report_filtered(
+        filters.warehouse_id,
+        &warehouses,
+        filters.page,
+        filters.per_page,
+        &detail,
+    )
+    .await?;
     Ok(inertia::render(
         "reports/Inventory",
         props! {
@@ -303,7 +344,11 @@ pub async fn inventory(
             pagination => data.pagination,
             summary => data.summary,
             warehouses => data.warehouses,
-            filters => props! { warehouse_id => filters.warehouse_id },
+            filters => props! {
+                warehouse_id => filters.warehouse_id,
+                search => detail.search,
+                status => detail.status,
+            },
         },
     ))
 }
@@ -318,13 +363,15 @@ pub async fn visits(
     }
 
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let data = get_visits_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let data = get_visits_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
 
@@ -339,6 +386,9 @@ pub async fn visits(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                status => detail.status,
+                category => detail.category,
             },
         },
     ))
@@ -353,13 +403,15 @@ pub async fn pharmacy_detail(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let (rows, pagination) = get_pharmacy_detail_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let (rows, pagination) = get_pharmacy_detail_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
     Ok(inertia::render(
@@ -372,6 +424,8 @@ pub async fn pharmacy_detail(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                category => detail.category,
             },
         },
     ))
@@ -386,13 +440,15 @@ pub async fn treatments_detail(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let (rows, pagination) = get_treatments_detail_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let (rows, pagination) = get_treatments_detail_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
     Ok(inertia::render(
@@ -405,6 +461,8 @@ pub async fn treatments_detail(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                status => detail.status,
             },
         },
     ))
@@ -417,15 +475,17 @@ pub async fn mutations_detail(
     if !user_has_permission(user.id, "reports.view").await? {
         return Err(laravel::abort(403));
     }
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
     let warehouse_ids = resolve_report_warehouses(&user, filters.warehouse_id).await?;
-    let (rows, pagination, warehouses) = get_mutations_detail_report(
+    let detail = detail_filter(&filters);
+    let (rows, pagination, warehouses) = get_mutations_detail_report_filtered(
         filters.warehouse_id,
         &warehouse_ids,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
     Ok(inertia::render(
@@ -438,6 +498,8 @@ pub async fn mutations_detail(
                 warehouse_id => filters.warehouse_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                category => detail.category,
             },
         },
     ))
@@ -452,13 +514,15 @@ pub async fn payroll(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let (rows, pagination) = get_payroll_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let (rows, pagination) = get_payroll_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
     Ok(inertia::render(
@@ -471,6 +535,8 @@ pub async fn payroll(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                status => detail.status,
             },
         },
     ))
@@ -485,13 +551,15 @@ pub async fn attendance(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let (rows, pagination) = get_attendance_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let (rows, pagination) = get_attendance_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
     Ok(inertia::render(
@@ -504,6 +572,8 @@ pub async fn attendance(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                status => detail.status,
             },
         },
     ))
@@ -518,13 +588,15 @@ pub async fn incomes(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let (rows, pagination) = get_incomes_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let (rows, pagination) = get_incomes_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
     Ok(inertia::render(
@@ -537,6 +609,8 @@ pub async fn incomes(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                category => detail.category,
             },
         },
     ))
@@ -551,13 +625,15 @@ pub async fn transactions(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let data = get_transactions_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let data = get_transactions_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
     Ok(inertia::render(
@@ -572,6 +648,9 @@ pub async fn transactions(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                status => detail.status,
+                method => detail.method,
             },
         },
     ))
@@ -586,13 +665,15 @@ pub async fn expenses(
         return Err(laravel::abort(403));
     }
     let (branch_id, branches) = resolve_report_branch(&user, &session, filters.branch_id).await?;
-    let (start_date, end_date) = resolve_date_range(filters.start_date, filters.end_date)?;
-    let (rows, pagination) = get_expenses_report(
+    let (start_date, end_date) = resolve_date_range(filters.start_date.clone(), filters.end_date.clone())?;
+    let detail = detail_filter(&filters);
+    let (rows, pagination) = get_expenses_report_filtered(
         branch_id,
         Some(start_date.as_str()),
         Some(end_date.as_str()),
         filters.page,
         filters.per_page,
+        &detail,
     )
     .await?;
     Ok(inertia::render(
@@ -605,6 +686,8 @@ pub async fn expenses(
                 branch_id => branch_id,
                 start_date => start_date,
                 end_date => end_date,
+                search => detail.search,
+                status => detail.status,
             },
         },
     ))

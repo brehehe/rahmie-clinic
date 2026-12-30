@@ -643,6 +643,12 @@ async fn clinical_photo_upload_and_legacy_references_use_private_storage() -> la
         }))
         .await
         .assert_redirect();
+    app.scope(async || {
+        laravel::db::query!("UPDATE visits SET status = 'completed' WHERE id = {visit.id}")
+            .update()
+            .await
+    })
+    .await?;
     app.post(format!("{upload_url}/delete"))
         .acting_as(&doctor)
         .json(json!({ "photo_id": photo_id }))

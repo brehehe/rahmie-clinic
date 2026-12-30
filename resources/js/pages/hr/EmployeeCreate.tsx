@@ -7,6 +7,7 @@ import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader } from '@/components/layout/page-header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { EmployeeCommissionFields, type TreatmentCommissionOverrideDraft } from './components/EmployeeCommissionFields';
 
 interface HrOption {
     id: string;
@@ -19,11 +20,13 @@ export default function EmployeeCreate({
     departments,
     positions,
     roles,
+    treatments = [],
 }: {
     branches: HrOption[];
     departments: HrOption[];
     positions: HrOption[];
     roles: HrOption[];
+    treatments?: HrOption[];
 }) {
     const [employeeCode, setEmployeeCode] = useState('');
     const [name, setName] = useState('');
@@ -38,6 +41,10 @@ export default function EmployeeCreate({
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('password');
     const [roleId, setRoleId] = useState(roles[0]?.id ?? '');
+    const [consultationRate, setConsultationRate] = useState('');
+    const [treatmentRate, setTreatmentRate] = useState('');
+    const [recommendationRate, setRecommendationRate] = useState('');
+    const [treatmentOverrides, setTreatmentOverrides] = useState<TreatmentCommissionOverrideDraft[]>([]);
     const [submitting, setSubmitting] = useState(false);
 
     const selectedDepartmentName = useMemo(
@@ -79,6 +86,16 @@ export default function EmployeeCreate({
                 username: username.trim() || null,
                 password: password.trim() || null,
                 role_id: roleId || null,
+                consultation_commission_rate: consultationRate.trim() ? Number(consultationRate) : null,
+                treatment_commission_rate: treatmentRate.trim() ? Number(treatmentRate) : null,
+                recommendation_commission_rate: recommendationRate.trim() ? Number(recommendationRate) : null,
+                treatment_commissions: treatmentOverrides
+                    .filter((o) => o.treatment_id && o.commission_rate.trim() !== '')
+                    .map((o) => ({
+                        treatment_id: o.treatment_id,
+                        commission_rate: Number(o.commission_rate),
+                        recommendation_rate: o.recommendation_rate.trim() ? Number(o.recommendation_rate) : null,
+                    })),
             },
             {
                 onSuccess: () => toast.success('Data karyawan berhasil ditambahkan.'),
@@ -105,7 +122,7 @@ export default function EmployeeCreate({
 
             <form
                 onSubmit={handleSubmit}
-                className="max-w-3xl space-y-5 rounded-xl border border-slate-200 bg-white p-5"
+                className="w-full max-w-full space-y-5 rounded-xl border border-slate-200 bg-white p-5"
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
@@ -252,6 +269,18 @@ export default function EmployeeCreate({
                         </div>
                     )}
                 </div>
+
+                <EmployeeCommissionFields
+                    consultationRate={consultationRate}
+                    onChangeConsultationRate={setConsultationRate}
+                    treatmentRate={treatmentRate}
+                    onChangeTreatmentRate={setTreatmentRate}
+                    recommendationRate={recommendationRate}
+                    onChangeRecommendationRate={setRecommendationRate}
+                    overrides={treatmentOverrides}
+                    onChangeOverrides={setTreatmentOverrides}
+                    treatments={treatments}
+                />
 
                 <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
                     <Link href="/hr/employees">

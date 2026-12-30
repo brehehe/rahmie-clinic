@@ -26,7 +26,13 @@ export default function AttendanceReport({
 }: {
     rows: Row[];
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        status?: string | null;
+    };
 }) {
     const columns: ColumnDef<Row>[] = [
         {
@@ -75,6 +81,16 @@ export default function AttendanceReport({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialStatus={filters.status}
+                searchPlaceholder="Cari Kode / Nama Karyawan / Departemen..."
+                statusFilter={{
+                    label: 'Status Karyawan',
+                    options: [
+                        { value: 'active', label: 'Aktif' },
+                        { value: 'inactive', label: 'Nonaktif' },
+                    ],
+                }}
                 onExportPdf={() =>
                     downloadTablePdf({
                         filename: 'laporan-absensi-karyawan.pdf',

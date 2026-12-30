@@ -5,14 +5,15 @@ use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
+use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::actions::clinical::{
     ExaminationInput, PhotoUploadLine, PrescriptionIngredient, PrescriptionLine, TreatmentOrderLine,
     add_medical_record_addendum, add_medical_record_photo, add_patient_allergy, clinical_photo_for_view,
-    delete_medical_record_photo, delete_patient_allergy, get_examination_workspace, get_visit_billing_summary,
-    list_clinical_followups, list_clinical_history, list_clinical_patients, list_clinical_prescriptions,
-    save_examination,
+    delete_medical_record_photo, delete_patient_allergy, finalized_visit_lock_reason, get_examination_workspace,
+    get_visit_billing_summary, list_clinical_followups, list_clinical_history, list_clinical_patients,
+    list_clinical_prescriptions, save_examination,
 };
 use crate::actions::rbac::{require_permission, user_has_branch_access, user_has_permission};
 use crate::actions::visits_queue::{default_poli_for_purpose, queue_code};
@@ -147,7 +148,7 @@ pub struct DeleteAllergyInput {
     pub allergy_id: Uuid,
 }
 
-fn parse_opt_decimal(val: Option<&str>) -> Option<Decimal> {
+pub(crate) fn parse_opt_decimal(val: Option<&str>) -> Option<Decimal> {
     val.map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(|s| Decimal::from_str(s).ok())
@@ -322,11 +323,22 @@ pub async fn show(Authenticated(user): Authenticated<User>, visit: Visit) -> lar
         get_visit_billing_summary(&visit),
     )?;
 
+    let edit_locked_reason = if record.as_ref().is_some_and(|r| r.status == "finalized") {
+        finalized_visit_lock_reason(visit.id, &visit.status).await?
+    } else if matches!(visit.status.as_str(), "completed" | "cancelled") {
+        Some("Rekam medis terkunci karena kunjungan sudah selesai atau dibatalkan.".to_string())
+    } else {
+        None
+    };
+    let can_edit_finalized = edit_locked_reason.is_none();
+
     Ok(inertia::render(
         "clinical/Examine",
         props! {
             visit => visit_with_patient,
             record,
+            can_edit_finalized,
+            edit_locked_reason,
             branch_name,
             doctor_name => user.name,
             treatments,
@@ -343,13 +355,24 @@ pub async fn show(Authenticated(user): Authenticated<User>, visit: Visit) -> lar
     ))
 }
 
-fn validate_opt_f64_range(raw: Option<&str>, min: f64, max: f64, msg: &str) -> laravel::Result<()> {
+fn validate_opt_f64_range(
+    field: &str,
+    raw: Option<&str>,
+    min: f64,
+    max: f64,
+    msg: &str,
+) -> laravel::Result<()> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
     };
-    let val = s.parse::<f64>().map_err(|_| laravel::abort_with(422, msg))?;
-    if !(min..=max).contains(&val) {
-        return Err(laravel::abort_with(422, msg));
+    let valid = s.parse::<f64>().is_ok_and(|val| (min..=max).contains(&val));
+    if !valid {
+        match field {
+            "temperature_c" => invalid!(temperature_c => msg),
+            "weight_kg" => invalid!(weight_kg => msg),
+            "height_cm" => invalid!(height_cm => msg),
+            _ => return Err(laravel::abort_with(422, msg)),
+        }
     }
     Ok(())
 }
@@ -359,42 +382,65 @@ fn validate_blood_pressure(raw: Option<&str>) -> laravel::Result<()> {
         return Ok(());
     };
     let msg = "Format tekanan darah tidak valid (gunakan sistolik/diastolik, mis. 120/80).";
-    let (sys_str, dia_str) = s.split_once('/').ok_or_else(|| laravel::abort_with(422, msg))?;
-    let sys = sys_str.trim().parse::<i32>().map_err(|_| laravel::abort_with(422, msg))?;
-    let dia = dia_str.trim().parse::<i32>().map_err(|_| laravel::abort_with(422, msg))?;
+    let Some((sys_str, dia_str)) = s.split_once('/') else {
+        invalid!(blood_pressure => msg);
+    };
+    let Ok(sys) = sys_str.trim().parse::<i32>() else {
+        invalid!(blood_pressure => msg);
+    };
+    let Ok(dia) = dia_str.trim().parse::<i32>() else {
+        invalid!(blood_pressure => msg);
+    };
     if !(50..=260).contains(&sys) || !(30..=160).contains(&dia) || sys <= dia {
-        return Err(laravel::abort_with(422, msg));
+        invalid!(blood_pressure => msg);
     }
     Ok(())
 }
 
-fn validate_examination_input(input: &SaveExaminationInput) -> laravel::Result<()> {
-    if let Some(hr) = input.heart_rate
+pub(crate) fn validate_vital_signs(
+    blood_pressure: Option<&str>,
+    heart_rate: Option<i32>,
+    temperature_c: Option<&str>,
+    weight_kg: Option<&str>,
+    height_cm: Option<&str>,
+) -> laravel::Result<()> {
+    if let Some(hr) = heart_rate
         && !(30..=220).contains(&hr)
     {
-        return Err(laravel::abort_with(
-            422,
-            "Detak jantung (nadi) harus antara 30–220 bpm.",
-        ));
+        invalid!(heart_rate => "Detak jantung (nadi) harus antara 30–220 bpm.");
     }
-    validate_blood_pressure(input.blood_pressure.as_deref())?;
+    validate_blood_pressure(blood_pressure)?;
     validate_opt_f64_range(
-        input.temperature_c.as_deref(),
+        "temperature_c",
+        temperature_c,
         32.0,
         43.0,
         "Suhu tubuh harus antara 32.0–43.0 °C.",
     )?;
     validate_opt_f64_range(
-        input.weight_kg.as_deref(),
+        "weight_kg",
+        weight_kg,
         1.0,
         350.0,
         "Berat badan harus antara 1.0–350.0 kg.",
     )?;
     validate_opt_f64_range(
-        input.height_cm.as_deref(),
+        "height_cm",
+        height_cm,
         30.0,
         250.0,
         "Tinggi badan harus antara 30.0–250.0 cm.",
+    )?;
+    Ok(())
+}
+
+fn validate_examination_input(input: &SaveExaminationInput) -> laravel::Result<()> {
+    validate_vital_signs(
+        input.blood_pressure.as_deref(),
+        input.heart_rate,
+        input.temperature_c.as_deref(),
+        input.weight_kg.as_deref(),
+        input.height_cm.as_deref(),
     )?;
     if let Some(raw_date) = input.follow_up_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let parsed = Date::from_str(raw_date)

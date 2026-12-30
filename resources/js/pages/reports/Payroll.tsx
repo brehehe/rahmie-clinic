@@ -25,7 +25,13 @@ export default function PayrollReport({
 }: {
     rows: Row[];
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        status?: string | null;
+    };
 }) {
     const columns: ColumnDef<Row>[] = [
         {
@@ -90,6 +96,16 @@ export default function PayrollReport({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialStatus={filters.status}
+                searchPlaceholder="Cari Kode / Nama Karyawan / Departemen..."
+                statusFilter={{
+                    label: 'Status Komisi',
+                    options: [
+                        { value: 'has_commission', label: 'Memiliki Komisi' },
+                        { value: 'no_commission', label: 'Belum Ada Komisi' },
+                    ],
+                }}
                 onExportPdf={() =>
                     downloadTablePdf({
                         filename: 'laporan-penggajian-sdm.pdf',

@@ -1,9 +1,10 @@
 import { router, usePage } from '@inertiajs/react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DateRangePicker } from '@/components/forms/date-range-picker';
 import { SelectSearch } from '@/components/forms/select-search';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
+import { Input } from '@/components/ui/input';
 import type { SharedProps } from '@/types';
 
 export { downloadCsv } from '@/lib/csv-export';
@@ -11,6 +12,12 @@ export { downloadCsv } from '@/lib/csv-export';
 interface Option {
     id: string;
     name: string;
+}
+
+export interface ReportFilterSelectConfig {
+    label: string;
+    allLabel?: string;
+    options: { value: string; label: string }[];
 }
 
 interface ReportPagination {
@@ -47,6 +54,14 @@ export function ReportToolbar({
     initialOptionId,
     initialStartDate,
     initialEndDate,
+    initialSearch,
+    initialStatus,
+    initialCategory,
+    initialMethod,
+    searchPlaceholder,
+    statusFilter,
+    categoryFilter,
+    methodFilter,
     showDateRange = true,
     exportScopeLabel = 'halaman ini',
     reportKey,
@@ -61,6 +76,14 @@ export function ReportToolbar({
     initialOptionId?: string | null;
     initialStartDate?: string | null;
     initialEndDate?: string | null;
+    initialSearch?: string | null;
+    initialStatus?: string | null;
+    initialCategory?: string | null;
+    initialMethod?: string | null;
+    searchPlaceholder?: string;
+    statusFilter?: ReportFilterSelectConfig;
+    categoryFilter?: ReportFilterSelectConfig;
+    methodFilter?: ReportFilterSelectConfig;
     showDateRange?: boolean;
     exportScopeLabel?: string;
     reportKey?: string;
@@ -74,9 +97,21 @@ export function ReportToolbar({
     const selectedId = initialOptionId ?? '';
     const startDate = initialStartDate ?? '';
     const endDate = initialEndDate ?? '';
+    const selectedStatus = initialStatus ?? '';
+    const selectedCategory = initialCategory ?? '';
+    const selectedMethod = initialMethod ?? '';
+    const [searchText, setSearchText] = useState(initialSearch ?? '');
     const currentPerPage = pagination?.perPage ?? 10;
     const [isFiltering, setIsFiltering] = useState(false);
     const requestId = useRef(0);
+
+    useEffect(() => {
+        setSearchText(initialSearch ?? '');
+    }, [initialSearch]);
+
+    const hasDetailFilters = Boolean(
+        (initialSearch ?? '').trim() || selectedStatus || selectedCategory || selectedMethod,
+    );
 
     // The CSV/PDF is built in the browser, so log the access server-side for audit.
     const traceExport = (format: 'csv' | 'pdf') => {
@@ -110,7 +145,17 @@ export function ReportToolbar({
         nextEnd: string,
         pageNum = 1,
         perPageNum = currentPerPage,
+        detailOverrides?: {
+            search?: string;
+            status?: string;
+            category?: string;
+            method?: string;
+        },
     ) => {
+        const nextSearch = (detailOverrides?.search ?? searchText).trim();
+        const nextStatus = detailOverrides?.status ?? selectedStatus;
+        const nextCategory = detailOverrides?.category ?? selectedCategory;
+        const nextMethod = detailOverrides?.method ?? selectedMethod;
         const id = ++requestId.current;
         router.get(
             basePath,
@@ -118,6 +163,10 @@ export function ReportToolbar({
                 [optionParamName]: nextId || undefined,
                 start_date: showDateRange && nextStart ? nextStart : undefined,
                 end_date: showDateRange && nextEnd ? nextEnd : undefined,
+                search: nextSearch || undefined,
+                status: nextStatus || undefined,
+                category: nextCategory || undefined,
+                method: nextMethod || undefined,
                 page: pageNum > 1 ? pageNum : undefined,
                 per_page: perPageNum !== 10 ? perPageNum : undefined,
             },
@@ -159,6 +208,90 @@ export function ReportToolbar({
                         endDate={endDate}
                         onApply={(nextStart, nextEnd) => applyFilter(selectedId, nextStart, nextEnd, 1)}
                     />
+                )}
+                {categoryFilter && (
+                    <div className="w-48">
+                        <SelectSearch
+                            label={categoryFilter.label}
+                            value={selectedCategory}
+                            onChange={(v) =>
+                                applyFilter(selectedId, startDate, endDate, 1, currentPerPage, { category: v })
+                            }
+                            options={[
+                                { value: '', label: categoryFilter.allLabel ?? `Semua ${categoryFilter.label}` },
+                                ...categoryFilter.options,
+                            ]}
+                        />
+                    </div>
+                )}
+                {statusFilter && (
+                    <div className="w-48">
+                        <SelectSearch
+                            label={statusFilter.label}
+                            value={selectedStatus}
+                            onChange={(v) =>
+                                applyFilter(selectedId, startDate, endDate, 1, currentPerPage, { status: v })
+                            }
+                            options={[
+                                { value: '', label: statusFilter.allLabel ?? `Semua ${statusFilter.label}` },
+                                ...statusFilter.options,
+                            ]}
+                        />
+                    </div>
+                )}
+                {methodFilter && (
+                    <div className="w-44">
+                        <SelectSearch
+                            label={methodFilter.label}
+                            value={selectedMethod}
+                            onChange={(v) =>
+                                applyFilter(selectedId, startDate, endDate, 1, currentPerPage, { method: v })
+                            }
+                            options={[
+                                { value: '', label: methodFilter.allLabel ?? `Semua ${methodFilter.label}` },
+                                ...methodFilter.options,
+                            ]}
+                        />
+                    </div>
+                )}
+                {searchPlaceholder && (
+                    <div className="flex min-w-[230px] flex-1 items-end gap-1.5 sm:max-w-xs">
+                        <div className="flex-1 space-y-1">
+                            <label
+                                htmlFor="report-toolbar-search"
+                                className="block text-xs font-semibold text-slate-700"
+                            >
+                                Cari Detail
+                            </label>
+                            <Input
+                                id="report-toolbar-search"
+                                value={searchText}
+                                onChange={(e) => setSearchText(e.target.value)}
+                                placeholder={searchPlaceholder}
+                            />
+                        </div>
+                        <Button type="submit" variant="outline" disabled={isFiltering}>
+                            Cari
+                        </Button>
+                    </div>
+                )}
+                {hasDetailFilters && (
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={isFiltering}
+                        onClick={() => {
+                            setSearchText('');
+                            applyFilter(selectedId, startDate, endDate, 1, currentPerPage, {
+                                search: '',
+                                status: '',
+                                category: '',
+                                method: '',
+                            });
+                        }}
+                    >
+                        Reset Filter
+                    </Button>
                 )}
                 {canExport && (
                     <div className="ml-auto flex flex-wrap items-center gap-2">

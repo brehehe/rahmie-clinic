@@ -55,7 +55,7 @@ export default function EventCreate() {
 
             <form
                 onSubmit={handleSubmit}
-                className="max-w-2xl space-y-4 rounded-xl border border-slate-200 bg-white p-5"
+                className="w-full max-w-full space-y-4 rounded-xl border border-slate-200 bg-white p-5"
             >
                 <div>
                     <label className="mb-1 block text-xs font-medium text-slate-700">

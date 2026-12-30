@@ -90,7 +90,7 @@ export default function OnlineOrderCreate({ products }: { products: ProductOptio
 
             <form
                 onSubmit={handleSubmit}
-                className="max-w-3xl space-y-5 rounded-xl border border-slate-200 bg-white p-5"
+                className="w-full max-w-full space-y-5 rounded-xl border border-slate-200 bg-white p-5"
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>

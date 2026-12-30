@@ -67,7 +67,7 @@ export function DataTable<T>({
                                     key={col.key}
                                     scope="col"
                                     className={cn(
-                                        'px-4 py-3 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]',
+                                        'whitespace-nowrap px-4 py-3 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]',
                                         col.align === 'right' && 'text-right',
                                     )}
                                 >
@@ -83,7 +83,7 @@ export function DataTable<T>({
                                     <td
                                         key={col.key}
                                         className={cn(
-                                            'px-4 py-3 text-[var(--color-text)]',
+                                            'whitespace-nowrap px-4 py-3 text-[var(--color-text)]',
                                             col.align === 'right' && 'text-right tabular-nums',
                                         )}
                                     >

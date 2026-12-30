@@ -67,10 +67,7 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
         [catalog.recommenders],
     );
 
-    const productMap = useMemo(
-        () => new Map(catalog.products.map((p) => [p.id, p])),
-        [catalog.products],
-    );
+    const productMap = useMemo(() => new Map(catalog.products.map((p) => [p.id, p])), [catalog.products]);
 
     const prescribedQtyByProduct = useMemo(() => {
         const map = new Map<string, number>();
@@ -268,8 +265,7 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                             {lines.map((line, index) => {
                                 const prod = productMap.get(line.product_id);
                                 const prescribedMax = prescribedQtyByProduct.get(line.product_id);
-                                const exceedsPrescription =
-                                    prescribedMax !== undefined && line.qty > prescribedMax;
+                                const exceedsPrescription = prescribedMax !== undefined && line.qty > prescribedMax;
                                 const exceedsStock = prod !== undefined && line.qty > prod.availableStock;
                                 return (
                                     <div
@@ -315,9 +311,7 @@ export function OrderEditView({ order, catalog, detailHref, pageTitle }: OrderEd
                                                         Batas resep dokter:{' '}
                                                         <strong
                                                             className={
-                                                                exceedsPrescription
-                                                                    ? 'text-rose-600'
-                                                                    : 'text-teal-700'
+                                                                exceedsPrescription ? 'text-rose-600' : 'text-teal-700'
                                                             }
                                                         >
                                                             {prescribedMax} pcs

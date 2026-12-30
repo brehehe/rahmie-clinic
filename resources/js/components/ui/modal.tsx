@@ -8,6 +8,7 @@ interface ModalProps {
     title: string;
     description?: string;
     children: ReactNode;
+    footer?: ReactNode;
     size?: 'md' | 'lg' | 'xl' | '2xl' | 'full';
 }
 
@@ -19,7 +20,7 @@ const sizeClasses: Record<NonNullable<ModalProps['size']>, string> = {
     full: 'h-dvh max-h-dvh max-w-none rounded-none sm:rounded-none',
 };
 
-export function Modal({ open, onClose, title, description, children, size = 'lg' }: ModalProps) {
+export function Modal({ open, onClose, title, description, children, footer, size = 'lg' }: ModalProps) {
     useEffect(() => {
         if (!open) return;
         const onKeyDown = (e: KeyboardEvent) => {
@@ -69,7 +70,19 @@ export function Modal({ open, onClose, title, description, children, size = 'lg'
                     </button>
                 </div>
 
-                <div className="overflow-y-auto px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">{children}</div>
+                <div
+                    className={cn(
+                        'flex-1 overflow-y-auto px-5 py-4',
+                        !footer && 'pb-[max(1rem,env(safe-area-inset-bottom))]',
+                    )}
+                >
+                    {children}
+                </div>
+                {footer && (
+                    <div className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                        {footer}
+                    </div>
+                )}
             </div>
         </div>
     );

@@ -22,6 +22,16 @@ interface EmployeeDetail {
     createdAt: string;
     roleNames: string[];
     branchNames: string[];
+    consultationCommissionRate: number | null;
+    treatmentCommissionRate: number | null;
+    recommendationCommissionRate: number | null;
+    treatmentCommissions: Array<{
+        treatmentId: string;
+        treatmentCode: string;
+        treatmentName: string;
+        commissionRate: number;
+        recommendationRate: number | null;
+    }>;
 }
 
 export default function EmployeeDetailView({ employee }: { employee: EmployeeDetail }) {
@@ -144,6 +154,54 @@ export default function EmployeeDetailView({ employee }: { employee: EmployeeDet
                         </dl>
                     ) : (
                         <p className="text-sm text-slate-500">Karyawan ini belum terhubung ke akun login aplikasi.</p>
+                    )}
+                </div>
+
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 md:col-span-2">
+                    <h2 className="text-sm font-semibold text-slate-900">Pengaturan Komisi Karyawan</h2>
+                    <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
+                        <div>
+                            <dt className="text-xs text-slate-500">Komisi Konsultasi</dt>
+                            <dd className="font-semibold text-slate-900">
+                                {employee.consultationCommissionRate !== null
+                                    ? `${employee.consultationCommissionRate}%`
+                                    : 'Ikuti Master Tindakan'}
+                            </dd>
+                        </div>
+                        <div>
+                            <dt className="text-xs text-slate-500">Komisi Tindakan / Perawatan</dt>
+                            <dd className="font-semibold text-slate-900">
+                                {employee.treatmentCommissionRate !== null
+                                    ? `${employee.treatmentCommissionRate}%`
+                                    : 'Ikuti Master Tindakan'}
+                            </dd>
+                        </div>
+                        <div>
+                            <dt className="text-xs text-slate-500">Komisi Rekomendasi</dt>
+                            <dd className="font-semibold text-slate-900">
+                                {employee.recommendationCommissionRate !== null
+                                    ? `${employee.recommendationCommissionRate}%`
+                                    : 'Ikuti Master Tindakan'}
+                            </dd>
+                        </div>
+                    </dl>
+                    {employee.treatmentCommissions && employee.treatmentCommissions.length > 0 && (
+                        <div className="border-t border-slate-200 pt-3">
+                            <div className="mb-2 text-xs font-semibold text-slate-700">Aturan Khusus per Tindakan</div>
+                            <div className="flex flex-wrap gap-2">
+                                {employee.treatmentCommissions.map((item) => (
+                                    <StatusBadge
+                                        key={item.treatmentId}
+                                        label={`${item.treatmentCode} — ${item.treatmentName}: ${item.commissionRate}%${
+                                            item.recommendationRate !== null
+                                                ? ` (Rek: ${item.recommendationRate}%)`
+                                                : ''
+                                        }`}
+                                        tone="info"
+                                    />
+                                ))}
+                            </div>
+                        </div>
                     )}
                 </div>
             </div>

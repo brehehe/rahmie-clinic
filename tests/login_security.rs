@@ -16,7 +16,7 @@ async fn login_page_minimizes_branch_payload_and_sets_security_headers() -> lara
         .assert_header("permissions-policy", "camera=(self), microphone=(), geolocation=()")
         .assert_header(
             "content-security-policy-report-only",
-            "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.bunny.net; font-src 'self' https://fonts.bunny.net data:; img-src 'self' data: blob: https:; connect-src 'self' ws: wss:; frame-ancestors 'self'",
+            "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.bunny.net; font-src 'self' https://fonts.bunny.net data:; img-src 'self' data: blob: https:; connect-src 'self' https://cloudflareinsights.com ws: wss:; frame-ancestors 'self'",
         )
         .assert_inertia()
         .component("auth/Login")

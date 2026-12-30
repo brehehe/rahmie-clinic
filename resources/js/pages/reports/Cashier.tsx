@@ -47,7 +47,13 @@ export default function CashierReport({
     methods: MethodRow[];
     summary: Summary;
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        status?: string | null;
+    };
 }) {
     const exportPdf = () => {
         downloadTablePdf({
@@ -188,6 +194,16 @@ export default function CashierReport({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialStatus={filters.status}
+                searchPlaceholder="Cari Nama Kasir..."
+                statusFilter={{
+                    label: 'Status Shift',
+                    options: [
+                        { value: 'open', label: 'Masih Buka' },
+                        { value: 'closed', label: 'Sudah Tutup' },
+                    ],
+                }}
                 exportScopeLabel="shift di halaman ini"
                 onExportPdf={exportPdf}
                 onExportCsv={exportCsv}

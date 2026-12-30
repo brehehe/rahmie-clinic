@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Modal } from '@/components/ui/modal';
 import { formatNumber, formatRupiah } from '@/lib/formatters';
+import { formatValidationErrorSummary } from '@/lib/validation-id';
 import type { SharedProps } from '@/types';
 
 interface VisitRow {
@@ -138,6 +139,7 @@ export default function RegistrationsIndex({
     const permissions = auth?.permissions ?? [];
 
     const [openModal, setOpenModal] = useState<'visit' | 'duty' | null>(null);
+    const [wizardStep, setWizardStep] = useState<1 | 2>(1);
     const [callingId, setCallingId] = useState<string | null>(null);
     const [search, setSearch] = useState(filters.search ?? '');
     const [statusFilter, setStatusFilter] = useState(filters.status ?? 'all');
@@ -152,6 +154,19 @@ export default function RegistrationsIndex({
         consultant_id: activeDoctors[0]?.id ?? '',
         source: 'offline',
         planned_deposits: [] as { deposit_id: string; qty: number }[],
+        chief_complaint: '',
+        medical_history: '',
+        subjective: '',
+        blood_pressure: '',
+        heart_rate: '',
+        temperature_c: '',
+        weight_kg: '',
+        height_cm: '',
+        objective: '',
+        icd10_code: '',
+        assessment_diagnosis: '',
+        plan: '',
+        clinical_notes: '',
     });
 
     const dutyForm = useForm({
@@ -197,18 +212,53 @@ export default function RegistrationsIndex({
         applyFilter(search, statusFilter);
     };
 
-    const handleVisitSubmit = (e: FormEvent) => {
-        e.preventDefault();
+    const submitVisit = () => {
         visitForm.post('/registrations', {
             onSuccess: () => {
                 visitForm.reset();
+                setWizardStep(1);
                 setOpenModal(null);
                 toast.success('Kunjungan terdaftar', 'Pasien berhasil masuk ke antrean poli.');
             },
-            onError: () => {
-                toast.error('Gagal mendaftarkan kunjungan', 'Periksa kembali data pasien yang diinput.');
+            onError: (errors) => {
+                const step1Keys = [
+                    'patient_id',
+                    'new_patient_name',
+                    'new_patient_phone',
+                    'poli_name',
+                    'consultant_id',
+                    'purpose',
+                    'source',
+                ];
+                const step2Keys = [
+                    'chief_complaint',
+                    'medical_history',
+                    'subjective',
+                    'blood_pressure',
+                    'heart_rate',
+                    'temperature_c',
+                    'weight_kg',
+                    'height_cm',
+                    'objective',
+                    'icd10_code',
+                    'assessment_diagnosis',
+                    'plan',
+                    'clinical_notes',
+                ];
+                const errKeys = Object.keys(errors);
+                if (errKeys.some((k) => step1Keys.includes(k))) {
+                    setWizardStep(1);
+                } else if (errKeys.some((k) => step2Keys.includes(k))) {
+                    setWizardStep(2);
+                }
+                toast.error('Gagal mendaftarkan kunjungan', formatValidationErrorSummary(errors));
             },
         });
+    };
+
+    const handleVisitSubmit = (e: FormEvent) => {
+        e.preventDefault();
+        submitVisit();
     };
 
     const handleDutySubmit = (e: FormEvent) => {
@@ -528,191 +578,479 @@ export default function RegistrationsIndex({
                 </form>
             </Modal>
 
-            {/* Modal: Registrasi Kunjungan Pasien */}
+            {/* Modal: Registrasi Kunjungan Pasien (Fullpage Wizard) */}
             <Modal
                 open={openModal === 'visit'}
-                onClose={() => setOpenModal(null)}
+                onClose={() => {
+                    setWizardStep(1);
+                    setOpenModal(null);
+                }}
                 title="Registrasi Kunjungan Pasien"
-                description="Daftarkan pasien langsung ke antrean poli cabang aktif."
-                size="lg"
-            >
-                <form onSubmit={handleVisitSubmit} className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    <SelectSearch
-                        id="visit_patient_id"
-                        label="Pilih Pasien Terdaftar (Opsional)"
-                        value={visitForm.data.patient_id}
-                        onChange={(v) => {
-                            visitForm.setData('patient_id', v);
-                            visitForm.setData('planned_deposits', []);
-                        }}
-                        options={patientOptions}
-                        emptyOptionLabel="— Pasien Baru —"
-                        error={visitForm.errors.patient_id}
-                        searchPlaceholder="Cari nama atau kode PL..."
-                        createHref="/patients"
-                        createLabel="Tambah Pasien Baru"
-                    />
-
-                    <SelectSearch
-                        id="visit_poli_name"
-                        label="Poli / Ruangan"
-                        value={visitForm.data.poli_name}
-                        onChange={(v) => visitForm.setData('poli_name', v)}
-                        options={POLI_OPTIONS}
-                        required
-                        error={visitForm.errors.poli_name}
-                    />
-
-                    {selectedPatientDeposits.length > 0 && (
-                        <div className="md:col-span-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2.5 text-xs text-teal-900">
-                            <div className="font-semibold">
-                                Pasien memiliki {selectedPatientDeposits.length} deposit aktif — pilih yang akan dipakai
-                                pada kunjungan ini (opsional):
-                            </div>
-                            <div className="mt-2 flex flex-wrap gap-2">
-                                {selectedPatientDeposits.map((dep) => {
-                                    const selectedItem = visitForm.data.planned_deposits.find(
-                                        (item) => item.deposit_id === dep.id,
-                                    );
-                                    const checked = Boolean(selectedItem);
-                                    return (
-                                        <div
-                                            key={dep.id}
-                                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] transition ${
-                                                checked
-                                                    ? 'border-teal-600 bg-teal-600 text-white'
-                                                    : 'border-teal-200 bg-white text-teal-900 hover:border-teal-400'
-                                            }`}
-                                        >
-                                            <label className="inline-flex cursor-pointer items-center gap-1.5">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={checked}
-                                                    onChange={(e) => {
-                                                        const next = e.target.checked
-                                                            ? [
-                                                                  ...visitForm.data.planned_deposits,
-                                                                  { deposit_id: dep.id, qty: 1 },
-                                                              ]
-                                                            : visitForm.data.planned_deposits.filter(
-                                                                  (item) => item.deposit_id !== dep.id,
-                                                              );
-                                                        visitForm.setData('planned_deposits', next);
-                                                    }}
-                                                    className="sr-only"
-                                                />
-                                                <span className="font-semibold">{dep.label}</span>
-                                                {dep.remainingQty > 0 && (
-                                                    <span
-                                                        className={`rounded px-1 font-medium ${
-                                                            checked
-                                                                ? 'bg-teal-700 text-white'
-                                                                : 'bg-teal-100 text-teal-800'
-                                                        }`}
-                                                    >
-                                                        Sisa {dep.remainingQty} sesi
-                                                    </span>
-                                                )}
-                                                <span
-                                                    className={`font-mono ${checked ? 'text-teal-100' : 'text-slate-600'}`}
-                                                >
-                                                    {formatRupiah(dep.balance)}
-                                                </span>
-                                            </label>
-                                            {checked && (
-                                                <label className="ml-1 inline-flex items-center gap-1 border-l border-teal-400/50 pl-1.5 text-[10px] font-medium text-teal-50">
-                                                    Qty
-                                                    <input
-                                                        type="number"
-                                                        min={1}
-                                                        max={dep.remainingQty > 0 ? dep.remainingQty : undefined}
-                                                        value={selectedItem?.qty ?? 1}
-                                                        onChange={(e) => {
-                                                            const raw = Math.max(1, Number(e.target.value) || 1);
-                                                            const clamped =
-                                                                dep.remainingQty > 0
-                                                                    ? Math.min(dep.remainingQty, raw)
-                                                                    : raw;
-                                                            visitForm.setData(
-                                                                'planned_deposits',
-                                                                visitForm.data.planned_deposits.map((item) =>
-                                                                    item.deposit_id === dep.id
-                                                                        ? { ...item, qty: clamped }
-                                                                        : item,
-                                                                ),
-                                                            );
-                                                        }}
-                                                        className="h-5 w-12 rounded bg-white px-1 text-center text-[11px] font-semibold tabular-nums text-slate-900"
-                                                    />
-                                                </label>
-                                            )}
-                                        </div>
-                                    );
-                                })}
+                description="Daftarkan pasien langsung ke antrean poli cabang aktif dan isi SOAP/Vital awal bila diperlukan."
+                size="full"
+                footer={
+                    wizardStep === 1 ? (
+                        <div className="flex w-full flex-wrap items-center justify-between gap-3">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => {
+                                    setWizardStep(1);
+                                    setOpenModal(null);
+                                }}
+                            >
+                                Batal
+                            </Button>
+                            <div className="flex flex-wrap items-center gap-2.5">
+                                <Button
+                                    key="quick-submit-step-1"
+                                    type="button"
+                                    variant="secondary"
+                                    disabled={visitForm.processing}
+                                    onClick={submitVisit}
+                                >
+                                    {visitForm.processing ? 'Menyimpan...' : 'Langsung Daftarkan'}
+                                </Button>
+                                <Button
+                                    key="next-to-step-2"
+                                    type="button"
+                                    variant="primary"
+                                    onClick={() => {
+                                        if (!visitForm.data.patient_id && !visitForm.data.new_patient_name.trim()) {
+                                            toast.error(
+                                                'Data pasien belum lengkap',
+                                                'Pilih pasien terdaftar atau isi nama pasien baru.',
+                                            );
+                                            return;
+                                        }
+                                        setWizardStep(2);
+                                    }}
+                                >
+                                    Lanjut: Isi SOAP &amp; Vital →
+                                </Button>
                             </div>
                         </div>
-                    )}
-
-                    {!visitForm.data.patient_id && (
-                        <>
-                            <TextField
-                                name="new_patient_name"
-                                label="Nama Pasien Baru"
-                                value={visitForm.data.new_patient_name}
-                                onChange={(v) => visitForm.setData('new_patient_name', v)}
-                                placeholder="Nama lengkap pasien"
-                                required
-                                error={visitForm.errors.new_patient_name}
-                            />
-                            <TextField
-                                name="new_patient_phone"
-                                label="No. HP Pasien"
-                                type="tel"
-                                value={visitForm.data.new_patient_phone}
-                                onChange={(v) => visitForm.setData('new_patient_phone', v)}
-                                placeholder="0812..."
-                                error={visitForm.errors.new_patient_phone}
-                            />
-                        </>
-                    )}
-
-                    <SelectSearch
-                        id="visit_consultant_id"
-                        label="Dokter / Pelaksana Aktif"
-                        value={visitForm.data.consultant_id}
-                        onChange={(v) => visitForm.setData('consultant_id', v)}
-                        options={activeDoctorOptions}
-                        emptyOptionLabel="— Pilih Dokter —"
-                        error={visitForm.errors.consultant_id}
-                        searchPlaceholder="Cari dokter..."
-                    />
-
-                    <SelectSearch
-                        id="visit_purpose"
-                        label="Jenis Layanan"
-                        value={visitForm.data.purpose}
-                        onChange={(v) => visitForm.setData('purpose', v)}
-                        options={PURPOSE_OPTIONS}
-                        error={visitForm.errors.purpose}
-                    />
-
-                    <SelectSearch
-                        id="visit_source"
-                        label="Sumber Kunjungan"
-                        value={visitForm.data.source}
-                        onChange={(v) => visitForm.setData('source', v)}
-                        options={VISIT_SOURCE_OPTIONS}
-                        error={visitForm.errors.source}
-                    />
-
-                    <div className="md:col-span-2">
-                        <FormActions
-                            submitLabel="Daftarkan Kunjungan"
-                            submitting={visitForm.processing}
-                            onCancel={() => setOpenModal(null)}
-                        />
+                    ) : (
+                        <div className="flex w-full flex-wrap items-center justify-between gap-3">
+                            <Button
+                                key="back-to-step-1"
+                                type="button"
+                                variant="outline"
+                                onClick={() => setWizardStep(1)}
+                            >
+                                ← Kembali ke Langkah 1
+                            </Button>
+                            <div className="flex items-center gap-2.5">
+                                <Button
+                                    key="cancel-step-2"
+                                    type="button"
+                                    variant="outline"
+                                    onClick={() => {
+                                        setWizardStep(1);
+                                        setOpenModal(null);
+                                    }}
+                                >
+                                    Batal
+                                </Button>
+                                <Button
+                                    key="submit-step-2"
+                                    type="button"
+                                    variant="primary"
+                                    disabled={visitForm.processing}
+                                    onClick={submitVisit}
+                                >
+                                    {visitForm.processing ? 'Menyimpan...' : 'Daftarkan Kunjungan'}
+                                </Button>
+                            </div>
+                        </div>
+                    )
+                }
+            >
+                <div className="w-full max-w-full">
+                    {/* Wizard Stepper */}
+                    <div className="mb-6 grid w-full grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-2">
+                        <button
+                            type="button"
+                            onClick={() => setWizardStep(1)}
+                            className={`flex items-center gap-3 rounded-lg px-4 py-2.5 text-left transition ${
+                                wizardStep === 1
+                                    ? 'bg-white text-teal-900 shadow-sm ring-1 ring-teal-500/30'
+                                    : 'text-slate-600 hover:bg-white/60'
+                            }`}
+                        >
+                            <span
+                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                                    wizardStep === 1 ? 'bg-teal-700 text-white' : 'bg-slate-200 text-slate-700'
+                                }`}
+                            >
+                                1
+                            </span>
+                            <div className="min-w-0">
+                                <div className="text-xs font-semibold">Langkah 1: Data Kunjungan &amp; Pasien</div>
+                                <div className="truncate text-[11px] text-slate-500">
+                                    Pilih pasien, poli, dokter &amp; sumber kedatangan
+                                </div>
+                            </div>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                if (!visitForm.data.patient_id && !visitForm.data.new_patient_name.trim()) {
+                                    toast.error(
+                                        'Data pasien belum lengkap',
+                                        'Pilih pasien terdaftar atau isi nama pasien baru.',
+                                    );
+                                    return;
+                                }
+                                setWizardStep(2);
+                            }}
+                            className={`flex items-center gap-3 rounded-lg px-4 py-2.5 text-left transition ${
+                                wizardStep === 2
+                                    ? 'bg-white text-teal-900 shadow-sm ring-1 ring-teal-500/30'
+                                    : 'text-slate-600 hover:bg-white/60'
+                            }`}
+                        >
+                            <span
+                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                                    wizardStep === 2 ? 'bg-teal-700 text-white' : 'bg-slate-200 text-slate-700'
+                                }`}
+                            >
+                                2
+                            </span>
+                            <div className="min-w-0">
+                                <div className="text-xs font-semibold">
+                                    Langkah 2: SOAP, Tanda Vital &amp; Diagnosa (Opsional)
+                                </div>
+                                <div className="truncate text-[11px] text-slate-500">
+                                    Draft awal resepsionis, tetap dapat diubah dokter
+                                </div>
+                            </div>
+                        </button>
                     </div>
-                </form>
+
+                    <form
+                        id="visit-registration-form"
+                        onSubmit={handleVisitSubmit}
+                        className="grid w-full max-w-full grid-cols-1 gap-4 md:grid-cols-2"
+                    >
+                        {Object.keys(visitForm.errors).length > 0 && (
+                            <div className="md:col-span-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+                                <div className="font-semibold">Mohon periksa isian berikut:</div>
+                                <ul className="mt-1 list-disc pl-4">
+                                    {Object.entries(visitForm.errors).map(([key, msg]) => (
+                                        <li key={key}>{msg}</li>
+                                    ))}
+                                </ul>
+                            </div>
+                        )}
+                        {wizardStep === 1 && (
+                            <>
+                                <SelectSearch
+                                    id="visit_patient_id"
+                                    label="Pilih Pasien Terdaftar (Opsional)"
+                                    value={visitForm.data.patient_id}
+                                    onChange={(v) => {
+                                        visitForm.setData('patient_id', v);
+                                        visitForm.setData('planned_deposits', []);
+                                    }}
+                                    options={patientOptions}
+                                    emptyOptionLabel="— Pasien Baru —"
+                                    error={visitForm.errors.patient_id}
+                                    searchPlaceholder="Cari nama atau kode PL..."
+                                    createHref="/patients"
+                                    createLabel="Tambah Pasien Baru"
+                                />
+
+                                <SelectSearch
+                                    id="visit_poli_name"
+                                    label="Poli / Ruangan"
+                                    value={visitForm.data.poli_name}
+                                    onChange={(v) => visitForm.setData('poli_name', v)}
+                                    options={POLI_OPTIONS}
+                                    required
+                                    error={visitForm.errors.poli_name}
+                                />
+
+                                {selectedPatientDeposits.length > 0 && (
+                                    <div className="md:col-span-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-2.5 text-xs text-teal-900">
+                                        <div className="font-semibold">
+                                            Pasien memiliki {selectedPatientDeposits.length} deposit aktif — pilih yang
+                                            akan dipakai pada kunjungan ini (opsional):
+                                        </div>
+                                        <div className="mt-2 flex flex-wrap gap-2">
+                                            {selectedPatientDeposits.map((dep) => {
+                                                const selectedItem = visitForm.data.planned_deposits.find(
+                                                    (item) => item.deposit_id === dep.id,
+                                                );
+                                                const checked = Boolean(selectedItem);
+                                                return (
+                                                    <div
+                                                        key={dep.id}
+                                                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] transition ${
+                                                            checked
+                                                                ? 'border-teal-600 bg-teal-600 text-white'
+                                                                : 'border-teal-200 bg-white text-teal-900 hover:border-teal-400'
+                                                        }`}
+                                                    >
+                                                        <label className="inline-flex cursor-pointer items-center gap-1.5">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={checked}
+                                                                onChange={(e) => {
+                                                                    const next = e.target.checked
+                                                                        ? [
+                                                                              ...visitForm.data.planned_deposits,
+                                                                              { deposit_id: dep.id, qty: 1 },
+                                                                          ]
+                                                                        : visitForm.data.planned_deposits.filter(
+                                                                              (item) => item.deposit_id !== dep.id,
+                                                                          );
+                                                                    visitForm.setData('planned_deposits', next);
+                                                                }}
+                                                                className="sr-only"
+                                                            />
+                                                            <span className="font-semibold">{dep.label}</span>
+                                                            {dep.remainingQty > 0 && (
+                                                                <span
+                                                                    className={`rounded px-1 font-medium ${
+                                                                        checked
+                                                                            ? 'bg-teal-700 text-white'
+                                                                            : 'bg-teal-100 text-teal-800'
+                                                                    }`}
+                                                                >
+                                                                    Sisa {dep.remainingQty} sesi
+                                                                </span>
+                                                            )}
+                                                            <span
+                                                                className={`font-mono ${checked ? 'text-teal-100' : 'text-slate-600'}`}
+                                                            >
+                                                                {formatRupiah(dep.balance)}
+                                                            </span>
+                                                        </label>
+                                                        {checked && (
+                                                            <label className="ml-1 inline-flex items-center gap-1 border-l border-teal-400/50 pl-1.5 text-[10px] font-medium text-teal-50">
+                                                                Qty
+                                                                <input
+                                                                    type="number"
+                                                                    min={1}
+                                                                    max={
+                                                                        dep.remainingQty > 0
+                                                                            ? dep.remainingQty
+                                                                            : undefined
+                                                                    }
+                                                                    value={selectedItem?.qty ?? 1}
+                                                                    onChange={(e) => {
+                                                                        const raw = Math.max(
+                                                                            1,
+                                                                            Number(e.target.value) || 1,
+                                                                        );
+                                                                        const clamped =
+                                                                            dep.remainingQty > 0
+                                                                                ? Math.min(dep.remainingQty, raw)
+                                                                                : raw;
+                                                                        visitForm.setData(
+                                                                            'planned_deposits',
+                                                                            visitForm.data.planned_deposits.map(
+                                                                                (item) =>
+                                                                                    item.deposit_id === dep.id
+                                                                                        ? { ...item, qty: clamped }
+                                                                                        : item,
+                                                                            ),
+                                                                        );
+                                                                    }}
+                                                                    className="h-5 w-12 rounded bg-white px-1 text-center text-[11px] font-semibold tabular-nums text-slate-900"
+                                                                />
+                                                            </label>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {!visitForm.data.patient_id && (
+                                    <>
+                                        <TextField
+                                            name="new_patient_name"
+                                            label="Nama Pasien Baru"
+                                            value={visitForm.data.new_patient_name}
+                                            onChange={(v) => visitForm.setData('new_patient_name', v)}
+                                            placeholder="Nama lengkap pasien"
+                                            required
+                                            error={visitForm.errors.new_patient_name}
+                                        />
+                                        <TextField
+                                            name="new_patient_phone"
+                                            label="No. HP Pasien"
+                                            type="tel"
+                                            value={visitForm.data.new_patient_phone}
+                                            onChange={(v) => visitForm.setData('new_patient_phone', v)}
+                                            placeholder="0812..."
+                                            error={visitForm.errors.new_patient_phone}
+                                        />
+                                    </>
+                                )}
+
+                                <SelectSearch
+                                    id="visit_consultant_id"
+                                    label="Dokter / Pelaksana Aktif"
+                                    value={visitForm.data.consultant_id}
+                                    onChange={(v) => visitForm.setData('consultant_id', v)}
+                                    options={activeDoctorOptions}
+                                    emptyOptionLabel="— Pilih Dokter —"
+                                    error={visitForm.errors.consultant_id}
+                                    searchPlaceholder="Cari dokter..."
+                                />
+
+                                <SelectSearch
+                                    id="visit_purpose"
+                                    label="Jenis Layanan"
+                                    value={visitForm.data.purpose}
+                                    onChange={(v) => visitForm.setData('purpose', v)}
+                                    options={PURPOSE_OPTIONS}
+                                    error={visitForm.errors.purpose}
+                                />
+
+                                <SelectSearch
+                                    id="visit_source"
+                                    label="Sumber Kunjungan"
+                                    value={visitForm.data.source}
+                                    onChange={(v) => visitForm.setData('source', v)}
+                                    options={VISIT_SOURCE_OPTIONS}
+                                    error={visitForm.errors.source}
+                                />
+                            </>
+                        )}
+
+                        {wizardStep === 2 && (
+                            <>
+                                <div className="md:col-span-2 rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-xs text-teal-900">
+                                    Isian di bawah ini bersifat <strong>opsional</strong> sebagai draft awal oleh
+                                    resepsionis. Dokter tetap dapat melihat dan mengubah seluruh data SOAP, Tanda Vital,
+                                    dan Diagnosa di halaman pemeriksaan.
+                                </div>
+
+                                <TextField
+                                    name="chief_complaint"
+                                    label="Keluhan Utama"
+                                    value={visitForm.data.chief_complaint}
+                                    onChange={(v) => visitForm.setData('chief_complaint', v)}
+                                    placeholder="Contoh: Jerawat meradang di pipi sejak 2 minggu"
+                                />
+                                <TextField
+                                    name="medical_history"
+                                    label="Riwayat Penyakit / Alergi Awal"
+                                    value={visitForm.data.medical_history}
+                                    onChange={(v) => visitForm.setData('medical_history', v)}
+                                    placeholder="Opsional"
+                                />
+                                <div className="md:col-span-2">
+                                    <label
+                                        htmlFor="reg_subjective"
+                                        className="mb-1 block text-xs font-medium text-slate-700"
+                                    >
+                                        Anamnesis / Subjective (S)
+                                    </label>
+                                    <textarea
+                                        id="reg_subjective"
+                                        rows={3}
+                                        value={visitForm.data.subjective}
+                                        onChange={(e) => visitForm.setData('subjective', e.target.value)}
+                                        placeholder="Riwayat keluhan, durasi, skincare yang sedang dipakai..."
+                                        className="w-full rounded-[var(--radius-control)] border border-[var(--color-control-border)] bg-white p-2.5 text-sm"
+                                    />
+                                </div>
+                                <div className="md:col-span-2 grid grid-cols-2 gap-3 md:grid-cols-5">
+                                    <TextField
+                                        name="blood_pressure"
+                                        label="Tekanan Darah"
+                                        value={visitForm.data.blood_pressure}
+                                        onChange={(v) => visitForm.setData('blood_pressure', v)}
+                                        placeholder="120/80"
+                                        error={visitForm.errors.blood_pressure}
+                                    />
+                                    <TextField
+                                        name="heart_rate"
+                                        label="Nadi (bpm)"
+                                        value={visitForm.data.heart_rate}
+                                        onChange={(v) => visitForm.setData('heart_rate', v)}
+                                        placeholder="78"
+                                        error={visitForm.errors.heart_rate}
+                                    />
+                                    <TextField
+                                        name="temperature_c"
+                                        label="Suhu (°C)"
+                                        value={visitForm.data.temperature_c}
+                                        onChange={(v) => visitForm.setData('temperature_c', v)}
+                                        placeholder="36.5"
+                                        error={visitForm.errors.temperature_c}
+                                    />
+                                    <TextField
+                                        name="weight_kg"
+                                        label="Berat (kg)"
+                                        value={visitForm.data.weight_kg}
+                                        onChange={(v) => visitForm.setData('weight_kg', v)}
+                                        placeholder="55"
+                                        error={visitForm.errors.weight_kg}
+                                    />
+                                    <TextField
+                                        name="height_cm"
+                                        label="Tinggi (cm)"
+                                        value={visitForm.data.height_cm}
+                                        onChange={(v) => visitForm.setData('height_cm', v)}
+                                        placeholder="160"
+                                        error={visitForm.errors.height_cm}
+                                    />
+                                </div>
+                                <div className="md:col-span-2">
+                                    <label
+                                        htmlFor="reg_objective"
+                                        className="mb-1 block text-xs font-medium text-slate-700"
+                                    >
+                                        Pemeriksaan Fisik / Objective (O)
+                                    </label>
+                                    <textarea
+                                        id="reg_objective"
+                                        rows={3}
+                                        value={visitForm.data.objective}
+                                        onChange={(e) => visitForm.setData('objective', e.target.value)}
+                                        placeholder="Kondisi kulit / temuan objektif awal..."
+                                        className="w-full rounded-[var(--radius-control)] border border-[var(--color-control-border)] bg-white p-2.5 text-sm"
+                                    />
+                                </div>
+                                <TextField
+                                    name="icd10_code"
+                                    label="Kode ICD-10 (Opsional)"
+                                    value={visitForm.data.icd10_code}
+                                    onChange={(v) => visitForm.setData('icd10_code', v)}
+                                    placeholder="Mis. L70.0"
+                                />
+                                <TextField
+                                    name="assessment_diagnosis"
+                                    label="Diagnosa Awal (Assessment)"
+                                    value={visitForm.data.assessment_diagnosis}
+                                    onChange={(v) => visitForm.setData('assessment_diagnosis', v)}
+                                    placeholder="Diagnosa awal..."
+                                />
+                                <TextField
+                                    name="plan"
+                                    label="Rencana Terapi / Plan"
+                                    value={visitForm.data.plan}
+                                    onChange={(v) => visitForm.setData('plan', v)}
+                                    placeholder="Rencana tindakan / edukasi awal..."
+                                />
+                                <TextField
+                                    name="clinical_notes"
+                                    label="Catatan Tambahan"
+                                    value={visitForm.data.clinical_notes}
+                                    onChange={(v) => visitForm.setData('clinical_notes', v)}
+                                    placeholder="Catatan internal..."
+                                />
+                            </>
+                        )}
+                    </form>
+                </div>
             </Modal>
         </AppShell>
     );

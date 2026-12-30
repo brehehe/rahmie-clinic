@@ -1160,7 +1160,7 @@ async fn prescription_ingredient_stock(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn deduct_single_product_stock(
+pub(crate) async fn deduct_single_product_stock(
     tx: &mut db::AnyTransaction<'_>,
     branch_id: Uuid,
     prod_id: Uuid,
@@ -1559,7 +1559,9 @@ pub(crate) async fn sync_prescription_to_pharmacy_and_pos(
         .filter(PharmacyOrder::prescription_id.eq(prescription_id))
         .first()
         .await?;
-    if existing.is_some() {
+    if let Some(ref po) = existing
+        && po.handover_status != HandoverStatus::WaitingPayment.as_str()
+    {
         return Ok(());
     }
 
@@ -1581,35 +1583,58 @@ pub(crate) async fn sync_prescription_to_pharmacy_and_pos(
         .unwrap_or_else(|| "Pasien Klinik".to_string());
     let customer_phone = patient.and_then(|p| p.phone);
 
-    let (period_year, period_month) =
-        crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
-    let bill_number = next_document_number(
-        branch.company_id,
-        branch.id,
-        &branch.code,
-        DocumentType::PharmacyBill,
-        period_year,
-        period_month,
-    )
-    .await?;
-
     let mut invoice = find_or_create_visit_invoice(branch, visit_id, patient_id, doctor_id).await?;
     let promotions = active_promotion_rules(branch.company_id).await?;
-    let order = create!(PharmacyOrder {
-        branch_id: branch.id,
-        visit_id: Some(visit_id),
-        prescription_id: Some(prescription_id),
-        patient_id: Some(patient_id),
-        customer_name,
-        customer_phone,
-        bill_number,
-        sale_type: SALE_TYPE_PRESCRIPTION,
-        pharmacist_id: doctor_id,
-        subtotal: Decimal::from(0),
-        grand_total: Decimal::from(0),
-        handover_status: HandoverStatus::WaitingPayment.as_str(),
-    })
-    .await?;
+    let order = if let Some(mut po) = existing {
+        let po_id = po.id;
+        db::query!(
+            "DELETE FROM invoice_items
+             WHERE item_type = 'pharmacy'
+               AND source_id IN (SELECT id FROM pharmacy_order_items WHERE pharmacy_order_id = {po_id})"
+        )
+        .update()
+        .await?;
+        db::query!("DELETE FROM pharmacy_order_items WHERE pharmacy_order_id = {po_id}")
+            .update()
+            .await?;
+        update!(po {
+            customer_name,
+            customer_phone,
+            pharmacist_id: doctor_id,
+            subtotal: Decimal::from(0),
+            discount_total: Decimal::from(0),
+            grand_total: Decimal::from(0),
+        })
+        .await?;
+        po
+    } else {
+        let (period_year, period_month) =
+            crate::support::business_date::document_period(crate::support::business_date::clinic_date_now());
+        let bill_number = next_document_number(
+            branch.company_id,
+            branch.id,
+            &branch.code,
+            DocumentType::PharmacyBill,
+            period_year,
+            period_month,
+        )
+        .await?;
+        create!(PharmacyOrder {
+            branch_id: branch.id,
+            visit_id: Some(visit_id),
+            prescription_id: Some(prescription_id),
+            patient_id: Some(patient_id),
+            customer_name,
+            customer_phone,
+            bill_number,
+            sale_type: SALE_TYPE_PRESCRIPTION,
+            pharmacist_id: doctor_id,
+            subtotal: Decimal::from(0),
+            grand_total: Decimal::from(0),
+            handover_status: HandoverStatus::WaitingPayment.as_str(),
+        })
+        .await?
+    };
 
     for row in rx_rows {
         let prod_id = row.try_get::<Option<Uuid>>("product_id").ok().flatten();

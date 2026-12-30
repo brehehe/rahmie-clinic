@@ -481,13 +481,60 @@ pub async fn show_receipt(
     ))
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferWarehouseStock {
+    warehouse_id: String,
+    product_id: String,
+    on_hand_qty: i32,
+    reserved_qty: i32,
+    quarantined_qty: i32,
+    available_qty: i32,
+}
+
 pub async fn create_transfer(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     require_permission(user.id, "inventory.view").await?;
     let allowed = warehouse_ids_for_user(user.id, None).await?;
     let data = list_mutations_data(&allowed).await?;
+    let stock_rows = if allowed.is_empty() {
+        Vec::new()
+    } else {
+        laravel::db::query!(
+            "SELECT ps.warehouse_id::text AS warehouse_id,
+                    ps.product_id::text AS product_id,
+                    COALESCE(SUM(ps.on_hand_qty), 0)::int4 AS on_hand_qty,
+                    COALESCE(SUM(ps.reserved_qty), 0)::int4 AS reserved_qty,
+                    COALESCE(SUM(ps.quarantined_qty), 0)::int4 AS quarantined_qty,
+                    COALESCE(SUM(
+                        CASE
+                            WHEN pb.expired_date IS NULL OR pb.expired_date >= CURRENT_DATE
+                            THEN GREATEST(ps.on_hand_qty - ps.reserved_qty - ps.quarantined_qty, 0)
+                            ELSE 0
+                        END
+                    ), 0)::int4 AS available_qty
+             FROM product_stocks ps
+             LEFT JOIN product_batches pb ON pb.id = ps.product_batch_id
+             WHERE ps.warehouse_id IN ({...allowed})
+             GROUP BY ps.warehouse_id, ps.product_id"
+        )
+        .select()
+        .await
+        .unwrap_or_default()
+    };
+    let stocks: Vec<TransferWarehouseStock> = stock_rows
+        .into_iter()
+        .map(|r| TransferWarehouseStock {
+            warehouse_id: r.try_get("warehouse_id").unwrap_or_default(),
+            product_id: r.try_get("product_id").unwrap_or_default(),
+            on_hand_qty: r.try_get("on_hand_qty").unwrap_or(0),
+            reserved_qty: r.try_get("reserved_qty").unwrap_or(0),
+            quarantined_qty: r.try_get("quarantined_qty").unwrap_or(0),
+            available_qty: r.try_get("available_qty").unwrap_or(0),
+        })
+        .collect();
     Ok(inertia::render(
         "inventory/TransferCreate",
-        props! { warehouses => data.warehouses, products => data.products },
+        props! { warehouses => data.warehouses, products => data.products, stocks },
     ))
 }
 

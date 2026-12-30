@@ -45,7 +45,14 @@ export default function TransactionsReport({
     summary: Summary;
     chart_series: TransactionChartPoint[];
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        status?: string | null;
+        method?: string | null;
+    };
 }) {
     const columns: ColumnDef<Row>[] = [
         {
@@ -163,6 +170,29 @@ export default function TransactionsReport({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialStatus={filters.status}
+                initialMethod={filters.method}
+                searchPlaceholder="Cari No. Invoice / Nama Pasien..."
+                statusFilter={{
+                    label: 'Status Tagihan',
+                    options: [
+                        { value: 'paid', label: 'Lunas' },
+                        { value: 'partial', label: 'Bayar Sebagian' },
+                        { value: 'unpaid', label: 'Belum Lunas' },
+                        { value: 'voided', label: 'Dibatalkan' },
+                    ],
+                }}
+                methodFilter={{
+                    label: 'Metode Bayar',
+                    options: [
+                        { value: 'cash', label: 'Tunai (Cash)' },
+                        { value: 'qris', label: 'QRIS' },
+                        { value: 'transfer', label: 'Transfer Bank' },
+                        { value: 'card', label: 'Kartu / EDC' },
+                        { value: 'deposit', label: 'Deposit' },
+                    ],
+                }}
                 onExportPdf={() =>
                     downloadTablePdf({
                         filename: 'laporan-transaksi.pdf',

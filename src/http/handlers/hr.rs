@@ -3,11 +3,11 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 
 use crate::actions::hr::{
-    CreateEmployeeInput, UpdateEmployeeInput, create_branch_master, create_doctor_schedule, create_employee_full,
-    delete_doctor_schedule, get_employee_catalog, get_employee_detail, list_branches_master_data,
-    list_doctor_schedules_data, list_employees_data, list_role_permissions_matrix, list_roles_and_users_data,
-    toggle_branch_status, toggle_doctor_schedule, toggle_employee_status, toggle_role_permission, update_employee_full,
-    update_user_access,
+    CreateEmployeeInput, EmployeeTreatmentCommissionInputLine, UpdateEmployeeInput, create_branch_master,
+    create_doctor_schedule, create_employee_full, delete_doctor_schedule, get_employee_catalog, get_employee_detail,
+    list_branches_master_data, list_doctor_schedules_data, list_employees_data, list_role_permissions_matrix,
+    list_roles_and_users_data, toggle_branch_status, toggle_doctor_schedule, toggle_employee_status,
+    toggle_role_permission, update_employee_full, update_user_access,
 };
 use crate::actions::rbac::user_has_permission;
 use crate::models::{Branch, Employee, Role, User};
@@ -23,6 +23,13 @@ pub struct EmployeeFilters {
 #[laravel::query]
 pub struct ScheduleFilters {
     pub branch_id: Option<Uuid>,
+}
+
+#[laravel::input]
+pub struct EmployeeTreatmentCommissionForm {
+    pub treatment_id: Uuid,
+    pub commission_rate: f64,
+    pub recommendation_rate: Option<f64>,
 }
 
 #[laravel::input]
@@ -46,6 +53,11 @@ pub struct StoreEmployeeForm {
     pub username: Option<String>,
     pub password: Option<String>,
     pub role_id: Option<Uuid>,
+    pub consultation_commission_rate: Option<f64>,
+    pub treatment_commission_rate: Option<f64>,
+    pub recommendation_commission_rate: Option<f64>,
+    #[serde(default)]
+    pub treatment_commissions: Vec<EmployeeTreatmentCommissionForm>,
 }
 
 #[laravel::input]
@@ -63,6 +75,11 @@ pub struct UpdateEmployeeForm {
     pub position_id: Option<Uuid>,
     #[serde(default = "default_true")]
     pub is_active: bool,
+    pub consultation_commission_rate: Option<f64>,
+    pub treatment_commission_rate: Option<f64>,
+    pub recommendation_commission_rate: Option<f64>,
+    #[serde(default)]
+    pub treatment_commissions: Vec<EmployeeTreatmentCommissionForm>,
 }
 
 #[laravel::input]
@@ -143,6 +160,7 @@ pub async fn create_employee(Authenticated(user): Authenticated<User>) -> larave
             branches => catalog.branches,
             departments => catalog.departments,
             positions => catalog.positions,
+            treatments => catalog.treatments,
             roles => if user_has_permission(user.id, "roles.manage").await? { catalog.roles } else { Vec::new() },
         },
     ))
@@ -192,6 +210,18 @@ pub async fn store_employee(
         username: input.username,
         password: input.password,
         role_id: input.role_id,
+        consultation_commission_rate: input.consultation_commission_rate,
+        treatment_commission_rate: input.treatment_commission_rate,
+        recommendation_commission_rate: input.recommendation_commission_rate,
+        treatment_commissions: input
+            .treatment_commissions
+            .into_iter()
+            .map(|c| EmployeeTreatmentCommissionInputLine {
+                treatment_id: c.treatment_id,
+                commission_rate: c.commission_rate,
+                recommendation_rate: c.recommendation_rate,
+            })
+            .collect(),
     })
     .await?;
 
@@ -247,6 +277,7 @@ pub async fn edit_employee(
             branches => catalog.branches,
             departments => catalog.departments,
             positions => catalog.positions,
+            treatments => catalog.treatments,
         },
     ))
 }
@@ -289,6 +320,18 @@ pub async fn update_employee(
             department_id: input.department_id,
             position_id: input.position_id,
             is_active: input.is_active,
+            consultation_commission_rate: input.consultation_commission_rate,
+            treatment_commission_rate: input.treatment_commission_rate,
+            recommendation_commission_rate: input.recommendation_commission_rate,
+            treatment_commissions: input
+                .treatment_commissions
+                .into_iter()
+                .map(|c| EmployeeTreatmentCommissionInputLine {
+                    treatment_id: c.treatment_id,
+                    commission_rate: c.commission_rate,
+                    recommendation_rate: c.recommendation_rate,
+                })
+                .collect(),
         },
     )
     .await?;

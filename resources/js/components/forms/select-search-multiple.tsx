@@ -55,9 +55,7 @@ export function SelectSearchMultiple({
     const filtered = useMemo(() => {
         const q = query.trim().toLowerCase();
         if (!q) return options;
-        return options.filter(
-            (o) => o.label.toLowerCase().includes(q) || o.description?.toLowerCase().includes(q),
-        );
+        return options.filter((o) => o.label.toLowerCase().includes(q) || o.description?.toLowerCase().includes(q));
     }, [options, query]);
 
     const toggleValue = (val: string) => {
@@ -69,10 +67,7 @@ export function SelectSearchMultiple({
         }
     };
 
-    const selectedOptions = useMemo(
-        () => options.filter((o) => selectedSet.has(o.value)),
-        [options, selectedSet],
-    );
+    const selectedOptions = useMemo(() => options.filter((o) => selectedSet.has(o.value)), [options, selectedSet]);
 
     return (
         <div ref={rootRef} className={cn('relative', className)}>
@@ -100,9 +95,7 @@ export function SelectSearchMultiple({
                                 className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800 ring-1 ring-teal-200"
                             >
                                 {opt.label}
-                                {lockedSet.has(opt.value) && (
-                                    <span className="text-[10px] text-teal-600">(Utama)</span>
-                                )}
+                                {lockedSet.has(opt.value) && <span className="text-[10px] text-teal-600">(Utama)</span>}
                             </span>
                         ))
                     )}

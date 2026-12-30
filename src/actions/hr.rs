@@ -51,12 +51,30 @@ pub struct EmployeeCatalogData {
     pub departments: Vec<HrOption>,
     pub positions: Vec<HrOption>,
     pub roles: Vec<HrOption>,
+    pub treatments: Vec<HrOption>,
 }
 
 pub struct EmployeesPageData {
     pub employees: Vec<EmployeeListRow>,
     pub summary: EmployeesSummary,
     pub catalog: EmployeeCatalogData,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmployeeTreatmentCommissionRow {
+    pub treatment_id: String,
+    pub treatment_code: String,
+    pub treatment_name: String,
+    pub commission_rate: f64,
+    pub recommendation_rate: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EmployeeTreatmentCommissionInputLine {
+    pub treatment_id: Uuid,
+    pub commission_rate: f64,
+    pub recommendation_rate: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,6 +100,10 @@ pub struct EmployeeDetailData {
     pub role_names: Vec<String>,
     pub branch_ids: Vec<String>,
     pub branch_names: Vec<String>,
+    pub consultation_commission_rate: Option<f64>,
+    pub treatment_commission_rate: Option<f64>,
+    pub recommendation_commission_rate: Option<f64>,
+    pub treatment_commissions: Vec<EmployeeTreatmentCommissionRow>,
 }
 
 pub struct CreateEmployeeInput {
@@ -100,6 +122,10 @@ pub struct CreateEmployeeInput {
     pub username: Option<String>,
     pub password: Option<String>,
     pub role_id: Option<Uuid>,
+    pub consultation_commission_rate: Option<f64>,
+    pub treatment_commission_rate: Option<f64>,
+    pub recommendation_commission_rate: Option<f64>,
+    pub treatment_commissions: Vec<EmployeeTreatmentCommissionInputLine>,
 }
 
 pub struct UpdateEmployeeInput {
@@ -112,6 +138,10 @@ pub struct UpdateEmployeeInput {
     pub department_id: Option<Uuid>,
     pub position_id: Option<Uuid>,
     pub is_active: bool,
+    pub consultation_commission_rate: Option<f64>,
+    pub treatment_commission_rate: Option<f64>,
+    pub recommendation_commission_rate: Option<f64>,
+    pub treatment_commissions: Vec<EmployeeTreatmentCommissionInputLine>,
 }
 
 #[derive(Debug, Serialize)]
@@ -182,7 +212,7 @@ pub struct SchedulesPageData {
 }
 
 pub async fn get_employee_catalog(company_id: Uuid) -> laravel::Result<EmployeeCatalogData> {
-    let (branch_rows, dept_rows, pos_rows, role_rows) = tokio::join!(
+    let (branch_rows, dept_rows, pos_rows, role_rows, treatment_rows) = tokio::join!(
         async {
             db::query!(
                 "SELECT id::text AS id, name, code AS extra
@@ -216,6 +246,15 @@ pub async fn get_employee_catalog(company_id: Uuid) -> laravel::Result<EmployeeC
                 .await
                 .unwrap_or_default()
         },
+        async {
+            db::query!(
+                "SELECT id::text AS id, name, code AS extra
+                 FROM treatments WHERE company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL ORDER BY name ASC"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
+        },
     );
 
     macro_rules! map_opts {
@@ -236,6 +275,7 @@ pub async fn get_employee_catalog(company_id: Uuid) -> laravel::Result<EmployeeC
         departments: map_opts!(dept_rows),
         positions: map_opts!(pos_rows),
         roles: map_opts!(role_rows),
+        treatments: map_opts!(treatment_rows),
     })
 }
 
@@ -389,6 +429,9 @@ pub async fn get_employee_detail(employee_id: Uuid) -> laravel::Result<EmployeeD
                 COALESCE(pos.name, '-') AS position_name,
                 e.user_id::text AS user_id,
                 u.username, u.email AS user_email,
+                e.consultation_commission_rate::float8 AS consultation_commission_rate,
+                e.treatment_commission_rate::float8 AS treatment_commission_rate,
+                e.recommendation_commission_rate::float8 AS recommendation_commission_rate,
                 e.is_active, e.created_at::text AS created_at
          FROM employees e
          LEFT JOIN branches b ON b.id = e.branch_id
@@ -448,6 +491,32 @@ pub async fn get_employee_detail(employee_id: Uuid) -> laravel::Result<EmployeeD
         }
     }
 
+    let override_rows = db::query!(
+        "SELECT etc.treatment_id::text AS treatment_id,
+                t.code AS treatment_code,
+                t.name AS treatment_name,
+                etc.commission_rate::float8 AS commission_rate,
+                etc.recommendation_rate::float8 AS recommendation_rate
+         FROM employee_treatment_commissions etc
+         INNER JOIN treatments t ON t.id = etc.treatment_id
+         WHERE etc.employee_id = {employee_id} AND t.deleted_at IS NULL
+         ORDER BY t.name ASC"
+    )
+    .select()
+    .await
+    .unwrap_or_default();
+
+    let treatment_commissions = override_rows
+        .into_iter()
+        .map(|r| EmployeeTreatmentCommissionRow {
+            treatment_id: r.try_get("treatment_id").unwrap_or_default(),
+            treatment_code: r.try_get("treatment_code").unwrap_or_default(),
+            treatment_name: r.try_get("treatment_name").unwrap_or_default(),
+            commission_rate: r.try_get("commission_rate").unwrap_or(0.0),
+            recommendation_rate: r.try_get::<Option<f64>>("recommendation_rate").ok().flatten(),
+        })
+        .collect();
+
     Ok(EmployeeDetailData {
         id: row.try_get("id").unwrap_or_default(),
         employee_code: row.try_get("employee_code").unwrap_or_default(),
@@ -469,7 +538,106 @@ pub async fn get_employee_detail(employee_id: Uuid) -> laravel::Result<EmployeeD
         role_names,
         branch_ids,
         branch_names,
+        consultation_commission_rate: row
+            .try_get::<Option<f64>>("consultation_commission_rate")
+            .ok()
+            .flatten(),
+        treatment_commission_rate: row
+            .try_get::<Option<f64>>("treatment_commission_rate")
+            .ok()
+            .flatten(),
+        recommendation_commission_rate: row
+            .try_get::<Option<f64>>("recommendation_commission_rate")
+            .ok()
+            .flatten(),
+        treatment_commissions,
     })
+}
+
+fn validate_opt_rate(val: Option<f64>, label: &str) -> laravel::Result<Option<laravel::numeric::Decimal>> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    if !v.is_finite() || !(0.0..=100.0).contains(&v) {
+        return Err(laravel::abort_with(
+            422,
+            format!("{label} harus antara 0% sampai 100%."),
+        ));
+    }
+    Ok(Some(
+        format!("{v:.2}")
+            .parse::<laravel::numeric::Decimal>()
+            .unwrap_or_default(),
+    ))
+}
+
+async fn sync_employee_commissions_tx(
+    tx: &mut db::AnyTransaction<'_>,
+    employee_id: Uuid,
+    company_id: Uuid,
+    consultation_rate: Option<laravel::numeric::Decimal>,
+    treatment_rate: Option<laravel::numeric::Decimal>,
+    recommendation_rate: Option<laravel::numeric::Decimal>,
+    overrides: Vec<EmployeeTreatmentCommissionInputLine>,
+) -> laravel::Result<()> {
+    db::query!(
+        tx,
+        "UPDATE employees
+         SET consultation_commission_rate = {consultation_rate},
+             treatment_commission_rate = {treatment_rate},
+             recommendation_commission_rate = {recommendation_rate}
+         WHERE id = {employee_id}"
+    )
+    .update()
+    .await?;
+
+    db::query!(
+        tx,
+        "DELETE FROM employee_treatment_commissions WHERE employee_id = {employee_id}"
+    )
+    .update()
+    .await?;
+
+    let mut seen = std::collections::HashSet::new();
+    for line in overrides {
+        if !seen.insert(line.treatment_id) {
+            continue;
+        }
+        if !line.commission_rate.is_finite() || !(0.0..=100.0).contains(&line.commission_rate) {
+            return Err(laravel::abort_with(
+                422,
+                "Komisi khusus per tindakan harus antara 0% sampai 100%.",
+            ));
+        }
+        let rec_dec = validate_opt_rate(line.recommendation_rate, "Komisi rekomendasi khusus")?;
+        let tid = line.treatment_id;
+        let exists: bool = db::query!(
+            tx,
+            "SELECT EXISTS(SELECT 1 FROM treatments WHERE id = {tid} AND company_id = {company_id} AND deleted_at IS NULL)"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(false);
+        if !exists {
+            return Err(laravel::abort_with(
+                422,
+                "Tindakan untuk komisi khusus tidak ditemukan.",
+            ));
+        }
+        let id = laravel::str::uuid7();
+        let comm_dec = format!("{:.2}", line.commission_rate)
+            .parse::<laravel::numeric::Decimal>()
+            .unwrap_or_default();
+        db::query!(
+            tx,
+            "INSERT INTO employee_treatment_commissions
+             (id, employee_id, treatment_id, commission_rate, recommendation_rate, created_at, updated_at)
+             VALUES ({id}, {employee_id}, {tid}, {comm_dec}, {rec_dec}, NOW(), NOW())"
+        )
+        .update()
+        .await?;
+    }
+    Ok(())
 }
 
 pub async fn create_employee_full(input: CreateEmployeeInput) -> laravel::Result<Uuid> {
@@ -550,7 +718,7 @@ pub async fn create_employee_full(input: CreateEmployeeInput) -> laravel::Result
         }
     }
 
-    let emp_id = db::transaction(async |_tx| {
+    let emp_id = db::transaction(async |tx| {
         let mut linked_user_id: Option<Uuid> = None;
 
         if input.create_account {
@@ -629,6 +797,10 @@ pub async fn create_employee_full(input: CreateEmployeeInput) -> laravel::Result
             linked_user_id = Some(user.id);
         }
 
+        let consult_dec = validate_opt_rate(input.consultation_commission_rate, "Komisi konsultasi")?;
+        let trt_dec = validate_opt_rate(input.treatment_commission_rate, "Komisi tindakan")?;
+        let rec_dec = validate_opt_rate(input.recommendation_commission_rate, "Komisi rekomendasi")?;
+
         let emp = create!(Employee {
             company_id: input.company_id,
             branch_id: branch.id,
@@ -641,6 +813,17 @@ pub async fn create_employee_full(input: CreateEmployeeInput) -> laravel::Result
             email: clean_email,
             is_active: input.is_active,
         })
+        .await?;
+
+        sync_employee_commissions_tx(
+            tx,
+            emp.id,
+            input.company_id,
+            consult_dec,
+            trt_dec,
+            rec_dec,
+            input.treatment_commissions,
+        )
         .await?;
 
         Ok(emp.id)
@@ -722,8 +905,12 @@ pub async fn update_employee_full(employee_id: Uuid, input: UpdateEmployeeInput)
     let pos_id = input.position_id;
     let is_active = input.is_active;
 
+    let consult_dec = validate_opt_rate(input.consultation_commission_rate, "Komisi konsultasi")?;
+    let trt_dec = validate_opt_rate(input.treatment_commission_rate, "Komisi tindakan")?;
+    let rec_dec = validate_opt_rate(input.recommendation_commission_rate, "Komisi rekomendasi")?;
+
     db::transaction(async |tx| {
-        let user_id: Option<Uuid> = db::query!(
+        let row = db::query!(
             tx,
             "UPDATE employees
              SET name = {name},
@@ -735,11 +922,26 @@ pub async fn update_employee_full(employee_id: Uuid, input: UpdateEmployeeInput)
                  is_active = {is_active},
                  updated_at = {now}
              WHERE id = {employee_id} AND deleted_at IS NULL
-             RETURNING user_id"
+             RETURNING user_id, company_id"
         )
-        .scalar()
+        .select()
         .await?
+        .into_iter()
+        .next()
         .ok_or_else(|| laravel::abort(404))?;
+        let user_id: Option<Uuid> = row.try_get("user_id").ok().flatten();
+        let emp_company_id: Uuid = row.try_get("company_id")?;
+
+        sync_employee_commissions_tx(
+            tx,
+            employee_id,
+            emp_company_id,
+            consult_dec,
+            trt_dec,
+            rec_dec,
+            input.treatment_commissions,
+        )
+        .await?;
 
         if let Some(uid) = user_id {
             db::query!(

@@ -276,7 +276,146 @@ async fn remove_photo_file(disk: &laravel::storage::Disk, path: &str) {
     }
 }
 
+pub struct InitialClinicalDraftInput {
+    pub chief_complaint: Option<String>,
+    pub medical_history: Option<String>,
+    pub subjective: Option<String>,
+    pub blood_pressure: Option<String>,
+    pub heart_rate: Option<i32>,
+    pub temperature_c: Option<Decimal>,
+    pub weight_kg: Option<Decimal>,
+    pub height_cm: Option<Decimal>,
+    pub objective: Option<String>,
+    pub icd10_code: Option<String>,
+    pub assessment_diagnosis: Option<String>,
+    pub plan: Option<String>,
+    pub clinical_notes: Option<String>,
+}
+
+pub async fn create_initial_clinical_draft(
+    visit: &Visit,
+    actor_id: Uuid,
+    input: InitialClinicalDraftInput,
+) -> laravel::Result<MedicalRecord> {
+    let doctor_id = visit.consultant_id.unwrap_or(actor_id);
+    let record = create!(MedicalRecord {
+        company_id: visit.company_id,
+        branch_id: visit.branch_id,
+        visit_id: visit.id,
+        patient_id: visit.patient_id,
+        doctor_id,
+        chief_complaint: input.chief_complaint,
+        medical_history: input.medical_history,
+        subjective: input.subjective,
+        blood_pressure: input.blood_pressure,
+        heart_rate: input.heart_rate,
+        temperature_c: input.temperature_c,
+        weight_kg: input.weight_kg,
+        height_cm: input.height_cm,
+        objective: input.objective,
+        fitzpatrick_type: None,
+        skin_type: None,
+        skin_problems: None,
+        skin_condition: None,
+        icd10_code: input.icd10_code,
+        assessment_diagnosis: input.assessment_diagnosis,
+        differential_diagnosis: None,
+        contraindications: None,
+        plan: input.plan,
+        follow_up_date: None,
+        clinical_notes: input.clinical_notes,
+        status: "draft",
+        finalized_at: None,
+        finalized_by: None,
+    })
+    .await?;
+
+    let _ = record_audit_log(AuditEntry {
+        company_id: Some(visit.company_id),
+        branch_id: Some(visit.branch_id),
+        actor_id: Some(actor_id),
+        action: "medical_record.initial_draft_from_registration".to_string(),
+        resource_type: "medical_record".to_string(),
+        resource_id: Some(record.id),
+        request_id: None,
+        before_data: None,
+        after_data: Some(json!({ "status": "draft", "visit_id": visit.id })),
+        ip_address: None,
+        user_agent: None,
+        reason: None,
+    })
+    .await;
+
+    Ok(record)
+}
+
+pub async fn finalized_visit_lock_reason(visit_id: Uuid, visit_status: &str) -> laravel::Result<Option<String>> {
+    if matches!(visit_status, "completed" | "cancelled") {
+        return Ok(Some(
+            "Rekam medis terkunci karena kunjungan sudah selesai atau dibatalkan.".to_string(),
+        ));
+    }
+
+    let paid_invoice: Option<i32> = db::query!(
+        "SELECT 1 FROM invoices
+         WHERE visit_id = {visit_id}
+           AND status <> 'voided'
+           AND (paid_amount > 0 OR status IN ('partially_paid', 'paid', 'refunded', 'partially_refunded'))
+         LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    if paid_invoice.is_some() {
+        return Ok(Some(
+            "Rekam medis terkunci karena tagihan kunjungan sudah dibayar atau diproses.".to_string(),
+        ));
+    }
+
+    let started_treatment: Option<i32> = db::query!(
+        "SELECT 1 FROM treatment_orders tord
+         LEFT JOIN treatment_order_items toi ON toi.treatment_order_id = tord.id
+         WHERE tord.visit_id = {visit_id}
+           AND (tord.status IN ('in_progress', 'completed') OR toi.status IN ('in_progress', 'completed'))
+         LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    if started_treatment.is_some() {
+        return Ok(Some(
+            "Rekam medis terkunci karena tindakan sudah mulai dikerjakan atau selesai.".to_string(),
+        ));
+    }
+
+    let processed_pharmacy: Option<i32> = db::query!(
+        "SELECT 1 FROM pharmacy_orders
+         WHERE visit_id = {visit_id}
+           AND handover_status IN ('ready_for_pickup', 'handed_over')
+         LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    let processed_rx: Option<i32> = db::query!(
+        "SELECT 1 FROM prescriptions
+         WHERE visit_id = {visit_id}
+           AND status IN ('verified', 'dispensed')
+         LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    if processed_pharmacy.is_some() || processed_rx.is_some() {
+        return Ok(Some(
+            "Rekam medis terkunci karena resep sudah diproses atau diserahkan oleh apotek.".to_string(),
+        ));
+    }
+
+    Ok(None)
+}
+
 pub async fn save_examination(input: ExaminationInput) -> laravel::Result<MedicalRecord> {
+    Box::pin(save_examination_inner(input)).await
+}
+
+async fn save_examination_inner(input: ExaminationInput) -> laravel::Result<MedicalRecord> {
     let mut visit = input.visit;
     let branch_id = visit.branch_id;
     let company_id = visit.company_id;
@@ -355,10 +494,28 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
             .await?;
 
         let legacy_draft = existing.as_ref().is_some_and(|record| record.status == "draft");
-        let record = if let Some(mut rec) = existing {
-            if rec.status == "finalized" {
-                return Err(laravel::abort(409));
+        let was_finalized = existing.as_ref().is_some_and(|record| record.status == "finalized");
+        if was_finalized {
+            if let Some(reason) = finalized_visit_lock_reason(visit_id, &visit.status).await? {
+                return Err(laravel::abort_with(409, reason));
             }
+        }
+        let finalize_state = input.finalize || was_finalized;
+        let record = if let Some(mut rec) = existing {
+            let next_finalized_at = if was_finalized {
+                rec.finalized_at.or_else(|| Some(laravel::now().into()))
+            } else if finalize_state {
+                Some(laravel::now().into())
+            } else {
+                None
+            };
+            let next_finalized_by = if was_finalized {
+                rec.finalized_by.or(Some(input.doctor_id))
+            } else if finalize_state {
+                Some(input.doctor_id)
+            } else {
+                None
+            };
             update!(rec {
                 chief_complaint: input.chief_complaint.clone(),
                 medical_history: input.medical_history.clone(),
@@ -380,9 +537,9 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 plan: input.plan.clone(),
                 follow_up_date: input.follow_up_date,
                 clinical_notes: input.clinical_notes.clone(),
-                status: if input.finalize { "finalized" } else { "draft" },
-                finalized_at: if input.finalize { Some(laravel::now()) } else { None },
-                finalized_by: if input.finalize { Some(input.doctor_id) } else { None },
+                status: if finalize_state { "finalized" } else { "draft" },
+                finalized_at: next_finalized_at,
+                finalized_by: next_finalized_by,
             })
             .await?;
             rec
@@ -420,7 +577,11 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
             .await?
         };
 
-        let editable_order_statuses = if legacy_draft { vec!["draft", "ordered"] } else { vec!["draft"] };
+        let editable_order_statuses = if legacy_draft || was_finalized {
+            vec!["draft", "ordered"]
+        } else {
+            vec!["draft"]
+        };
         let existing_order = TreatmentOrder::query()
             .filter(TreatmentOrder::visit_id.eq(visit_id) & TreatmentOrder::status.is_in(editable_order_statuses))
             .order_by(TreatmentOrder::created_at.desc())
@@ -428,9 +589,17 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
             .await?;
         let mut order_id = None;
         if input.treatments.iter().any(|line| line.qty > 0) {
-            let status = if input.finalize { "ordered" } else { "draft" };
+            let status = if finalize_state { "ordered" } else { "draft" };
             let order = if let Some(mut order) = existing_order {
                 let oid = order.id;
+                db::query!(
+                    tx,
+                    "DELETE FROM invoice_items
+                     WHERE item_type = 'treatment'
+                       AND source_id IN (SELECT id FROM treatment_order_items WHERE treatment_order_id = {oid})"
+                )
+                .update()
+                .await?;
                 db::query!(tx, "DELETE FROM treatment_order_items WHERE treatment_order_id = {oid}")
                     .update()
                     .await?;
@@ -459,7 +628,7 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 .await?
             };
             let target_order_id = order.id;
-            order_id = input.finalize.then_some(target_order_id);
+            order_id = finalize_state.then_some(target_order_id);
 
             for line in &input.treatments {
                 if line.qty <= 0 {
@@ -489,18 +658,31 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 .await?;
             }
         } else if let Some(mut order) = existing_order {
+            let oid = order.id;
+            db::query!(
+                tx,
+                "DELETE FROM invoice_items
+                 WHERE item_type = 'treatment'
+                   AND source_id IN (SELECT id FROM treatment_order_items WHERE treatment_order_id = {oid})"
+            )
+            .update()
+            .await?;
             update!(order { status: "cancelled" }).await?;
         }
 
         let mut rx_id = None;
-        let editable_rx_statuses = if legacy_draft { vec!["draft", "submitted"] } else { vec!["draft"] };
+        let editable_rx_statuses = if legacy_draft || was_finalized {
+            vec!["draft", "submitted"]
+        } else {
+            vec!["draft"]
+        };
         let existing_rx = Prescription::query()
             .filter(Prescription::visit_id.eq(visit_id) & Prescription::status.is_in(editable_rx_statuses))
             .order_by(Prescription::created_at.desc())
             .first()
             .await?;
         if input.prescriptions.iter().any(|line| line.qty > 0 && !line.product_name.trim().is_empty()) {
-            let status = if input.finalize { "submitted" } else { "draft" };
+            let status = if finalize_state { "submitted" } else { "draft" };
             let target_rx_id = if let Some(mut rx) = existing_rx {
                 let rid = rx.id;
                 update!(rx { notes: input.prescription_notes.clone(), status: status, submitted_at: laravel::now() })
@@ -534,7 +716,7 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 .await?
                 .id
             };
-            rx_id = input.finalize.then_some(target_rx_id);
+            rx_id = finalize_state.then_some(target_rx_id);
 
             for line in &input.prescriptions {
                 if line.qty <= 0 || line.product_name.trim().is_empty() {
@@ -571,6 +753,37 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 .await?;
             }
         } else if let Some(mut rx) = existing_rx {
+            let rid = rx.id;
+            db::query!(
+                tx,
+                "DELETE FROM invoice_items
+                 WHERE item_type = 'pharmacy'
+                   AND source_id IN (
+                       SELECT poi.id FROM pharmacy_order_items poi
+                       JOIN pharmacy_orders po ON po.id = poi.pharmacy_order_id
+                       WHERE po.prescription_id = {rid} AND po.handover_status = 'waiting_payment'
+                   )"
+            )
+            .update()
+            .await?;
+            db::query!(
+                tx,
+                "DELETE FROM pharmacy_order_items
+                 WHERE pharmacy_order_id IN (
+                     SELECT id FROM pharmacy_orders
+                     WHERE prescription_id = {rid} AND handover_status = 'waiting_payment'
+                 )"
+            )
+            .update()
+            .await?;
+            db::query!(
+                tx,
+                "UPDATE pharmacy_orders
+                 SET handover_status = 'cancelled', subtotal = 0, discount_total = 0, grand_total = 0, updated_at = NOW()
+                 WHERE prescription_id = {rid} AND handover_status = 'waiting_payment'"
+            )
+            .update()
+            .await?;
             update!(rx { status: "cancelled" }).await?;
         }
 
@@ -594,6 +807,18 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
                 crate::actions::pharmacy_pos::TreatmentBillingPrice::CurrentPromotions,
             ))
             .await?;
+        } else if was_finalized {
+            if let Some(mut existing_inv) = crate::models::Invoice::query()
+                .filter(
+                    crate::models::Invoice::visit_id.eq(visit_id)
+                        & crate::models::Invoice::branch_id.eq(branch_id)
+                        & crate::models::Invoice::status.eq("issued"),
+                )
+                .first()
+                .await?
+            {
+                Box::pin(crate::actions::pharmacy_pos::price_visit_invoice(&mut existing_inv, true)).await?;
+            }
         }
 
         for (photo, (extension, bytes)) in photos {
@@ -621,7 +846,7 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
             .await?;
         }
 
-        let next_visit_status = if input.finalize {
+        let next_visit_status = if finalize_state {
             VisitStatus::Examined.as_str()
         } else {
             VisitStatus::InExamination.as_str()
@@ -633,11 +858,11 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
         })
         .await?;
 
-        Ok((record, order_id, rx_id))
+        Ok((record, order_id, rx_id, was_finalized))
     })
     .await;
 
-    let (record, created_order_id, created_rx_id) = match result {
+    let (record, created_order_id, created_rx_id, was_finalized) = match result {
         Ok(result) => result,
         Err(error) => {
             for path in written_paths {
@@ -651,7 +876,9 @@ pub async fn save_examination(input: ExaminationInput) -> laravel::Result<Medica
         company_id: Some(company_id),
         branch_id: Some(branch_id),
         actor_id: Some(input.doctor_id),
-        action: if input.finalize {
+        action: if was_finalized {
+            "medical_record.updated_before_payment".to_string()
+        } else if input.finalize {
             "medical_record.finalized".to_string()
         } else {
             "medical_record.saved".to_string()
@@ -794,13 +1021,25 @@ pub async fn delete_medical_record_photo(visit_id: Uuid, photo_id: Uuid) -> lara
 }
 
 async fn lock_draft_photo_record(visit_id: Uuid) -> laravel::Result<(Uuid, Uuid)> {
-    let row = db::query!("SELECT id, patient_id, status FROM medical_records WHERE visit_id = {visit_id} FOR UPDATE")
-        .select()
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| laravel::abort(404))?;
-    if row.try_get::<String>("status")? != "draft" {
+    let row = db::query!(
+        "SELECT mr.id, mr.patient_id, mr.status, v.status AS visit_status
+         FROM medical_records mr
+         JOIN visits v ON v.id = mr.visit_id
+         WHERE mr.visit_id = {visit_id}
+         FOR UPDATE"
+    )
+    .select()
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| laravel::abort(404))?;
+    let mr_status: String = row.try_get("status")?;
+    let visit_status: String = row.try_get("visit_status")?;
+    if mr_status == "finalized" {
+        if let Some(reason) = finalized_visit_lock_reason(visit_id, &visit_status).await? {
+            return Err(laravel::abort_with(409, reason));
+        }
+    } else if mr_status != "draft" {
         return Err(laravel::abort(409));
     }
     Ok((row.try_get("id")?, row.try_get("patient_id")?))

@@ -1,8 +1,12 @@
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::str::Uuid;
+use laravel::validation::invalid;
 
-use crate::actions::clinical::{RegisterVisitInput, register_visit};
+use crate::actions::clinical::{
+    InitialClinicalDraftInput, RegisterVisitInput, create_initial_clinical_draft, register_visit,
+};
+use crate::http::handlers::clinical::{parse_opt_decimal, validate_vital_signs};
 use crate::actions::rbac::{user_has_branch_access, user_has_permission};
 use crate::actions::registrations::{
     CreateBookingInput, add_adhoc_duty_session, call_patient_visit, cancel_booking_appointment,
@@ -46,6 +50,19 @@ pub struct CreateRegistrationInput {
     pub consultant_id: Option<Uuid>,
     pub planned_deposit_ids: Option<Vec<Uuid>>,
     pub planned_deposits: Option<Vec<PlannedDepositInput>>,
+    pub chief_complaint: Option<String>,
+    pub medical_history: Option<String>,
+    pub subjective: Option<String>,
+    pub blood_pressure: Option<String>,
+    pub heart_rate: Option<serde_json::Value>,
+    pub temperature_c: Option<String>,
+    pub weight_kg: Option<String>,
+    pub height_cm: Option<String>,
+    pub objective: Option<String>,
+    pub icd10_code: Option<String>,
+    pub assessment_diagnosis: Option<String>,
+    pub plan: Option<String>,
+    pub clinical_notes: Option<String>,
 }
 
 #[laravel::input]
@@ -216,11 +233,14 @@ pub async fn store(
     if !matches!(
         input.purpose.trim().to_ascii_lowercase().as_str(),
         "doctor" | "treatment" | "consultation" | "follow_up"
-    ) || !matches!(
+    ) {
+        invalid!(purpose => "Tujuan layanan tidak valid.");
+    }
+    if !matches!(
         input.source.trim().to_ascii_lowercase().as_str(),
         "offline" | "online" | "walk-in" | "referral" | "whatsapp" | "instagram"
     ) {
-        return Err(laravel::abort_with(422, "Tujuan atau sumber kunjungan tidak valid."));
+        invalid!(source => "Sumber kunjungan tidak valid.");
     }
 
     if input.patient_id.is_none()
@@ -230,7 +250,7 @@ pub async fn store(
             .map(str::trim)
             .is_none_or(str::is_empty)
     {
-        return Err(laravel::abort_with(422, "Nama pasien baru wajib diisi."));
+        invalid!(new_patient_name => "Nama pasien baru wajib diisi.");
     }
 
     if let Some(pid) = input.patient_id {
@@ -248,10 +268,7 @@ pub async fn store(
         .await?
         .unwrap_or(false);
         if active_exists {
-            return Err(laravel::abort_with(
-                422,
-                "Pasien ini masih memiliki kunjungan aktif di antrean hari ini.",
-            ));
+            invalid!(patient_id => "Pasien ini masih memiliki kunjungan aktif di antrean hari ini.");
         }
     }
 
@@ -270,9 +287,56 @@ pub async fn store(
         .await?
         .unwrap_or(false);
         if !doc_exists {
-            return Err(laravel::abort_with(422, "Dokter/konsultan tidak ditemukan atau tidak aktif."));
+            invalid!(consultant_id => "Dokter/konsultan tidak ditemukan atau tidak aktif.");
         }
     }
+
+    let hr_msg = "Detak jantung (nadi) harus berupa angka bulat 30–220 bpm.";
+    let parsed_heart_rate = match input.heart_rate.as_ref() {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Number(n)) => match n.as_i64().and_then(|v| i32::try_from(v).ok()) {
+            Some(v) => Some(v),
+            None => invalid!(heart_rate => hr_msg),
+        },
+        Some(serde_json::Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                match trimmed.parse::<i32>() {
+                    Ok(v) => Some(v),
+                    Err(_) => invalid!(heart_rate => hr_msg),
+                }
+            }
+        }
+        Some(_) => invalid!(heart_rate => hr_msg),
+    };
+
+    validate_vital_signs(
+        input.blood_pressure.as_deref(),
+        parsed_heart_rate,
+        input.temperature_c.as_deref(),
+        input.weight_kg.as_deref(),
+        input.height_cm.as_deref(),
+    )?;
+
+    let has_initial_clinical = [
+        input.chief_complaint.as_deref(),
+        input.medical_history.as_deref(),
+        input.subjective.as_deref(),
+        input.blood_pressure.as_deref(),
+        input.temperature_c.as_deref(),
+        input.weight_kg.as_deref(),
+        input.height_cm.as_deref(),
+        input.objective.as_deref(),
+        input.icd10_code.as_deref(),
+        input.assessment_diagnosis.as_deref(),
+        input.plan.as_deref(),
+        input.clinical_notes.as_deref(),
+    ]
+    .into_iter()
+    .any(|val| val.is_some_and(|s| !s.trim().is_empty()))
+        || parsed_heart_rate.is_some();
 
     let visit = register_visit(RegisterVisitInput {
         company_id: branch.company_id,
@@ -319,6 +383,30 @@ pub async fn store(
             .update()
             .await?;
         }
+    }
+
+    if has_initial_clinical {
+        let trim_opt = |opt: Option<String>| opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        create_initial_clinical_draft(
+            &visit,
+            user.id,
+            InitialClinicalDraftInput {
+                chief_complaint: trim_opt(input.chief_complaint),
+                medical_history: trim_opt(input.medical_history),
+                subjective: trim_opt(input.subjective),
+                blood_pressure: trim_opt(input.blood_pressure),
+                heart_rate: parsed_heart_rate,
+                temperature_c: parse_opt_decimal(input.temperature_c.as_deref()),
+                weight_kg: parse_opt_decimal(input.weight_kg.as_deref()),
+                height_cm: parse_opt_decimal(input.height_cm.as_deref()),
+                objective: trim_opt(input.objective),
+                icd10_code: trim_opt(input.icd10_code),
+                assessment_diagnosis: trim_opt(input.assessment_diagnosis),
+                plan: trim_opt(input.plan),
+                clinical_notes: trim_opt(input.clinical_notes),
+            },
+        )
+        .await?;
     }
 
     Ok(Redirect::back())

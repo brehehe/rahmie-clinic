@@ -25,7 +25,13 @@ export default function IncomesReport({
 }: {
     rows: Row[];
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        category?: string | null;
+    };
 }) {
     const totalIncome = rows.reduce((s, r) => s + r.amount, 0);
 
@@ -69,6 +75,17 @@ export default function IncomesReport({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialCategory={filters.category}
+                searchPlaceholder="Cari No. Dokumen / Kategori / Keterangan..."
+                categoryFilter={{
+                    label: 'Sumber Pemasukan',
+                    options: [
+                        { value: 'cashier', label: 'Pembayaran Kasir' },
+                        { value: 'ecommerce', label: 'E-Commerce' },
+                        { value: 'other', label: 'Pemasukan Lain' },
+                    ],
+                }}
                 onExportPdf={() =>
                     downloadTablePdf({
                         filename: 'laporan-pendapatan.pdf',

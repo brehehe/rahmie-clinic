@@ -4,11 +4,12 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
+use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
 
 use crate::actions::audit_logs::{AuditEntry, record_audit_log};
-use crate::actions::pharmacy_pos::{TreatmentBillingPrice, bill_treatment_order};
+use crate::actions::pharmacy_pos::{TreatmentBillingPrice, bill_treatment_order, deduct_single_product_stock};
 use crate::actions::rbac::{require_branch_access, require_permission};
 use crate::models::{Branch, Commission, Treatment, TreatmentCategory, TreatmentOrder, TreatmentOrderItem};
 
@@ -52,6 +53,29 @@ pub struct TreatmentOrdersPageData {
     pub branch_name: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreatmentConsumableItem {
+    pub product_id: String,
+    pub product_name: String,
+    pub sku: String,
+    pub qty: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct TreatmentConsumableInputLine {
+    pub product_id: Uuid,
+    pub qty: i32,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreatmentProductOption {
+    pub id: String,
+    pub sku: String,
+    pub name: String,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MasterTreatmentRow {
@@ -66,6 +90,10 @@ pub struct MasterTreatmentRow {
     pub recommendation_rate: f64,
     pub duration_minutes: i32,
     pub requires_doctor: bool,
+    pub uses_stock: bool,
+    pub stock_mode: String,
+    pub self_stock_qty: i32,
+    pub consumables: Vec<TreatmentConsumableItem>,
     pub is_active: bool,
 }
 
@@ -79,6 +107,7 @@ pub struct TreatmentCategoryOption {
 pub struct MasterTreatmentsPageData {
     pub treatments: Vec<MasterTreatmentRow>,
     pub categories: Vec<TreatmentCategoryOption>,
+    pub products: Vec<TreatmentProductOption>,
 }
 
 #[derive(Debug, Serialize)]
@@ -363,11 +392,12 @@ pub async fn complete_treatment_order(
             .await?;
 
         let mut total_base = Decimal::from(0);
-        let mut total_commission = Decimal::from(0);
+        let mut executor_totals: HashMap<Uuid, (Decimal, Decimal)> = HashMap::new();
         let mut total_rec_commission = Decimal::from(0);
-        let mut primary_executor = order.doctor_id;
+        let mut active_items_for_stock: Vec<(Uuid, i32)> = Vec::new();
 
         for item in items.into_iter().filter(|item| item.status != "cancelled") {
+            active_items_for_stock.push((item.treatment_id, item.qty));
             let billed_base = db::query!(
                 tx,
                 "SELECT ii.qty * ii.unit_price
@@ -382,9 +412,10 @@ pub async fn complete_treatment_order(
             let item_base = billed_base.unwrap_or(item.subtotal);
             total_base += item_base.clone();
 
-            let rates_row = db::query!(
+            let trt_row = db::query!(
                 tx,
-                "SELECT COALESCE(commission_rate, 5) AS commission_rate,
+                "SELECT service_type,
+                        COALESCE(commission_rate, 5) AS commission_rate,
                         COALESCE(recommendation_rate, 0) AS recommendation_rate
                  FROM treatments WHERE id = {item.treatment_id} LIMIT 1"
             )
@@ -392,19 +423,81 @@ pub async fn complete_treatment_order(
             .await?
             .into_iter()
             .next();
-            let (item_comm_rate, item_rec_rate) = match rates_row {
+            let (service_type, master_comm_rate, master_rec_rate) = match trt_row {
                 Some(r) => (
+                    r.try_get::<String>("service_type").unwrap_or_default(),
                     r.try_get::<Decimal>("commission_rate").unwrap_or_else(|_| Decimal::from(5)),
                     r.try_get::<Decimal>("recommendation_rate").unwrap_or_default(),
                 ),
-                None => (Decimal::from(5), Decimal::default()),
+                None => (String::new(), Decimal::from(5), Decimal::default()),
             };
-            total_commission += (item_base.clone() * item_comm_rate / Decimal::from(100)).round(2);
-            total_rec_commission += (item_base * item_rec_rate / Decimal::from(100)).round(2);
 
-            if let Some(ex_id) = item.assigned_executor_id {
-                primary_executor = ex_id;
-            }
+            let item_executor = item.assigned_executor_id.unwrap_or(order.doctor_id);
+            let emp_comm_row = db::query!(
+                tx,
+                "SELECT etc.commission_rate AS override_comm,
+                        e.consultation_commission_rate AS consult_comm,
+                        e.treatment_commission_rate AS trt_comm
+                 FROM employees e
+                 LEFT JOIN employee_treatment_commissions etc
+                   ON etc.employee_id = e.id AND etc.treatment_id = {item.treatment_id}
+                 WHERE e.user_id = {item_executor} AND e.deleted_at IS NULL
+                 LIMIT 1"
+            )
+            .select()
+            .await?
+            .into_iter()
+            .next();
+            let item_comm_rate = match emp_comm_row {
+                Some(r) => {
+                    let override_comm = r.try_get::<Option<Decimal>>("override_comm").ok().flatten();
+                    let consult_comm = r.try_get::<Option<Decimal>>("consult_comm").ok().flatten();
+                    let trt_comm = r.try_get::<Option<Decimal>>("trt_comm").ok().flatten();
+                    let default_emp_rate = if service_type.eq_ignore_ascii_case("consultation") {
+                        consult_comm
+                    } else {
+                        trt_comm
+                    };
+                    override_comm.or(default_emp_rate).unwrap_or(master_comm_rate)
+                }
+                None => master_comm_rate,
+            };
+
+            let item_rec_rate = if let Some(rec_uid) = recommended_by_employee_id {
+                let rec_row = db::query!(
+                    tx,
+                    "SELECT etc.recommendation_rate AS override_rec,
+                            e.recommendation_commission_rate AS emp_rec
+                     FROM employees e
+                     LEFT JOIN employee_treatment_commissions etc
+                       ON etc.employee_id = e.id AND etc.treatment_id = {item.treatment_id}
+                     WHERE e.user_id = {rec_uid} AND e.deleted_at IS NULL
+                     LIMIT 1"
+                )
+                .select()
+                .await?
+                .into_iter()
+                .next();
+                match rec_row {
+                    Some(r) => r
+                        .try_get::<Option<Decimal>>("override_rec")
+                        .ok()
+                        .flatten()
+                        .or_else(|| r.try_get::<Option<Decimal>>("emp_rec").ok().flatten())
+                        .unwrap_or(master_rec_rate),
+                    None => master_rec_rate,
+                }
+            } else {
+                master_rec_rate
+            };
+
+            let item_comm_amount = (item_base.clone() * item_comm_rate / Decimal::from(100)).round(2);
+            let entry = executor_totals
+                .entry(item_executor)
+                .or_insert_with(|| (Decimal::from(0), Decimal::from(0)));
+            entry.0 += item_base.clone();
+            entry.1 += item_comm_amount;
+            total_rec_commission += (item_base * item_rec_rate / Decimal::from(100)).round(2);
         }
 
         db::query!(
@@ -417,6 +510,176 @@ pub async fn complete_treatment_order(
         .await?;
 
         update!(order { status: "completed" }).await?;
+
+        // Deduct branch stock for treatments configured with `stock_mode = 'consumables'` (idempotent per order).
+        let mut required_consumables: HashMap<Uuid, i32> = HashMap::new();
+        let mut required_self_treatments: HashMap<Uuid, i32> = HashMap::new();
+        for (treatment_id, item_qty) in active_items_for_stock {
+            if item_qty <= 0 {
+                continue;
+            }
+            let mode: String = db::query!(
+                tx,
+                "SELECT COALESCE(stock_mode, CASE WHEN COALESCE(uses_stock, FALSE) THEN 'consumables' ELSE 'none' END)
+                 FROM treatments WHERE id = {treatment_id}"
+            )
+            .scalar()
+            .await?
+            .unwrap_or_else(|| "none".to_string());
+
+            if mode == "self" {
+                *required_self_treatments.entry(treatment_id).or_insert(0) += item_qty;
+            } else if mode == "consumables" {
+                let cons_rows = db::query!(
+                    tx,
+                    "SELECT product_id, qty
+                     FROM treatment_consumables
+                     WHERE treatment_id = {treatment_id}"
+                )
+                .select()
+                .await?;
+                for cr in cons_rows {
+                    let pid: Uuid = cr.try_get("product_id")?;
+                    let per_unit: i32 = cr.try_get("qty")?;
+                    if per_unit > 0 {
+                        *required_consumables.entry(pid).or_insert(0) += per_unit * item_qty;
+                    }
+                }
+            }
+        }
+
+        if !required_self_treatments.is_empty() {
+            let already_deducted: i64 = db::query!(
+                tx,
+                "SELECT COUNT(*)::bigint FROM treatment_stock_movements
+                 WHERE reference_type = 'treatment_order' AND reference_id = {order_id}"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+
+            if already_deducted == 0 {
+                let mut tids: Vec<Uuid> = required_self_treatments.keys().copied().collect();
+                tids.sort();
+                let branch_id = order.branch_id;
+                for tid in tids {
+                    let needed = required_self_treatments[&tid];
+                    let trt_name: String = db::query!(tx, "SELECT name FROM treatments WHERE id = {tid}")
+                        .scalar()
+                        .await?
+                        .unwrap_or_else(|| "Tindakan".to_string());
+
+                    let stock_row = db::query!(
+                        tx,
+                        "SELECT id, qty FROM treatment_stocks
+                         WHERE treatment_id = {tid} AND branch_id = {branch_id}
+                         FOR UPDATE"
+                    )
+                    .select()
+                    .await?
+                    .into_iter()
+                    .next();
+
+                    let (stock_id, available) = match stock_row {
+                        Some(r) => (Some(r.try_get::<Uuid>("id")?), r.try_get::<i32>("qty")?),
+                        None => (None, 0),
+                    };
+
+                    if needed > available {
+                        return Err(laravel::abort_with(
+                            422,
+                            format!(
+                                "Stok tindakan {trt_name} tidak mencukupi di cabang ini: dibutuhkan {needed}, tersedia {available}."
+                            ),
+                        ));
+                    }
+
+                    let new_qty = available - needed;
+                    if let Some(sid) = stock_id {
+                        db::query!(
+                            tx,
+                            "UPDATE treatment_stocks SET qty = {new_qty}, updated_at = NOW() WHERE id = {sid}"
+                        )
+                        .update()
+                        .await?;
+                    }
+                    let mov_id = laravel::str::uuid7();
+                    let neg_delta = -needed;
+                    let mov_notes = format!("Order tindakan {}", order.order_number);
+                    db::query!(
+                        tx,
+                        "INSERT INTO treatment_stock_movements
+                         (id, treatment_id, branch_id, movement_type, qty_delta, balance_after, reference_type, reference_id, notes, actor_id, created_at)
+                         VALUES ({mov_id}, {tid}, {branch_id}, 'stock_out', {neg_delta}, {new_qty}, 'treatment_order', {order_id}, {mov_notes}, {actor_id}, NOW())"
+                    )
+                    .update()
+                    .await?;
+                }
+            }
+        }
+
+        if !required_consumables.is_empty() {
+            let already_deducted: i64 = db::query!(
+                tx,
+                "SELECT COUNT(*)::bigint FROM stock_movements
+                 WHERE reference_type = 'treatment_order' AND reference_id = {order_id}"
+            )
+            .scalar()
+            .await?
+            .unwrap_or(0);
+
+            if already_deducted == 0 {
+                let mut pids: Vec<Uuid> = required_consumables.keys().copied().collect();
+                pids.sort();
+                let branch_id = order.branch_id;
+                for prod_id in pids {
+                    let needed = required_consumables[&prod_id];
+                    let prod_row = db::query!(
+                        tx,
+                        "SELECT p.name,
+                                COALESCE((
+                                    SELECT SUM(GREATEST(ps.on_hand_qty - ps.reserved_qty - ps.quarantined_qty, 0))::int4
+                                    FROM product_stocks ps
+                                    INNER JOIN warehouses w ON w.id = ps.warehouse_id
+                                    LEFT JOIN product_batches pb ON pb.id = ps.product_batch_id
+                                    WHERE ps.product_id = p.id
+                                      AND w.branch_id = {branch_id}
+                                      AND w.is_active = TRUE
+                                      AND w.deleted_at IS NULL
+                                      AND (pb.expired_date IS NULL OR pb.expired_date >= CURRENT_DATE)
+                                ), 0) AS available_stock
+                         FROM products p
+                         WHERE p.id = {prod_id}"
+                    )
+                    .select()
+                    .await?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| laravel::abort_with(422, "Produk bahan tindakan tidak ditemukan."))?;
+                    let prod_name: String = prod_row.try_get("name").unwrap_or_else(|_| "Produk".to_string());
+                    let available: i32 = prod_row.try_get("available_stock").unwrap_or(0);
+                    if needed > available {
+                        return Err(laravel::abort_with(
+                            422,
+                            format!(
+                                "Stok bahan tindakan tidak mencukupi untuk {prod_name}: dibutuhkan {needed} pcs, tersedia {available} pcs."
+                            ),
+                        ));
+                    }
+                    deduct_single_product_stock(
+                        tx,
+                        branch_id,
+                        prod_id,
+                        needed,
+                        &order.order_number,
+                        "treatment_order",
+                        order.id,
+                        actor_id,
+                    )
+                    .await?;
+                }
+            }
+        }
 
         let all_treatments_paid = db::query!(
             tx,
@@ -434,22 +697,27 @@ pub async fn complete_treatment_order(
         .await?
         .unwrap_or(false);
         let commission_status = if all_treatments_paid { "earned" } else { "pending" };
-        if total_base > Decimal::from(0) && total_commission > Decimal::from(0) {
-            let rate = (total_commission.clone() * Decimal::from(100) / total_base.clone()).round(2);
+        let mut sorted_executors: Vec<Uuid> = executor_totals.keys().copied().collect();
+        sorted_executors.sort();
+        for exec_uid in sorted_executors {
+            let (exec_base, exec_comm) = executor_totals[&exec_uid].clone();
+            if exec_base > Decimal::from(0) && exec_comm > Decimal::from(0) {
+                let rate = (exec_comm.clone() * Decimal::from(100) / exec_base.clone()).round(2);
 
-            create!(Commission {
-                branch_id: order.branch_id,
-                employee_user_id: primary_executor,
-                source_type: "treatment_order",
-                source_id: order.id,
-                reference_number: order.order_number.clone(),
-                base_amount: total_base.clone(),
-                commission_rate: rate,
-                commission_amount: total_commission,
-                status: commission_status,
-                notes: notes.clone(),
-            })
-            .await?;
+                create!(Commission {
+                    branch_id: order.branch_id,
+                    employee_user_id: exec_uid,
+                    source_type: "treatment_order",
+                    source_id: order.id,
+                    reference_number: order.order_number.clone(),
+                    base_amount: exec_base,
+                    commission_rate: rate,
+                    commission_amount: exec_comm,
+                    status: commission_status,
+                    notes: notes.clone(),
+                })
+                .await?;
+            }
         }
 
         // Optional nurse/therapist product recommendation marker, also settled on payment.
@@ -523,6 +791,7 @@ async fn lock_treatment_order(order: &TreatmentOrder) -> laravel::Result<Treatme
 }
 
 pub async fn list_master_treatments(
+    branch_id: Option<Uuid>,
     search: Option<&str>,
     category_id: Option<&str>,
 ) -> laravel::Result<MasterTreatmentsPageData> {
@@ -535,7 +804,7 @@ pub async fn list_master_treatments(
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
         .and_then(|s| s.parse::<Uuid>().ok());
 
-    let (categories, treatment_rows) = tokio::join!(
+    let (categories, treatment_rows, consumable_rows, product_rows) = tokio::join!(
         async {
             TreatmentCategory::query()
                 .filter(TreatmentCategory::deleted_at.is_null())
@@ -553,7 +822,15 @@ pub async fn list_master_treatments(
                         COALESCE(t.base_price, 0)::float8 AS base_price,
                         COALESCE(t.commission_rate, 5)::float8 AS commission_rate,
                         COALESCE(t.recommendation_rate, 0)::float8 AS recommendation_rate,
-                        t.duration_minutes, t.requires_doctor, t.is_active
+                        t.duration_minutes, t.requires_doctor,
+                        COALESCE(t.uses_stock, FALSE) AS uses_stock,
+                        COALESCE(t.stock_mode, CASE WHEN COALESCE(t.uses_stock, FALSE) THEN 'consumables' ELSE 'none' END) AS stock_mode,
+                        COALESCE((
+                            SELECT ts.qty FROM treatment_stocks ts
+                            WHERE ts.treatment_id = t.id AND ({branch_id}::uuid IS NOT NULL AND ts.branch_id = {branch_id})
+                            LIMIT 1
+                        ), 0)::int4 AS self_stock_qty,
+                        t.is_active
                  FROM treatments t
                  LEFT JOIN treatment_categories tc ON tc.id = t.category_id
                  WHERE t.deleted_at IS NULL
@@ -569,23 +846,72 @@ pub async fn list_master_treatments(
             .await
             .unwrap_or_default()
         },
+        async {
+            db::query!(
+                "SELECT tc.treatment_id::text AS treatment_id,
+                        tc.product_id::text AS product_id,
+                        p.name AS product_name,
+                        p.sku AS sku,
+                        tc.qty
+                 FROM treatment_consumables tc
+                 INNER JOIN products p ON p.id = tc.product_id
+                 WHERE p.deleted_at IS NULL
+                 ORDER BY p.name ASC"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
+        },
+        async {
+            db::query!(
+                "SELECT id::text AS id, sku, name
+                 FROM products
+                 WHERE is_active = TRUE AND deleted_at IS NULL
+                 ORDER BY name ASC"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
+        },
     );
+
+    let mut consumables_by_treatment: HashMap<String, Vec<TreatmentConsumableItem>> = HashMap::new();
+    for cr in consumable_rows {
+        let tid: String = cr.try_get("treatment_id").unwrap_or_default();
+        consumables_by_treatment
+            .entry(tid)
+            .or_default()
+            .push(TreatmentConsumableItem {
+                product_id: cr.try_get("product_id").unwrap_or_default(),
+                product_name: cr.try_get("product_name").unwrap_or_default(),
+                sku: cr.try_get("sku").unwrap_or_default(),
+                qty: cr.try_get("qty").unwrap_or(1),
+            });
+    }
 
     let treatments: Vec<MasterTreatmentRow> = treatment_rows
         .into_iter()
-        .map(|row| MasterTreatmentRow {
-            id: row.try_get("id").unwrap_or_default(),
-            code: row.try_get("code").unwrap_or_default(),
-            name: row.try_get("name").unwrap_or_default(),
-            category_id: row.try_get::<Option<String>>("category_id").ok().flatten(),
-            category_name: row.try_get("category_name").unwrap_or_else(|_| "Umum".to_string()),
-            service_type: row.try_get("service_type").unwrap_or_default(),
-            base_price: row.try_get("base_price").unwrap_or(0.0),
-            commission_rate: row.try_get("commission_rate").unwrap_or(5.0),
-            recommendation_rate: row.try_get("recommendation_rate").unwrap_or(0.0),
-            duration_minutes: row.try_get("duration_minutes").unwrap_or(0),
-            requires_doctor: row.try_get("requires_doctor").unwrap_or(false),
-            is_active: row.try_get("is_active").unwrap_or(true),
+        .map(|row| {
+            let id: String = row.try_get("id").unwrap_or_default();
+            let consumables = consumables_by_treatment.remove(&id).unwrap_or_default();
+            MasterTreatmentRow {
+                id,
+                code: row.try_get("code").unwrap_or_default(),
+                name: row.try_get("name").unwrap_or_default(),
+                category_id: row.try_get::<Option<String>>("category_id").ok().flatten(),
+                category_name: row.try_get("category_name").unwrap_or_else(|_| "Umum".to_string()),
+                service_type: row.try_get("service_type").unwrap_or_default(),
+                base_price: row.try_get("base_price").unwrap_or(0.0),
+                commission_rate: row.try_get("commission_rate").unwrap_or(5.0),
+                recommendation_rate: row.try_get("recommendation_rate").unwrap_or(0.0),
+                duration_minutes: row.try_get("duration_minutes").unwrap_or(0),
+                requires_doctor: row.try_get("requires_doctor").unwrap_or(false),
+                uses_stock: row.try_get("uses_stock").unwrap_or(false),
+                stock_mode: row.try_get("stock_mode").unwrap_or_else(|_| "none".to_string()),
+                self_stock_qty: row.try_get("self_stock_qty").unwrap_or(0),
+                consumables,
+                is_active: row.try_get("is_active").unwrap_or(true),
+            }
         })
         .collect();
 
@@ -597,15 +923,175 @@ pub async fn list_master_treatments(
         })
         .collect();
 
+    let products = product_rows
+        .into_iter()
+        .map(|r| TreatmentProductOption {
+            id: r.try_get("id").unwrap_or_default(),
+            sku: r.try_get("sku").unwrap_or_default(),
+            name: r.try_get("name").unwrap_or_default(),
+        })
+        .collect();
+
     Ok(MasterTreatmentsPageData {
         treatments,
         categories: category_options,
+        products,
     })
+}
+
+async fn validate_and_sync_treatment_consumables(
+    company_id: Uuid,
+    treatment_id: Uuid,
+    uses_stock: bool,
+    consumables: Vec<TreatmentConsumableInputLine>,
+) -> laravel::Result<()> {
+    let mut merged: HashMap<Uuid, i32> = HashMap::new();
+    if uses_stock {
+        for line in consumables {
+            if line.qty <= 0 {
+                invalid!(consumables => "Jumlah pemakaian produk/bahan tindakan minimal 1 pcs.");
+            }
+            *merged.entry(line.product_id).or_insert(0) += line.qty;
+        }
+        if merged.is_empty() {
+            invalid!(consumables => "Pilih minimal 1 produk/bahan jika tindakan menggunakan stok.");
+        }
+        let pids: Vec<Uuid> = merged.keys().copied().collect();
+        let valid_count: i64 = db::query!(
+            "SELECT COUNT(*)::bigint FROM products
+             WHERE id IN ({...pids}) AND company_id = {company_id} AND is_active = TRUE AND deleted_at IS NULL"
+        )
+        .scalar()
+        .await?
+        .unwrap_or(0);
+        if valid_count != pids.len() as i64 {
+            invalid!(consumables => "Produk bahan tindakan tidak ditemukan atau tidak aktif.");
+        }
+    }
+
+    db::query!("DELETE FROM treatment_consumables WHERE treatment_id = {treatment_id}")
+        .update()
+        .await?;
+    for (product_id, qty) in merged {
+        let id = laravel::str::uuid7();
+        db::query!(
+            "INSERT INTO treatment_consumables (id, treatment_id, product_id, qty, created_at, updated_at)
+             VALUES ({id}, {treatment_id}, {product_id}, {qty}, NOW(), NOW())"
+        )
+        .update()
+        .await?;
+    }
+    Ok(())
+}
+
+fn resolve_stock_mode(stock_mode: Option<&str>, uses_stock: bool) -> laravel::Result<String> {
+    if let Some(raw) = stock_mode.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = raw.to_ascii_lowercase();
+        if matches!(lower.as_str(), "none" | "self" | "consumables") {
+            return Ok(lower);
+        }
+        invalid!(stock_mode => "Mode stok tindakan tidak valid.");
+    }
+    Ok(if uses_stock { "consumables" } else { "none" }.to_string())
+}
+
+pub async fn adjust_treatment_self_stock(
+    treatment: Treatment,
+    branch_id: Uuid,
+    actor_id: Uuid,
+    direction: &str,
+    qty: i32,
+    notes: Option<String>,
+) -> laravel::Result<i32> {
+    let dir = direction.trim().to_ascii_lowercase();
+    if dir != "in" && dir != "out" {
+        invalid!(direction => "Arah mutasi stok harus 'in' atau 'out'.");
+    }
+    if qty <= 0 {
+        invalid!(qty => "Jumlah stok minimal 1.");
+    }
+
+    let tid = treatment.id;
+    let mode: String = db::query!(
+        "SELECT COALESCE(stock_mode, CASE WHEN COALESCE(uses_stock, FALSE) THEN 'consumables' ELSE 'none' END)
+         FROM treatments WHERE id = {tid}"
+    )
+    .scalar()
+    .await?
+    .unwrap_or_else(|| "none".to_string());
+    if mode != "self" {
+        invalid!(direction => "Tindakan ini tidak menggunakan mode stok mandiri.");
+    }
+
+    let clean_notes = notes.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let balance_after = db::transaction(async |tx| {
+        let row = db::query!(
+            tx,
+            "SELECT id, qty FROM treatment_stocks
+             WHERE treatment_id = {tid} AND branch_id = {branch_id}
+             FOR UPDATE"
+        )
+        .select()
+        .await?
+        .into_iter()
+        .next();
+
+        let (stock_id, current_qty) = match row {
+            Some(r) => (Some(r.try_get::<Uuid>("id")?), r.try_get::<i32>("qty")?),
+            None => (None, 0),
+        };
+
+        let delta = if dir == "in" {
+            qty
+        } else {
+            if qty > current_qty {
+                invalid!(qty => format!("Stok tindakan tidak mencukupi: tersedia {current_qty}, diminta {qty}."));
+            }
+            -qty
+        };
+        let next_qty = current_qty + delta;
+
+        if let Some(sid) = stock_id {
+            db::query!(
+                tx,
+                "UPDATE treatment_stocks SET qty = {next_qty}, updated_at = NOW() WHERE id = {sid}"
+            )
+            .update()
+            .await?;
+        } else {
+            let sid = laravel::str::uuid7();
+            db::query!(
+                tx,
+                "INSERT INTO treatment_stocks (id, treatment_id, branch_id, qty, created_at, updated_at)
+                 VALUES ({sid}, {tid}, {branch_id}, {next_qty}, NOW(), NOW())"
+            )
+            .update()
+            .await?;
+        }
+
+        let mov_id = laravel::str::uuid7();
+        let mov_type = if dir == "in" { "stock_in" } else { "stock_out" };
+        db::query!(
+            tx,
+            "INSERT INTO treatment_stock_movements
+             (id, treatment_id, branch_id, movement_type, qty_delta, balance_after, reference_type, reference_id, notes, actor_id, created_at)
+             VALUES ({mov_id}, {tid}, {branch_id}, {mov_type}, {delta}, {next_qty}, 'manual_adjustment', NULL, {clean_notes}, {actor_id}, NOW())"
+        )
+        .update()
+        .await?;
+
+        Ok(next_qty)
+    })
+    .await?;
+
+    Ok(balance_after)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub async fn create_master_treatment(
     company_id: Uuid,
+    branch_id: Option<Uuid>,
+    actor_id: Uuid,
     code: String,
     name: String,
     category_id: Option<Uuid>,
@@ -615,7 +1101,13 @@ pub async fn create_master_treatment(
     recommendation_rate: f64,
     duration_minutes: i32,
     requires_doctor: bool,
+    uses_stock: bool,
+    stock_mode: Option<String>,
+    initial_stock_qty: Option<i32>,
+    consumables: Vec<TreatmentConsumableInputLine>,
 ) -> laravel::Result<Treatment> {
+    let resolved_mode = resolve_stock_mode(stock_mode.as_deref(), uses_stock)?;
+    let uses_any_stock = resolved_mode != "none";
     let clean_code = code.trim().to_uppercase();
     let clean_name = name.trim().to_string();
     let clean_service_type = service_type.trim().to_string();
@@ -623,24 +1115,25 @@ pub async fn create_master_treatment(
         clean_service_type.to_ascii_lowercase().as_str(),
         "facial" | "aesthetic" | "laser" | "injection" | "jasa" | "treatment" | "consultation"
     ) {
-        return Err(laravel::abort_with(422, "Jenis layanan tindakan tidak valid."));
+        invalid!(service_type => "Jenis layanan tindakan tidak valid.");
     }
-    if clean_code.is_empty()
-        || clean_name.is_empty()
-        || !base_price.is_finite()
-        || base_price <= 0.0
-        || base_price > 999_999_999_999.0
-        || !commission_rate.is_finite()
-        || !(0.0..=100.0).contains(&commission_rate)
-        || !recommendation_rate.is_finite()
-        || !(0.0..=100.0).contains(&recommendation_rate)
-        || duration_minutes < 5
-        || duration_minutes > 1440
-    {
-        return Err(laravel::abort_with(
-            422,
-            "Periksa kode, nama tindakan, tarif (> 0), durasi (5-1440 menit), dan persentase komisi (0-100%).",
-        ));
+    if clean_code.is_empty() {
+        invalid!(code => "Kode tindakan wajib diisi.");
+    }
+    if clean_name.is_empty() {
+        invalid!(name => "Nama tindakan wajib diisi.");
+    }
+    if !base_price.is_finite() || base_price <= 0.0 || base_price > 999_999_999_999.0 {
+        invalid!(base_price => "Tarif dasar harus lebih dari Rp 0 dan maksimal Rp 999.999.999.999.");
+    }
+    if !(5..=1440).contains(&duration_minutes) {
+        invalid!(duration_minutes => "Durasi tindakan harus antara 5 sampai 1440 menit.");
+    }
+    if !commission_rate.is_finite() || !(0.0..=100.0).contains(&commission_rate) {
+        invalid!(commission_rate => "Komisi dokter / pelaksana harus antara 0% sampai 100%.");
+    }
+    if !recommendation_rate.is_finite() || !(0.0..=100.0).contains(&recommendation_rate) {
+        invalid!(recommendation_rate => "Komisi rekomendasi harus antara 0% sampai 100%.");
     }
     if let Some(cat_id) = category_id {
         let cat_exists: bool = db::query!(
@@ -650,7 +1143,7 @@ pub async fn create_master_treatment(
         .await?
         .unwrap_or(false);
         if !cat_exists {
-            return Err(laravel::abort_with(422, "Kategori tindakan tidak ditemukan."));
+            invalid!(category_id => "Kategori tindakan tidak ditemukan.");
         }
     }
     let dup: bool = db::query!(
@@ -660,13 +1153,13 @@ pub async fn create_master_treatment(
     .await?
     .unwrap_or(false);
     if dup {
-        return Err(laravel::abort_with(422, "Kode tindakan sudah digunakan."));
+        invalid!(code => "Kode tindakan sudah digunakan.");
     }
 
     let price_dec = format!("{base_price:.2}").parse::<Decimal>().unwrap_or_default();
     let comm_dec = format!("{commission_rate:.2}").parse::<Decimal>().unwrap_or_default();
     let rec_dec = format!("{recommendation_rate:.2}").parse::<Decimal>().unwrap_or_default();
-    create!(Treatment {
+    let created = create!(Treatment {
         company_id,
         category_id,
         code: clean_code,
@@ -679,7 +1172,33 @@ pub async fn create_master_treatment(
         requires_doctor,
         is_active: true,
     })
-    .await
+    .await?;
+    let tid = created.id;
+    db::query!("UPDATE treatments SET uses_stock = {uses_any_stock}, stock_mode = {resolved_mode} WHERE id = {tid}")
+        .update()
+        .await?;
+    validate_and_sync_treatment_consumables(
+        company_id,
+        tid,
+        resolved_mode == "consumables",
+        consumables,
+    )
+    .await?;
+    if resolved_mode == "self"
+        && let (Some(bid), Some(init_qty)) = (branch_id, initial_stock_qty)
+        && init_qty > 0
+    {
+        adjust_treatment_self_stock(
+            created.clone(),
+            bid,
+            actor_id,
+            "in",
+            init_qty,
+            Some("Stok awal master tindakan".to_string()),
+        )
+        .await?;
+    }
+    Ok(created)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -693,31 +1212,35 @@ pub async fn update_master_treatment(
     recommendation_rate: f64,
     duration_minutes: i32,
     requires_doctor: bool,
+    uses_stock: bool,
+    stock_mode: Option<String>,
+    consumables: Vec<TreatmentConsumableInputLine>,
     is_active: bool,
 ) -> laravel::Result<Treatment> {
+    let resolved_mode = resolve_stock_mode(stock_mode.as_deref(), uses_stock)?;
+    let uses_any_stock = resolved_mode != "none";
     let clean_name = name.trim().to_string();
     let clean_service_type = service_type.trim().to_string();
     if !matches!(
         clean_service_type.to_ascii_lowercase().as_str(),
         "facial" | "aesthetic" | "laser" | "injection" | "jasa" | "treatment" | "consultation"
     ) {
-        return Err(laravel::abort_with(422, "Jenis layanan tindakan tidak valid."));
+        invalid!(service_type => "Jenis layanan tindakan tidak valid.");
     }
-    if clean_name.is_empty()
-        || !base_price.is_finite()
-        || base_price <= 0.0
-        || base_price > 999_999_999_999.0
-        || !commission_rate.is_finite()
-        || !(0.0..=100.0).contains(&commission_rate)
-        || !recommendation_rate.is_finite()
-        || !(0.0..=100.0).contains(&recommendation_rate)
-        || duration_minutes < 5
-        || duration_minutes > 1440
-    {
-        return Err(laravel::abort_with(
-            422,
-            "Periksa nama tindakan, tarif (> 0), durasi (5-1440 menit), dan persentase komisi (0-100%).",
-        ));
+    if clean_name.is_empty() {
+        invalid!(name => "Nama tindakan wajib diisi.");
+    }
+    if !base_price.is_finite() || base_price <= 0.0 || base_price > 999_999_999_999.0 {
+        invalid!(base_price => "Tarif dasar harus lebih dari Rp 0 dan maksimal Rp 999.999.999.999.");
+    }
+    if !(5..=1440).contains(&duration_minutes) {
+        invalid!(duration_minutes => "Durasi tindakan harus antara 5 sampai 1440 menit.");
+    }
+    if !commission_rate.is_finite() || !(0.0..=100.0).contains(&commission_rate) {
+        invalid!(commission_rate => "Komisi dokter / pelaksana harus antara 0% sampai 100%.");
+    }
+    if !recommendation_rate.is_finite() || !(0.0..=100.0).contains(&recommendation_rate) {
+        invalid!(recommendation_rate => "Komisi rekomendasi harus antara 0% sampai 100%.");
     }
     if let Some(cat_id) = category_id {
         let cat_exists: bool = db::query!(
@@ -727,7 +1250,7 @@ pub async fn update_master_treatment(
         .await?
         .unwrap_or(false);
         if !cat_exists {
-            return Err(laravel::abort_with(422, "Kategori tindakan tidak ditemukan."));
+            invalid!(category_id => "Kategori tindakan tidak ditemukan.");
         }
     }
 
@@ -746,6 +1269,13 @@ pub async fn update_master_treatment(
         is_active,
     })
     .await?;
+
+    let tid = treatment.id;
+    let cid = treatment.company_id;
+    db::query!("UPDATE treatments SET uses_stock = {uses_any_stock}, stock_mode = {resolved_mode} WHERE id = {tid}")
+        .update()
+        .await?;
+    validate_and_sync_treatment_consumables(cid, tid, resolved_mode == "consumables", consumables).await?;
 
     Ok(treatment)
 }

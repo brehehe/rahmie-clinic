@@ -36,7 +36,14 @@ export default function PharmacySummary({
     rows: PharmacyRow[];
     summary: Summary;
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        status?: string | null;
+        category?: string | null;
+    };
 }) {
     const exportPdf = () => {
         downloadTablePdf({
@@ -148,6 +155,25 @@ export default function PharmacySummary({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialStatus={filters.status}
+                initialCategory={filters.category}
+                searchPlaceholder="Cari No. Bill / Nama Pelanggan..."
+                categoryFilter={{
+                    label: 'Jenis Penjualan',
+                    options: [
+                        { value: 'direct', label: 'Penjualan Langsung' },
+                        { value: 'prescription', label: 'Resep Dokter' },
+                    ],
+                }}
+                statusFilter={{
+                    label: 'Status Serah Terima',
+                    options: [
+                        { value: 'pending', label: 'Menunggu' },
+                        { value: 'ready_for_pickup', label: 'Siap Diambil' },
+                        { value: 'handed_over', label: 'Sudah Diserahkan' },
+                    ],
+                }}
                 onExportPdf={exportPdf}
                 onExportCsv={exportCsv}
             />

@@ -15,6 +15,42 @@ pub struct ReportOption {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ReportDetailFilter {
+    pub search: Option<String>,
+    pub status: Option<String>,
+    pub category: Option<String>,
+    pub method: Option<String>,
+}
+
+impl ReportDetailFilter {
+    fn clean(raw: Option<&str>) -> Option<String> {
+        raw.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    }
+
+    pub fn from_opts(
+        search: Option<String>,
+        status: Option<String>,
+        category: Option<String>,
+        method: Option<String>,
+    ) -> Self {
+        Self {
+            search: Self::clean(search.as_deref()),
+            status: Self::clean(status.as_deref()),
+            category: Self::clean(category.as_deref()),
+            method: Self::clean(method.as_deref()),
+        }
+    }
+
+    fn search_like(&self) -> Option<String> {
+        self.search.as_deref().map(|s| format!("%{s}%"))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.search.is_none() && self.status.is_none() && self.category.is_none() && self.method.is_none()
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportPagination {
@@ -295,73 +331,75 @@ pub async fn get_pharmacy_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<PharmacyReportData> {
+    get_pharmacy_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_pharmacy_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<PharmacyReportData> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let (start_ts, end_ts) = date_bounds(start_date, end_date);
+    let search_like = detail.search_like();
+    let status_filter = detail.status.as_deref();
+    let cat_filter = detail.category.as_deref();
 
     let (rows, total_count, sum_row) = tokio::join!(
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT po.id::text AS id, po.bill_number, po.sale_type, po.customer_name,
-                            COALESCE(b.name, '-') AS branch_name,
-                            po.handover_status,
-                            COALESCE(po.grand_total, 0)::float8 AS grand_total,
-                            to_char(po.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM pharmacy_orders po
-                     LEFT JOIN branches b ON b.id = po.branch_id
-                     WHERE po.branch_id = {bid}
-                       AND po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND po.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY po.created_at DESC, po.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            } else {
-                db::query!(
-                    "SELECT po.id::text AS id, po.bill_number, po.sale_type, po.customer_name,
-                            COALESCE(b.name, '-') AS branch_name,
-                            po.handover_status,
-                            COALESCE(po.grand_total, 0)::float8 AS grand_total,
-                            to_char(po.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM pharmacy_orders po
-                     LEFT JOIN branches b ON b.id = po.branch_id
-                     WHERE po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND po.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY po.created_at DESC, po.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            }
+            db::query!(
+                "SELECT po.id::text AS id, po.bill_number, po.sale_type, po.customer_name,
+                        COALESCE(b.name, '-') AS branch_name,
+                        po.handover_status,
+                        COALESCE(po.grand_total, 0)::float8 AS grand_total,
+                        to_char(po.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
+                 FROM pharmacy_orders po
+                 LEFT JOIN branches b ON b.id = po.branch_id
+                 WHERE ({branch_id}::uuid IS NULL OR po.branch_id = {branch_id})
+                   AND po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND po.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL OR po.bill_number ILIKE {search_like} OR po.customer_name ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL OR po.handover_status = {status_filter})
+                   AND ({cat_filter}::text IS NULL
+                        OR ({cat_filter} = 'direct' AND po.sale_type IN ('direct', 'direct_sale'))
+                        OR ({cat_filter} = 'prescription' AND po.sale_type NOT IN ('direct', 'direct_sale'))
+                        OR ({cat_filter} NOT IN ('direct', 'prescription') AND po.sale_type = {cat_filter}))
+                 ORDER BY po.created_at DESC, po.id DESC
+                 LIMIT {limit} OFFSET {offset}"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
         },
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT COUNT(*)::bigint FROM pharmacy_orders
-                     WHERE branch_id = {bid}
-                       AND created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            } else {
-                db::query!(
-                    "SELECT COUNT(*)::bigint FROM pharmacy_orders
-                     WHERE created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            }
+            db::query!(
+                "SELECT COUNT(*)::bigint FROM pharmacy_orders po
+                 WHERE ({branch_id}::uuid IS NULL OR po.branch_id = {branch_id})
+                   AND po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND po.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL OR po.bill_number ILIKE {search_like} OR po.customer_name ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL OR po.handover_status = {status_filter})
+                   AND ({cat_filter}::text IS NULL
+                        OR ({cat_filter} = 'direct' AND po.sale_type IN ('direct', 'direct_sale'))
+                        OR ({cat_filter} = 'prescription' AND po.sale_type NOT IN ('direct', 'direct_sale'))
+                        OR ({cat_filter} NOT IN ('direct', 'prescription') AND po.sale_type = {cat_filter}))"
+            )
+            .scalar::<i64>()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0)
         },
         async {
             db::query!(
@@ -369,10 +407,16 @@ pub async fn get_pharmacy_report(
                         COALESCE(SUM(grand_total) FILTER (WHERE handover_status IN ('ready_for_pickup', 'handed_over')), 0)::float8 AS total_revenue,
                         COUNT(*) FILTER (WHERE sale_type IN ('direct', 'direct_sale'))::bigint AS direct_count,
                         COUNT(*) FILTER (WHERE sale_type NOT IN ('direct', 'direct_sale'))::bigint AS prescription_count
-                 FROM pharmacy_orders
+                 FROM pharmacy_orders po
                  WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
                    AND created_at >= COALESCE({start_ts}::timestamptz, NOW() - INTERVAL '30 days')
-                   AND created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
+                   AND created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL OR po.bill_number ILIKE {search_like} OR po.customer_name ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL OR po.handover_status = {status_filter})
+                   AND ({cat_filter}::text IS NULL
+                        OR ({cat_filter} = 'direct' AND po.sale_type IN ('direct', 'direct_sale'))
+                        OR ({cat_filter} = 'prescription' AND po.sale_type NOT IN ('direct', 'direct_sale'))
+                        OR ({cat_filter} NOT IN ('direct', 'prescription') AND po.sale_type = {cat_filter}))"
             )
             .select()
             .await
@@ -425,88 +469,87 @@ pub async fn get_treatments_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<TreatmentReportData> {
+    get_treatments_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_treatments_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<TreatmentReportData> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let (start_ts, end_ts) = date_bounds(start_date, end_date);
+    let search_like = detail.search_like();
+    let status_filter = detail.status.as_deref();
+    let cat_filter = detail.category.as_deref();
 
     let (rows, total_count, sum_row, ord_row) = tokio::join!(
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT c.id::text AS id, c.reference_number,
-                            COALESCE(u.name, '-') AS employee_name,
-                            c.source_type,
-                            COALESCE(c.base_amount, 0)::float8 AS base_amount,
-                            COALESCE(c.commission_rate, 0)::float8 AS commission_rate,
-                            COALESCE(c.commission_amount, 0)::float8 AS commission_amount,
-                            c.status,
-                            to_char(c.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM commissions c
-                     LEFT JOIN users u ON u.id = c.employee_user_id
-                     WHERE c.branch_id = {bid}
-                       AND c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY c.created_at DESC, c.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            } else {
-                db::query!(
-                    "SELECT c.id::text AS id, c.reference_number,
-                            COALESCE(u.name, '-') AS employee_name,
-                            c.source_type,
-                            COALESCE(c.base_amount, 0)::float8 AS base_amount,
-                            COALESCE(c.commission_rate, 0)::float8 AS commission_rate,
-                            COALESCE(c.commission_amount, 0)::float8 AS commission_amount,
-                            c.status,
-                            to_char(c.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM commissions c
-                     LEFT JOIN users u ON u.id = c.employee_user_id
-                     WHERE c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY c.created_at DESC, c.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            }
-        },
-        async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT COUNT(*)::bigint FROM commissions
-                     WHERE branch_id = {bid}
-                       AND created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            } else {
-                db::query!(
-                    "SELECT COUNT(*)::bigint FROM commissions
-                     WHERE created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            }
+            db::query!(
+                "SELECT c.id::text AS id, c.reference_number,
+                        COALESCE(u.name, '-') AS employee_name,
+                        c.source_type,
+                        COALESCE(c.base_amount, 0)::float8 AS base_amount,
+                        COALESCE(c.commission_rate, 0)::float8 AS commission_rate,
+                        COALESCE(c.commission_amount, 0)::float8 AS commission_amount,
+                        c.status,
+                        to_char(c.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
+                 FROM commissions c
+                 LEFT JOIN users u ON u.id = c.employee_user_id
+                 WHERE ({branch_id}::uuid IS NULL OR c.branch_id = {branch_id})
+                   AND c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL OR c.reference_number ILIKE {search_like} OR COALESCE(u.name, '') ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL OR c.status = {status_filter})
+                   AND ({cat_filter}::text IS NULL OR c.source_type = {cat_filter})
+                 ORDER BY c.created_at DESC, c.id DESC
+                 LIMIT {limit} OFFSET {offset}"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
         },
         async {
             db::query!(
-                "SELECT COALESCE(SUM(base_amount), 0)::float8 AS total_base_amount,
-                        COALESCE(SUM(commission_amount), 0)::float8 AS total_commission_amount
-                 FROM commissions
-                 WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
-                   AND created_at >= COALESCE({start_ts}::timestamptz, NOW() - INTERVAL '30 days')
-                   AND created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
+                "SELECT COUNT(*)::bigint
+                 FROM commissions c
+                 LEFT JOIN users u ON u.id = c.employee_user_id
+                 WHERE ({branch_id}::uuid IS NULL OR c.branch_id = {branch_id})
+                   AND c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL OR c.reference_number ILIKE {search_like} OR COALESCE(u.name, '') ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL OR c.status = {status_filter})
+                   AND ({cat_filter}::text IS NULL OR c.source_type = {cat_filter})"
+            )
+            .scalar::<i64>()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+        },
+        async {
+            db::query!(
+                "SELECT COALESCE(SUM(c.base_amount), 0)::float8 AS total_base_amount,
+                        COALESCE(SUM(c.commission_amount), 0)::float8 AS total_commission_amount
+                 FROM commissions c
+                 LEFT JOIN users u ON u.id = c.employee_user_id
+                 WHERE ({branch_id}::uuid IS NULL OR c.branch_id = {branch_id})
+                   AND c.created_at >= COALESCE({start_ts}::timestamptz, NOW() - INTERVAL '30 days')
+                   AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL OR c.reference_number ILIKE {search_like} OR COALESCE(u.name, '') ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL OR c.status = {status_filter})
+                   AND ({cat_filter}::text IS NULL OR c.source_type = {cat_filter})"
             )
             .select()
             .await
@@ -584,86 +627,75 @@ pub async fn get_cashier_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<CashierReportData> {
+    get_cashier_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_cashier_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<CashierReportData> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let (start_ts, end_ts) = date_bounds(start_date, end_date);
     let (pay_start, pay_end) = date_bounds_naive(start_date, end_date);
+    let search_like = detail.search_like();
+    let status_filter = detail.status.as_deref();
 
     let (sess_rows, total_count, method_rows, sum_row) = tokio::join!(
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT cs.id::text AS id,
-                            COALESCE(u.name, '-') AS cashier_name,
-                            COALESCE(b.name, '-') AS branch_name,
-                            to_char(cs.opened_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS opened_at,
-                            to_char(cs.closed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS closed_at,
-                            COALESCE(cs.opening_cash, 0)::float8 AS opening_cash,
-                            COALESCE(cs.expected_cash, 0)::float8 AS expected_cash,
-                            COALESCE(cs.actual_cash, 0)::float8 AS actual_cash,
-                            COALESCE(cs.variance_amount, 0)::float8 AS variance_amount,
-                            cs.status
-                     FROM cashier_sessions cs
-                     LEFT JOIN users u ON u.id = cs.cashier_id
-                     LEFT JOIN branches b ON b.id = cs.branch_id
-                     WHERE cs.branch_id = {bid}
-                       AND cs.opened_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND cs.opened_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY cs.opened_at DESC, cs.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            } else {
-                db::query!(
-                    "SELECT cs.id::text AS id,
-                            COALESCE(u.name, '-') AS cashier_name,
-                            COALESCE(b.name, '-') AS branch_name,
-                            to_char(cs.opened_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS opened_at,
-                            to_char(cs.closed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS closed_at,
-                            COALESCE(cs.opening_cash, 0)::float8 AS opening_cash,
-                            COALESCE(cs.expected_cash, 0)::float8 AS expected_cash,
-                            COALESCE(cs.actual_cash, 0)::float8 AS actual_cash,
-                            COALESCE(cs.variance_amount, 0)::float8 AS variance_amount,
-                            cs.status
-                     FROM cashier_sessions cs
-                     LEFT JOIN users u ON u.id = cs.cashier_id
-                     LEFT JOIN branches b ON b.id = cs.branch_id
-                     WHERE cs.opened_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND cs.opened_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY cs.opened_at DESC, cs.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            }
+            db::query!(
+                "SELECT cs.id::text AS id,
+                        COALESCE(u.name, '-') AS cashier_name,
+                        COALESCE(b.name, '-') AS branch_name,
+                        to_char(cs.opened_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS opened_at,
+                        to_char(cs.closed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS closed_at,
+                        COALESCE(cs.opening_cash, 0)::float8 AS opening_cash,
+                        COALESCE(cs.expected_cash, 0)::float8 AS expected_cash,
+                        COALESCE(cs.actual_cash, 0)::float8 AS actual_cash,
+                        COALESCE(cs.variance_amount, 0)::float8 AS variance_amount,
+                        cs.status
+                 FROM cashier_sessions cs
+                 LEFT JOIN users u ON u.id = cs.cashier_id
+                 LEFT JOIN branches b ON b.id = cs.branch_id
+                 WHERE ({branch_id}::uuid IS NULL OR cs.branch_id = {branch_id})
+                   AND cs.opened_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND cs.opened_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL OR COALESCE(u.name, '') ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL OR cs.status = {status_filter})
+                 ORDER BY cs.opened_at DESC, cs.id DESC
+                 LIMIT {limit} OFFSET {offset}"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
         },
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT COUNT(*)::bigint FROM cashier_sessions
-                     WHERE branch_id = {bid}
-                       AND opened_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND opened_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            } else {
-                db::query!(
-                    "SELECT COUNT(*)::bigint FROM cashier_sessions
-                     WHERE opened_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND opened_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            }
+            db::query!(
+                "SELECT COUNT(*)::bigint
+                 FROM cashier_sessions cs
+                 LEFT JOIN users u ON u.id = cs.cashier_id
+                 WHERE ({branch_id}::uuid IS NULL OR cs.branch_id = {branch_id})
+                   AND cs.opened_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND cs.opened_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL OR COALESCE(u.name, '') ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL OR cs.status = {status_filter})"
+            )
+            .scalar::<i64>()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0)
         },
         db::query!(
             "SELECT payment_method, SUM(tx_count)::bigint AS tx_count,
@@ -798,15 +830,98 @@ pub async fn get_finance_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<FinanceReportData> {
+    get_finance_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_finance_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<FinanceReportData> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let branch_limit = offset.saturating_add(limit);
     let sd = start_date.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let ed = end_date.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let (pay_start, pay_end) = date_bounds_naive(start_date, end_date);
+    let search_like = detail.search_like();
+    let status_filter = detail.status.as_deref();
+    let cat_filter = detail.category.as_deref();
+    let has_detail_filter = !detail.is_empty();
 
-    let (ledger_rows, other_entry_count, payment_totals, ie_sum_row, ie_daily_rows) = tokio::join!(
+    let (ledger_rows, filtered_count_res, other_entry_count, payment_totals, ie_sum_row, ie_daily_rows) = tokio::join!(
         async {
-            if let Some(bid) = branch_id {
+            if has_detail_filter {
+                db::query!(
+                    "SELECT id, entry_type, document_number, category, description, amount, status, tx_date
+                     FROM (
+                         SELECT p.id::text AS id,
+                                CASE WHEN p.is_deposit_topup THEN 'Deposit'
+                                     WHEN p.payment_method = 'reward' THEN 'Saldo Anggota'
+                                     ELSE 'Pemasukan' END AS entry_type,
+                                p.payment_number AS document_number,
+                                (CASE WHEN p.is_deposit_topup THEN 'Deposit · ' ELSE 'Kasir · ' END || UPPER(p.payment_method)) AS category,
+                                COALESCE(pat.name, 'Pelanggan Walk-in') AS description,
+                                COALESCE(p.amount, 0)::float8 AS amount, p.status,
+                                to_char(p.paid_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS tx_date
+                         FROM payments p
+                         LEFT JOIN patients pat ON pat.id = p.patient_id
+                         WHERE ({branch_id}::uuid IS NULL OR p.branch_id = {branch_id})
+                           AND p.status = 'succeeded'
+                           AND p.paid_at >= {pay_start}::timestamp
+                           AND p.paid_at <= {pay_end}::timestamp
+                         UNION ALL
+                         SELECT i.id::text AS id, 'Pemasukan' AS entry_type, i.invoice_number AS document_number,
+                                COALESCE(ic.name, 'Umum') AS category, i.title AS description,
+                                COALESCE(i.amount, 0)::float8 AS amount, 'posted' AS status, i.recorded_on::text AS tx_date
+                         FROM incomes i
+                         LEFT JOIN income_categories ic ON ic.id = i.category_id
+                         WHERE ({branch_id}::uuid IS NULL OR i.branch_id = {branch_id})
+                           AND i.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
+                           AND i.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
+                         UNION ALL
+                         SELECT e.id::text AS id, 'Pengeluaran' AS entry_type, e.invoice_number AS document_number,
+                                COALESCE(ec.name, 'Umum') AS category, e.title AS description,
+                                COALESCE(e.amount, 0)::float8 AS amount, e.status, e.recorded_on::text AS tx_date
+                         FROM expenses e
+                         LEFT JOIN expense_categories ec ON ec.id = e.category_id
+                         WHERE ({branch_id}::uuid IS NULL OR e.branch_id = {branch_id})
+                           AND e.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
+                           AND e.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
+                         UNION ALL
+                         SELECT oo.id::text AS id, 'Pemasukan' AS entry_type, oo.order_number AS document_number,
+                                'E-Commerce · Online' AS category, oo.customer_name AS description,
+                                COALESCE(oo.grand_total, 0)::float8 AS amount, oo.payment_status AS status,
+                                to_char(COALESCE(oo.updated_at, oo.created_at) AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS tx_date
+                         FROM online_orders oo
+                         WHERE oo.payment_status = 'paid'
+                           AND ({branch_id}::uuid IS NULL OR oo.company_id = (SELECT company_id FROM branches WHERE id = {branch_id}))
+                           AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
+                           AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp
+                     ) ledger
+                     WHERE ({cat_filter}::text IS NULL OR entry_type = {cat_filter})
+                       AND ({status_filter}::text IS NULL OR status = {status_filter})
+                       AND ({search_like}::text IS NULL
+                            OR document_number ILIKE {search_like}
+                            OR description ILIKE {search_like}
+                            OR category ILIKE {search_like})
+                     ORDER BY tx_date DESC
+                     LIMIT {limit} OFFSET {offset}"
+                )
+                .select()
+                .await
+                .unwrap_or_default()
+            } else if let Some(bid) = branch_id {
                 db::query!(
                     "(SELECT p.id::text AS id,
                              CASE WHEN p.is_deposit_topup THEN 'Deposit'
@@ -922,6 +1037,61 @@ pub async fn get_finance_report(
                 .unwrap_or_default()
             }
         },
+        async {
+            if !has_detail_filter {
+                return Ok(None);
+            }
+            db::query!(
+                "SELECT COUNT(*)::bigint
+                 FROM (
+                     SELECT CASE WHEN p.is_deposit_topup THEN 'Deposit'
+                                 WHEN p.payment_method = 'reward' THEN 'Saldo Anggota'
+                                 ELSE 'Pemasukan' END AS entry_type,
+                            p.payment_number AS document_number,
+                            (CASE WHEN p.is_deposit_topup THEN 'Deposit · ' ELSE 'Kasir · ' END || UPPER(p.payment_method)) AS category,
+                            COALESCE(pat.name, 'Pelanggan Walk-in') AS description,
+                            p.status
+                     FROM payments p
+                     LEFT JOIN patients pat ON pat.id = p.patient_id
+                     WHERE ({branch_id}::uuid IS NULL OR p.branch_id = {branch_id})
+                       AND p.status = 'succeeded'
+                       AND p.paid_at >= {pay_start}::timestamp
+                       AND p.paid_at <= {pay_end}::timestamp
+                     UNION ALL
+                     SELECT 'Pemasukan' AS entry_type, i.invoice_number AS document_number,
+                            COALESCE(ic.name, 'Umum') AS category, i.title AS description, 'posted' AS status
+                     FROM incomes i
+                     LEFT JOIN income_categories ic ON ic.id = i.category_id
+                     WHERE ({branch_id}::uuid IS NULL OR i.branch_id = {branch_id})
+                       AND i.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
+                       AND i.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
+                     UNION ALL
+                     SELECT 'Pengeluaran' AS entry_type, e.invoice_number AS document_number,
+                            COALESCE(ec.name, 'Umum') AS category, e.title AS description, e.status
+                     FROM expenses e
+                     LEFT JOIN expense_categories ec ON ec.id = e.category_id
+                     WHERE ({branch_id}::uuid IS NULL OR e.branch_id = {branch_id})
+                       AND e.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
+                       AND e.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
+                     UNION ALL
+                     SELECT 'Pemasukan' AS entry_type, oo.order_number AS document_number,
+                            'E-Commerce · Online' AS category, oo.customer_name AS description, oo.payment_status AS status
+                     FROM online_orders oo
+                     WHERE oo.payment_status = 'paid'
+                       AND ({branch_id}::uuid IS NULL OR oo.company_id = (SELECT company_id FROM branches WHERE id = {branch_id}))
+                       AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
+                       AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp
+                 ) ledger
+                 WHERE ({cat_filter}::text IS NULL OR entry_type = {cat_filter})
+                   AND ({status_filter}::text IS NULL OR status = {status_filter})
+                   AND ({search_like}::text IS NULL
+                        OR document_number ILIKE {search_like}
+                        OR description ILIKE {search_like}
+                        OR category ILIKE {search_like})"
+            )
+            .scalar::<i64>()
+            .await
+        },
         db::query!(
             "SELECT
                 (SELECT COUNT(*) FROM incomes
@@ -961,7 +1131,8 @@ pub async fn get_finance_report(
              ), chart_days AS (
                  SELECT report_day AS tx_day, amount
                  FROM daily_methods
-                 WHERE current_setting('TimeZone') = 'Asia/Jakarta' AND payment_method <> 'reward'
+                 WHERE current_setting('TimeZone') = 'Asia/Jakarta'
+                   AND payment_method NOT IN ('reward', 'DEPOSIT_TOPUP')
                  UNION ALL
                  SELECT bucket.*
                  FROM branches b
@@ -974,7 +1145,9 @@ pub async fn get_finance_report(
                      SELECT (p.paid_at AT TIME ZONE 'Asia/Jakarta')::date AS tx_day,
                             SUM(p.amount) AS amount
                      FROM payments p
-                     WHERE p.branch_id = b.id AND p.status = 'succeeded' AND p.payment_method <> 'reward'
+                     WHERE p.branch_id = b.id AND p.status = 'succeeded'
+                       AND NOT p.is_deposit_topup
+                       AND p.payment_method <> 'reward'
                        AND p.paid_at >= ranges.range_start
                        AND p.paid_at < ranges.range_start + interval '31 days'
                        AND p.paid_at <= {pay_end}::timestamp
@@ -1079,7 +1252,12 @@ pub async fn get_finance_report(
             tx_date: r.try_get("tx_date").unwrap_or_default(),
         })
         .collect();
-    let mut total_count = other_entry_count?.unwrap_or(0);
+    let filtered_total = filtered_count_res?;
+    let mut total_count = if has_detail_filter {
+        filtered_total.unwrap_or(0)
+    } else {
+        other_entry_count?.unwrap_or(0)
+    };
     let mut inv_rev = 0.0_f64;
     let mut deposit_topup_collected = 0.0_f64;
     let mut method_breakdown = Vec::new();
@@ -1092,7 +1270,9 @@ pub async fn get_finance_report(
         } else {
             let tx_count: i64 = row.try_get("tx_count")?;
             let method: String = row.try_get("payment_method")?;
-            total_count += tx_count;
+            if !has_detail_filter {
+                total_count += tx_count;
+            }
             if method.eq_ignore_ascii_case(crate::support::payment_method::DEPOSIT_TOPUP_METHOD) {
                 // Kept out of invoice revenue; it is a liability and shown separately.
                 deposit_topup_collected += amount;
@@ -1160,7 +1340,26 @@ pub async fn get_inventory_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<InventoryReportData> {
+    get_inventory_report_filtered(
+        warehouse_id,
+        warehouse_ids,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_inventory_report_filtered(
+    warehouse_id: Option<Uuid>,
+    warehouse_ids: &[Uuid],
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<InventoryReportData> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
+    let search_like = detail.search_like();
+    let status_filter = detail.status.as_deref();
 
     let (rows, sum_row, wh_rows) = tokio::join!(
         async {
@@ -1176,6 +1375,11 @@ pub async fn get_inventory_report(
                  LEFT JOIN warehouses w ON w.id = ps.warehouse_id
                  WHERE ps.warehouse_id IN (SELECT value::uuid FROM jsonb_array_elements_text({warehouse_ids}::jsonb) AS allowed(value))
                    AND ({warehouse_id}::uuid IS NULL OR ps.warehouse_id = {warehouse_id})
+                   AND ({search_like}::text IS NULL OR COALESCE(p.sku, '') ILIKE {search_like} OR COALESCE(p.name, '') ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL
+                        OR ({status_filter} = 'low' AND ps.on_hand_qty <= COALESCE(p.min_stock, 0))
+                        OR ({status_filter} = 'empty' AND ps.on_hand_qty <= 0)
+                        OR ({status_filter} = 'available' AND ps.on_hand_qty > COALESCE(p.min_stock, 0)))
                  ORDER BY p.name ASC, w.name ASC, ps.id ASC
                  LIMIT {limit} OFFSET {offset}"
             )
@@ -1192,7 +1396,12 @@ pub async fn get_inventory_report(
                  FROM product_stocks ps
                  LEFT JOIN products p ON p.id = ps.product_id
                  WHERE ps.warehouse_id IN (SELECT value::uuid FROM jsonb_array_elements_text({warehouse_ids}::jsonb) AS allowed(value))
-                   AND ({warehouse_id}::uuid IS NULL OR ps.warehouse_id = {warehouse_id})"
+                   AND ({warehouse_id}::uuid IS NULL OR ps.warehouse_id = {warehouse_id})
+                   AND ({search_like}::text IS NULL OR COALESCE(p.sku, '') ILIKE {search_like} OR COALESCE(p.name, '') ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL
+                        OR ({status_filter} = 'low' AND ps.on_hand_qty <= COALESCE(p.min_stock, 0))
+                        OR ({status_filter} = 'empty' AND ps.on_hand_qty <= 0)
+                        OR ({status_filter} = 'available' AND ps.on_hand_qty > COALESCE(p.min_stock, 0)))"
             )
             .select()
             .await
@@ -1267,59 +1476,74 @@ pub async fn get_visits_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<VisitReportData> {
+    get_visits_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_visits_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<VisitReportData> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let (start_ts, end_ts) = date_bounds(start_date, end_date);
+    let search_like = detail.search_like();
+    let status_filter = detail.status.as_deref();
+    let cat_filter = detail.category.as_deref();
 
     let (rows, sum_row, pat_count) = tokio::join!(
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT v.id::text AS id, v.queue_number,
-                            COALESCE(p.name, '-') AS patient_name,
-                            COALESCE(p.patient_code, '-') AS patient_code,
-                            COALESCE(b.name, '-') AS branch_name,
-                            v.purpose AS visit_type, v.poli_name, v.status,
-                            to_char(v.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM visits v
-                     LEFT JOIN patients p ON p.id = v.patient_id
-                     LEFT JOIN branches b ON b.id = v.branch_id
-                     WHERE v.branch_id = {bid}
-                       AND v.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND v.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY v.created_at DESC, v.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-            } else {
-                db::query!(
-                    "SELECT v.id::text AS id, v.queue_number,
-                            COALESCE(p.name, '-') AS patient_name,
-                            COALESCE(p.patient_code, '-') AS patient_code,
-                            COALESCE(b.name, '-') AS branch_name,
-                            v.purpose AS visit_type, v.poli_name, v.status,
-                            to_char(v.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM visits v
-                     LEFT JOIN patients p ON p.id = v.patient_id
-                     LEFT JOIN branches b ON b.id = v.branch_id
-                     WHERE v.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND v.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY v.created_at DESC, v.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-            }
+            db::query!(
+                "SELECT v.id::text AS id, v.queue_number,
+                        COALESCE(p.name, '-') AS patient_name,
+                        COALESCE(p.patient_code, '-') AS patient_code,
+                        COALESCE(b.name, '-') AS branch_name,
+                        v.purpose AS visit_type, v.poli_name, v.status,
+                        to_char(v.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
+                 FROM visits v
+                 LEFT JOIN patients p ON p.id = v.patient_id
+                 LEFT JOIN branches b ON b.id = v.branch_id
+                 WHERE ({branch_id}::uuid IS NULL OR v.branch_id = {branch_id})
+                   AND v.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND v.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL
+                        OR COALESCE(p.name, '') ILIKE {search_like}
+                        OR COALESCE(p.patient_code, '') ILIKE {search_like}
+                        OR COALESCE(v.poli_name, '') ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL OR v.status = {status_filter})
+                   AND ({cat_filter}::text IS NULL OR v.purpose = {cat_filter})
+                 ORDER BY v.created_at DESC, v.id DESC
+                 LIMIT {limit} OFFSET {offset}"
+            )
+            .select()
+            .await
         },
         async {
             db::query!(
                 "SELECT COUNT(*)::bigint AS total_visits,
-                        COUNT(*) FILTER (WHERE status = 'completed')::bigint AS completed_visits,
-                        COUNT(*) FILTER (WHERE status IN ('registered', 'waiting', 'in_examination', 'examined', 'in_treatment'))::bigint AS active_visits
-                 FROM visits
-                 WHERE ({branch_id}::uuid IS NULL OR branch_id = {branch_id})
-                   AND created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                   AND created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
+                        COUNT(*) FILTER (WHERE v.status = 'completed')::bigint AS completed_visits,
+                        COUNT(*) FILTER (WHERE v.status IN ('registered', 'waiting', 'in_examination', 'examined', 'in_treatment'))::bigint AS active_visits
+                 FROM visits v
+                 LEFT JOIN patients p ON p.id = v.patient_id
+                 WHERE ({branch_id}::uuid IS NULL OR v.branch_id = {branch_id})
+                   AND v.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND v.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL
+                        OR COALESCE(p.name, '') ILIKE {search_like}
+                        OR COALESCE(p.patient_code, '') ILIKE {search_like}
+                        OR COALESCE(v.poli_name, '') ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL OR v.status = {status_filter})
+                   AND ({cat_filter}::text IS NULL OR v.purpose = {cat_filter})"
             )
             .select()
             .await
@@ -1525,79 +1749,81 @@ pub async fn get_pharmacy_detail_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<(Vec<PharmacyDetailRow>, ReportPagination)> {
+    get_pharmacy_detail_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_pharmacy_detail_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<(Vec<PharmacyDetailRow>, ReportPagination)> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let (start_ts, end_ts) = date_bounds(start_date, end_date);
+    let search_like = detail.search_like();
+    let cat_filter = detail.category.as_deref();
 
     let (rows, total_count) = tokio::join!(
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT poi.id::text AS id, po.bill_number, po.sale_type, po.customer_name,
-                            poi.product_name_snapshot AS product_name,
-                            poi.qty,
-                            COALESCE(poi.unit_price_snapshot, 0)::float8 AS unit_price,
-                            COALESCE(poi.subtotal, 0)::float8 AS subtotal,
-                            to_char(po.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM pharmacy_order_items poi
-                     INNER JOIN pharmacy_orders po ON po.id = poi.pharmacy_order_id
-                     WHERE po.branch_id = {bid}
-                       AND po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND po.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY po.created_at DESC, poi.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            } else {
-                db::query!(
-                    "SELECT poi.id::text AS id, po.bill_number, po.sale_type, po.customer_name,
-                            poi.product_name_snapshot AS product_name,
-                            poi.qty,
-                            COALESCE(poi.unit_price_snapshot, 0)::float8 AS unit_price,
-                            COALESCE(poi.subtotal, 0)::float8 AS subtotal,
-                            to_char(po.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM pharmacy_order_items poi
-                     INNER JOIN pharmacy_orders po ON po.id = poi.pharmacy_order_id
-                     WHERE po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND po.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY po.created_at DESC, poi.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            }
+            db::query!(
+                "SELECT poi.id::text AS id, po.bill_number, po.sale_type, po.customer_name,
+                        poi.product_name_snapshot AS product_name,
+                        poi.qty,
+                        COALESCE(poi.unit_price_snapshot, 0)::float8 AS unit_price,
+                        COALESCE(poi.subtotal, 0)::float8 AS subtotal,
+                        to_char(po.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
+                 FROM pharmacy_order_items poi
+                 INNER JOIN pharmacy_orders po ON po.id = poi.pharmacy_order_id
+                 WHERE ({branch_id}::uuid IS NULL OR po.branch_id = {branch_id})
+                   AND po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND po.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL
+                        OR po.bill_number ILIKE {search_like}
+                        OR po.customer_name ILIKE {search_like}
+                        OR poi.product_name_snapshot ILIKE {search_like})
+                   AND ({cat_filter}::text IS NULL
+                        OR ({cat_filter} = 'direct' AND po.sale_type IN ('direct', 'direct_sale'))
+                        OR ({cat_filter} = 'prescription' AND po.sale_type NOT IN ('direct', 'direct_sale'))
+                        OR ({cat_filter} NOT IN ('direct', 'prescription') AND po.sale_type = {cat_filter}))
+                 ORDER BY po.created_at DESC, poi.id DESC
+                 LIMIT {limit} OFFSET {offset}"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
         },
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT COUNT(*)::bigint
-                     FROM pharmacy_order_items poi
-                     INNER JOIN pharmacy_orders po ON po.id = poi.pharmacy_order_id
-                     WHERE po.branch_id = {bid}
-                       AND po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND po.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            } else {
-                db::query!(
-                    "SELECT COUNT(*)::bigint
-                     FROM pharmacy_order_items poi
-                     INNER JOIN pharmacy_orders po ON po.id = poi.pharmacy_order_id
-                     WHERE po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND po.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            }
+            db::query!(
+                "SELECT COUNT(*)::bigint
+                 FROM pharmacy_order_items poi
+                 INNER JOIN pharmacy_orders po ON po.id = poi.pharmacy_order_id
+                 WHERE ({branch_id}::uuid IS NULL OR po.branch_id = {branch_id})
+                   AND po.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND po.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({search_like}::text IS NULL
+                        OR po.bill_number ILIKE {search_like}
+                        OR po.customer_name ILIKE {search_like}
+                        OR poi.product_name_snapshot ILIKE {search_like})
+                   AND ({cat_filter}::text IS NULL
+                        OR ({cat_filter} = 'direct' AND po.sale_type IN ('direct', 'direct_sale'))
+                        OR ({cat_filter} = 'prescription' AND po.sale_type NOT IN ('direct', 'direct_sale'))
+                        OR ({cat_filter} NOT IN ('direct', 'prescription') AND po.sale_type = {cat_filter}))"
+            )
+            .scalar::<i64>()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0)
         },
     );
 
@@ -1627,115 +1853,99 @@ pub async fn get_treatments_detail_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<(Vec<TreatmentDetailRow>, ReportPagination)> {
+    get_treatments_detail_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_treatments_detail_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<(Vec<TreatmentDetailRow>, ReportPagination)> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let (start_ts, end_ts) = date_bounds(start_date, end_date);
+    let search_like = detail.search_like();
+    let status_filter = detail.status.as_deref();
 
     let (rows, total_count) = tokio::join!(
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT toi.id::text AS id, tord.order_number,
-                            COALESCE(p.name, '-') AS patient_name,
-                            COALESCE(t.name, '-') AS treatment_name,
-                            COALESCE(ex.name, doc.name, '-') AS executor_name,
-                            COALESCE(toi.subtotal, 0)::float8 AS price,
-                            toi.status,
-                            to_char(tord.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM treatment_order_items toi
-                     INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
-                     LEFT JOIN patients p ON p.id = tord.patient_id
-                     LEFT JOIN treatments t ON t.id = toi.treatment_id
-                     LEFT JOIN users ex ON ex.id = toi.assigned_executor_id
-                     LEFT JOIN users doc ON doc.id = tord.doctor_id
-                     WHERE tord.branch_id = {bid}
-                       AND tord.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND tord.status NOT IN ('draft', 'cancelled')
-                       AND NOT (
-                           tord.status IN ('ordered', 'pending') AND EXISTS (
-                               SELECT 1 FROM medical_records mr
-                               WHERE mr.visit_id = tord.visit_id AND mr.status = 'draft'
-                           )
+            db::query!(
+                "SELECT toi.id::text AS id, tord.order_number,
+                        COALESCE(p.name, '-') AS patient_name,
+                        COALESCE(t.name, '-') AS treatment_name,
+                        COALESCE(ex.name, doc.name, '-') AS executor_name,
+                        COALESCE(toi.subtotal, 0)::float8 AS price,
+                        toi.status,
+                        to_char(tord.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
+                 FROM treatment_order_items toi
+                 INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
+                 LEFT JOIN patients p ON p.id = tord.patient_id
+                 LEFT JOIN treatments t ON t.id = toi.treatment_id
+                 LEFT JOIN users ex ON ex.id = toi.assigned_executor_id
+                 LEFT JOIN users doc ON doc.id = tord.doctor_id
+                 WHERE ({branch_id}::uuid IS NULL OR tord.branch_id = {branch_id})
+                   AND tord.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND tord.status NOT IN ('draft', 'cancelled')
+                   AND NOT (
+                       tord.status IN ('ordered', 'pending') AND EXISTS (
+                           SELECT 1 FROM medical_records mr
+                           WHERE mr.visit_id = tord.visit_id AND mr.status = 'draft'
                        )
-                       AND tord.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY tord.created_at DESC, toi.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-            } else {
-                db::query!(
-                    "SELECT toi.id::text AS id, tord.order_number,
-                            COALESCE(p.name, '-') AS patient_name,
-                            COALESCE(t.name, '-') AS treatment_name,
-                            COALESCE(ex.name, doc.name, '-') AS executor_name,
-                            COALESCE(toi.subtotal, 0)::float8 AS price,
-                            toi.status,
-                            to_char(tord.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM treatment_order_items toi
-                     INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
-                     LEFT JOIN patients p ON p.id = tord.patient_id
-                     LEFT JOIN treatments t ON t.id = toi.treatment_id
-                     LEFT JOIN users ex ON ex.id = toi.assigned_executor_id
-                     LEFT JOIN users doc ON doc.id = tord.doctor_id
-                     WHERE tord.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND tord.status NOT IN ('draft', 'cancelled')
-                       AND NOT (
-                           tord.status IN ('ordered', 'pending') AND EXISTS (
-                               SELECT 1 FROM medical_records mr
-                               WHERE mr.visit_id = tord.visit_id AND mr.status = 'draft'
-                           )
-                       )
-                       AND tord.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY tord.created_at DESC, toi.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-            }
+                   )
+                   AND tord.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({status_filter}::text IS NULL OR toi.status = {status_filter})
+                   AND ({search_like}::text IS NULL
+                        OR tord.order_number ILIKE {search_like}
+                        OR COALESCE(p.name, '') ILIKE {search_like}
+                        OR COALESCE(t.name, '') ILIKE {search_like}
+                        OR COALESCE(ex.name, doc.name, '') ILIKE {search_like})
+                 ORDER BY tord.created_at DESC, toi.id DESC
+                 LIMIT {limit} OFFSET {offset}"
+            )
+            .select()
+            .await
         },
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT COUNT(*)::bigint
-                     FROM treatment_order_items toi
-                     INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
-                     WHERE tord.branch_id = {bid}
-                       AND tord.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND tord.status NOT IN ('draft', 'cancelled')
-                       AND NOT (
-                           tord.status IN ('ordered', 'pending') AND EXISTS (
-                               SELECT 1 FROM medical_records mr
-                               WHERE mr.visit_id = tord.visit_id AND mr.status = 'draft'
-                           )
+            db::query!(
+                "SELECT COUNT(*)::bigint
+                 FROM treatment_order_items toi
+                 INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
+                 LEFT JOIN patients p ON p.id = tord.patient_id
+                 LEFT JOIN treatments t ON t.id = toi.treatment_id
+                 LEFT JOIN users ex ON ex.id = toi.assigned_executor_id
+                 LEFT JOIN users doc ON doc.id = tord.doctor_id
+                 WHERE ({branch_id}::uuid IS NULL OR tord.branch_id = {branch_id})
+                   AND tord.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND tord.status NOT IN ('draft', 'cancelled')
+                   AND NOT (
+                       tord.status IN ('ordered', 'pending') AND EXISTS (
+                           SELECT 1 FROM medical_records mr
+                           WHERE mr.visit_id = tord.visit_id AND mr.status = 'draft'
                        )
-                       AND tord.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            } else {
-                db::query!(
-                    "SELECT COUNT(*)::bigint
-                     FROM treatment_order_items toi
-                     INNER JOIN treatment_orders tord ON tord.id = toi.treatment_order_id
-                     WHERE tord.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND tord.status NOT IN ('draft', 'cancelled')
-                       AND NOT (
-                           tord.status IN ('ordered', 'pending') AND EXISTS (
-                               SELECT 1 FROM medical_records mr
-                               WHERE mr.visit_id = tord.visit_id AND mr.status = 'draft'
-                           )
-                       )
-                       AND tord.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            }
+                   )
+                   AND tord.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({status_filter}::text IS NULL OR toi.status = {status_filter})
+                   AND ({search_like}::text IS NULL
+                        OR tord.order_number ILIKE {search_like}
+                        OR COALESCE(p.name, '') ILIKE {search_like}
+                        OR COALESCE(t.name, '') ILIKE {search_like}
+                        OR COALESCE(ex.name, doc.name, '') ILIKE {search_like})"
+            )
+            .scalar::<i64>()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0)
         },
     );
 
@@ -1765,81 +1975,80 @@ pub async fn get_mutations_detail_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<(Vec<MutationDetailRow>, ReportPagination, Vec<ReportOption>)> {
+    get_mutations_detail_report_filtered(
+        warehouse_id,
+        warehouse_ids,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_mutations_detail_report_filtered(
+    warehouse_id: Option<Uuid>,
+    warehouse_ids: &[Uuid],
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<(Vec<MutationDetailRow>, ReportPagination, Vec<ReportOption>)> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let (start_ts, end_ts) = date_bounds(start_date, end_date);
+    let search_like = detail.search_like();
+    let cat_filter = detail.category.as_deref();
 
     let (rows, total_count, wh_rows) = tokio::join!(
         async {
-            if let Some(wid) = warehouse_id {
-                db::query!(
-                    "SELECT sm.id::text AS id, sm.document_number,
-                            COALESCE(w.name, '-') AS warehouse_name,
-                            COALESCE(p.sku, '-') AS sku,
-                            COALESCE(p.name, '-') AS product_name,
-                            sm.movement_type, sm.qty_delta, sm.balance_after,
-                            to_char(sm.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM stock_movements sm
-                     LEFT JOIN warehouses w ON w.id = sm.warehouse_id
-                     LEFT JOIN products p ON p.id = sm.product_id
-                     WHERE sm.warehouse_id = {wid}
-                       AND sm.warehouse_id IN (SELECT value::uuid FROM jsonb_array_elements_text({warehouse_ids}::jsonb) AS allowed(value))
-                       AND sm.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND sm.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY sm.created_at DESC, sm.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            } else {
-                db::query!(
-                    "SELECT sm.id::text AS id, sm.document_number,
-                            COALESCE(w.name, '-') AS warehouse_name,
-                            COALESCE(p.sku, '-') AS sku,
-                            COALESCE(p.name, '-') AS product_name,
-                            sm.movement_type, sm.qty_delta, sm.balance_after,
-                            to_char(sm.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
-                     FROM stock_movements sm
-                     LEFT JOIN warehouses w ON w.id = sm.warehouse_id
-                     LEFT JOIN products p ON p.id = sm.product_id
-                     WHERE sm.warehouse_id IN (SELECT value::uuid FROM jsonb_array_elements_text({warehouse_ids}::jsonb) AS allowed(value))
-                       AND sm.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND sm.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                     ORDER BY sm.created_at DESC, sm.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            }
+            db::query!(
+                "SELECT sm.id::text AS id, sm.document_number,
+                        COALESCE(w.name, '-') AS warehouse_name,
+                        COALESCE(p.sku, '-') AS sku,
+                        COALESCE(p.name, '-') AS product_name,
+                        sm.movement_type, sm.qty_delta, sm.balance_after,
+                        to_char(sm.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS created_at
+                 FROM stock_movements sm
+                 LEFT JOIN warehouses w ON w.id = sm.warehouse_id
+                 LEFT JOIN products p ON p.id = sm.product_id
+                 WHERE ({warehouse_id}::uuid IS NULL OR sm.warehouse_id = {warehouse_id})
+                   AND sm.warehouse_id IN (SELECT value::uuid FROM jsonb_array_elements_text({warehouse_ids}::jsonb) AS allowed(value))
+                   AND sm.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND sm.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({cat_filter}::text IS NULL OR sm.movement_type = {cat_filter})
+                   AND ({search_like}::text IS NULL
+                        OR sm.document_number ILIKE {search_like}
+                        OR COALESCE(p.sku, '') ILIKE {search_like}
+                        OR COALESCE(p.name, '') ILIKE {search_like})
+                 ORDER BY sm.created_at DESC, sm.id DESC
+                 LIMIT {limit} OFFSET {offset}"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
         },
         async {
-            if let Some(wid) = warehouse_id {
-                db::query!(
-                    "SELECT COUNT(*)::bigint FROM stock_movements sm
-                     WHERE sm.warehouse_id = {wid}
-                       AND sm.warehouse_id IN (SELECT value::uuid FROM jsonb_array_elements_text({warehouse_ids}::jsonb) AS allowed(value))
-                       AND sm.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND sm.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            } else {
-                db::query!(
-                    "SELECT COUNT(*)::bigint FROM stock_movements sm
-                     WHERE sm.warehouse_id IN (SELECT value::uuid FROM jsonb_array_elements_text({warehouse_ids}::jsonb) AS allowed(value))
-                       AND sm.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
-                       AND sm.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            }
+            db::query!(
+                "SELECT COUNT(*)::bigint
+                 FROM stock_movements sm
+                 LEFT JOIN products p ON p.id = sm.product_id
+                 WHERE ({warehouse_id}::uuid IS NULL OR sm.warehouse_id = {warehouse_id})
+                   AND sm.warehouse_id IN (SELECT value::uuid FROM jsonb_array_elements_text({warehouse_ids}::jsonb) AS allowed(value))
+                   AND sm.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                   AND sm.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                   AND ({cat_filter}::text IS NULL OR sm.movement_type = {cat_filter})
+                   AND ({search_like}::text IS NULL
+                        OR sm.document_number ILIKE {search_like}
+                        OR COALESCE(p.sku, '') ILIKE {search_like}
+                        OR COALESCE(p.name, '') ILIKE {search_like})"
+            )
+            .scalar::<i64>()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0)
         },
         async {
             db::query!("SELECT id::text AS id, name FROM warehouses WHERE is_active = TRUE AND deleted_at IS NULL
@@ -1884,8 +2093,29 @@ pub async fn get_payroll_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<(Vec<PayrollReportRow>, ReportPagination)> {
+    get_payroll_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_payroll_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<(Vec<PayrollReportRow>, ReportPagination)> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let (start_ts, end_ts) = date_bounds(start_date, end_date);
+    let search_like = detail.search_like();
+    let status_filter = detail.status.as_deref();
 
     let (rows, total_count) = tokio::join!(
         async {
@@ -1920,9 +2150,36 @@ pub async fn get_payroll_report(
                              AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
                        )
                  ),
+                 enriched AS (
+                     SELECT r.id, r.employee_code, r.name, r.branch_id, r.department_id, r.user_id,
+                            COALESCE(b.name, '-') AS branch_name,
+                            COALESCE(d.name, 'Dokter / Staf') AS department_name
+                     FROM roster r
+                     LEFT JOIN branches b ON b.id = r.branch_id
+                     LEFT JOIN departments d ON d.id = r.department_id
+                     WHERE ({search_like}::text IS NULL
+                            OR r.employee_code ILIKE {search_like}
+                            OR r.name ILIKE {search_like}
+                            OR COALESCE(d.name, 'Dokter / Staf') ILIKE {search_like})
+                       AND ({status_filter}::text IS NULL
+                            OR ({status_filter} = 'has_commission' AND r.user_id IS NOT NULL AND EXISTS (
+                                SELECT 1 FROM commissions c
+                                WHERE c.employee_user_id = r.user_id
+                                  AND ({branch_id}::uuid IS NULL OR c.branch_id = {branch_id})
+                                  AND c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                                  AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                            ))
+                            OR ({status_filter} = 'no_commission' AND (r.user_id IS NULL OR NOT EXISTS (
+                                SELECT 1 FROM commissions c
+                                WHERE c.employee_user_id = r.user_id
+                                  AND ({branch_id}::uuid IS NULL OR c.branch_id = {branch_id})
+                                  AND c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                                  AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                            ))))
+                 ),
                  paged_emp AS (
-                     SELECT id, employee_code, name, branch_id, department_id, user_id
-                     FROM roster
+                     SELECT id, employee_code, name, branch_name, department_name, user_id
+                     FROM enriched
                      ORDER BY name ASC, id ASC
                      LIMIT {limit} OFFSET {offset}
                  ),
@@ -1939,14 +2196,11 @@ pub async fn get_payroll_report(
                      GROUP BY c.employee_user_id
                  )
                  SELECT pe.id::text AS id, pe.employee_code, pe.name,
-                        COALESCE(b.name, '-') AS branch_name,
-                        COALESCE(d.name, 'Dokter / Staf') AS department_name,
+                        pe.branch_name, pe.department_name,
                         COALESCE(ca.commission_count, 0)::bigint AS commission_count,
                         COALESCE(ca.earned_commission, 0)::float8 AS earned_commission,
                         COALESCE(ca.paid_commission, 0)::float8 AS paid_commission
                  FROM paged_emp pe
-                 LEFT JOIN branches b ON b.id = pe.branch_id
-                 LEFT JOIN departments d ON d.id = pe.department_id
                  LEFT JOIN comm_agg ca ON ca.employee_user_id = pe.user_id
                  ORDER BY pe.name ASC, pe.id ASC"
             )
@@ -1956,12 +2210,18 @@ pub async fn get_payroll_report(
         },
         async {
             db::query!(
-                "SELECT (
-                    (SELECT COUNT(*) FROM employees e
+                "WITH roster AS (
+                     SELECT e.id, e.employee_code, e.name, e.department_id, e.user_id
+                     FROM employees e
                      WHERE e.deleted_at IS NULL
-                       AND ({branch_id}::uuid IS NULL OR e.branch_id = {branch_id}))
-                    +
-                    (SELECT COUNT(*) FROM users u
+                       AND ({branch_id}::uuid IS NULL OR e.branch_id = {branch_id})
+                     UNION ALL
+                     SELECT u.id,
+                            COALESCE(NULLIF(u.username, ''), 'USR') AS employee_code,
+                            u.name,
+                            NULL::uuid AS department_id,
+                            u.id AS user_id
+                     FROM users u
                      WHERE u.deleted_at IS NULL
                        AND NOT EXISTS (
                            SELECT 1 FROM employees e2
@@ -1973,8 +2233,30 @@ pub async fn get_payroll_report(
                              AND ({branch_id}::uuid IS NULL OR c.branch_id = {branch_id})
                              AND c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
                              AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
-                       ))
-                 )::bigint"
+                       )
+                 )
+                 SELECT COUNT(*)::bigint
+                 FROM roster r
+                 LEFT JOIN departments d ON d.id = r.department_id
+                 WHERE ({search_like}::text IS NULL
+                        OR r.employee_code ILIKE {search_like}
+                        OR r.name ILIKE {search_like}
+                        OR COALESCE(d.name, 'Dokter / Staf') ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL
+                        OR ({status_filter} = 'has_commission' AND r.user_id IS NOT NULL AND EXISTS (
+                            SELECT 1 FROM commissions c
+                            WHERE c.employee_user_id = r.user_id
+                              AND ({branch_id}::uuid IS NULL OR c.branch_id = {branch_id})
+                              AND c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                              AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                        ))
+                        OR ({status_filter} = 'no_commission' AND (r.user_id IS NULL OR NOT EXISTS (
+                            SELECT 1 FROM commissions c
+                            WHERE c.employee_user_id = r.user_id
+                              AND ({branch_id}::uuid IS NULL OR c.branch_id = {branch_id})
+                              AND c.created_at >= COALESCE({start_ts}::timestamptz, '-infinity'::timestamptz)
+                              AND c.created_at <= COALESCE({end_ts}::timestamptz, 'infinity'::timestamptz)
+                        ))))"
             )
             .scalar::<i64>()
             .await
@@ -2009,10 +2291,31 @@ pub async fn get_attendance_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<(Vec<AttendanceReportRow>, ReportPagination)> {
+    get_attendance_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_attendance_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<(Vec<AttendanceReportRow>, ReportPagination)> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let sd = start_date.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let ed = end_date.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let (start_ts, end_ts) = date_bounds(start_date, end_date);
+    let search_like = detail.search_like();
+    let status_filter = detail.status.as_deref();
 
     let (rows, total_count) = tokio::join!(
         async {
@@ -2020,8 +2323,16 @@ pub async fn get_attendance_report(
                 "WITH paged_emp AS (
                      SELECT e.id, e.employee_code, e.name, e.branch_id, e.department_id, e.user_id, e.is_active
                      FROM employees e
+                     LEFT JOIN departments d ON d.id = e.department_id
                      WHERE e.deleted_at IS NULL
                        AND ({branch_id}::uuid IS NULL OR e.branch_id = {branch_id})
+                       AND ({search_like}::text IS NULL
+                            OR e.employee_code ILIKE {search_like}
+                            OR e.name ILIKE {search_like}
+                            OR COALESCE(d.name, '') ILIKE {search_like})
+                       AND ({status_filter}::text IS NULL
+                            OR ({status_filter} = 'active' AND e.is_active = TRUE)
+                            OR ({status_filter} = 'inactive' AND e.is_active = FALSE))
                      ORDER BY e.name ASC, e.id ASC
                      LIMIT {limit} OFFSET {offset}
                  ),
@@ -2065,8 +2376,16 @@ pub async fn get_attendance_report(
         async {
             db::query!(
                 "SELECT COUNT(*)::bigint FROM employees e
+                 LEFT JOIN departments d ON d.id = e.department_id
                  WHERE e.deleted_at IS NULL
-                   AND ({branch_id}::uuid IS NULL OR e.branch_id = {branch_id})"
+                   AND ({branch_id}::uuid IS NULL OR e.branch_id = {branch_id})
+                   AND ({search_like}::text IS NULL
+                        OR e.employee_code ILIKE {search_like}
+                        OR e.name ILIKE {search_like}
+                        OR COALESCE(d.name, '') ILIKE {search_like})
+                   AND ({status_filter}::text IS NULL
+                        OR ({status_filter} = 'active' AND e.is_active = TRUE)
+                        OR ({status_filter} = 'inactive' AND e.is_active = FALSE))"
             )
             .scalar::<i64>()
             .await
@@ -2102,75 +2421,101 @@ pub async fn get_incomes_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<(Vec<IncomeReportRow>, ReportPagination)> {
+    get_incomes_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_incomes_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<(Vec<IncomeReportRow>, ReportPagination)> {
     let (_, per, limit, _) = normalize_page(None, per_page);
     let page = page.unwrap_or(1).max(1);
     let offset = (page - 1).saturating_mul(per);
     let sd = start_date.map(str::trim).filter(|s| !s.is_empty());
     let ed = end_date.map(str::trim).filter(|s| !s.is_empty());
     let (pay_start, pay_end) = date_bounds_naive(start_date, end_date);
+    let search_like = detail.search_like();
+    let cat_filter = detail.category.as_deref();
 
-    let total_count = async {
-        if let Some(bid) = branch_id {
-            db::query!(
-                "SELECT
-                        (SELECT COUNT(*) FROM payments p
-                         WHERE p.branch_id = {bid}
-                           AND p.status = 'succeeded'
-                           AND p.paid_at >= {pay_start}::timestamp
-                           AND p.paid_at <= {pay_end}::timestamp)
-                        +
-                        (SELECT COUNT(*) FROM incomes i
-                         WHERE i.branch_id = {bid}
-                           AND i.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
-                           AND i.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date))
-                        +
-                        (SELECT COUNT(*) FROM online_orders oo
-                         WHERE oo.payment_status = 'paid'
-                           AND oo.company_id = (SELECT company_id FROM branches WHERE id = {bid})
-                           AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
-                           AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp)"
-            )
-            .scalar::<i64>()
-            .await
-        } else {
-            db::query!(
-                "SELECT
-                        (SELECT COUNT(*) FROM payments p
-                         WHERE p.status = 'succeeded'
-                           AND p.paid_at >= {pay_start}::timestamp
-                           AND p.paid_at <= {pay_end}::timestamp)
-                        +
-                        (SELECT COUNT(*) FROM incomes i
-                         WHERE i.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
-                           AND i.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date))
-                        +
-                        (SELECT COUNT(*) FROM online_orders oo
-                         WHERE oo.payment_status = 'paid'
-                           AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
-                           AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp)"
-            )
-            .scalar::<i64>()
-            .await
-        }
-    }
-    .await;
-    let total_count = total_count?.unwrap_or(0);
+    let total_count = db::query!(
+        "SELECT
+                (SELECT COUNT(*) FROM payments p
+                 LEFT JOIN patients pat ON pat.id = p.patient_id
+                 WHERE ({branch_id}::uuid IS NULL OR p.branch_id = {branch_id})
+                   AND p.status = 'succeeded'
+                   AND p.paid_at >= {pay_start}::timestamp
+                   AND p.paid_at <= {pay_end}::timestamp
+                   AND ({cat_filter}::text IS NULL OR {cat_filter} = 'cashier')
+                   AND ({search_like}::text IS NULL
+                        OR p.payment_number ILIKE {search_like}
+                        OR UPPER(p.payment_method) ILIKE {search_like}
+                        OR COALESCE(pat.name, 'Walk-in') ILIKE {search_like}))
+                +
+                (SELECT COUNT(*) FROM incomes i
+                 LEFT JOIN income_categories ic ON ic.id = i.category_id
+                 WHERE ({branch_id}::uuid IS NULL OR i.branch_id = {branch_id})
+                   AND i.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
+                   AND i.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
+                   AND ({cat_filter}::text IS NULL OR {cat_filter} = 'other')
+                   AND ({search_like}::text IS NULL
+                        OR i.invoice_number ILIKE {search_like}
+                        OR COALESCE(ic.name, 'Umum') ILIKE {search_like}
+                        OR i.title ILIKE {search_like}))
+                +
+                (SELECT COUNT(*) FROM online_orders oo
+                 WHERE oo.payment_status = 'paid'
+                   AND ({branch_id}::uuid IS NULL OR oo.company_id = (SELECT company_id FROM branches WHERE id = {branch_id}))
+                   AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
+                   AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp
+                   AND ({cat_filter}::text IS NULL OR {cat_filter} = 'ecommerce')
+                   AND ({search_like}::text IS NULL
+                        OR oo.order_number ILIKE {search_like}
+                        OR 'E-Commerce · Online' ILIKE {search_like}
+                        OR oo.customer_name ILIKE {search_like}))"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
     let rows = if offset < total_count {
         db::query!(
             "WITH page_keys AS MATERIALIZED (
                 (SELECT p.id, p.paid_at AS sort_date, 1 AS src_kind
                 FROM payments p
+                LEFT JOIN patients pat ON pat.id = p.patient_id
                 WHERE ({branch_id}::uuid IS NULL OR p.branch_id = {branch_id})
                   AND p.status = 'succeeded'
                   AND p.paid_at >= {pay_start}::timestamp
                   AND p.paid_at <= {pay_end}::timestamp
+                  AND ({cat_filter}::text IS NULL OR {cat_filter} = 'cashier')
+                  AND ({search_like}::text IS NULL
+                       OR p.payment_number ILIKE {search_like}
+                       OR UPPER(p.payment_method) ILIKE {search_like}
+                       OR COALESCE(pat.name, 'Walk-in') ILIKE {search_like})
                 ORDER BY p.paid_at DESC, p.id DESC)
                 UNION ALL
                 (SELECT i.id, i.recorded_on::timestamp AS sort_date, 2 AS src_kind
                 FROM incomes i
+                LEFT JOIN income_categories ic ON ic.id = i.category_id
                 WHERE ({branch_id}::uuid IS NULL OR i.branch_id = {branch_id})
                   AND i.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
                   AND i.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
+                  AND ({cat_filter}::text IS NULL OR {cat_filter} = 'other')
+                  AND ({search_like}::text IS NULL
+                       OR i.invoice_number ILIKE {search_like}
+                       OR COALESCE(ic.name, 'Umum') ILIKE {search_like}
+                       OR i.title ILIKE {search_like})
                 ORDER BY sort_date DESC, i.id DESC)
                 UNION ALL
                 (SELECT oo.id, COALESCE(oo.updated_at, oo.created_at) AS sort_date, 3 AS src_kind
@@ -2179,6 +2524,11 @@ pub async fn get_incomes_report(
                   AND ({branch_id}::uuid IS NULL OR oo.company_id = (SELECT company_id FROM branches WHERE id = {branch_id}))
                   AND COALESCE(oo.updated_at, oo.created_at) >= {pay_start}::timestamp
                   AND COALESCE(oo.updated_at, oo.created_at) <= {pay_end}::timestamp
+                  AND ({cat_filter}::text IS NULL OR {cat_filter} = 'ecommerce')
+                  AND ({search_like}::text IS NULL
+                       OR oo.order_number ILIKE {search_like}
+                       OR 'E-Commerce · Online' ILIKE {search_like}
+                       OR oo.customer_name ILIKE {search_like})
                 ORDER BY sort_date DESC, oo.id DESC)
                 ORDER BY sort_date DESC, id DESC, src_kind ASC
                 LIMIT {limit} OFFSET {offset}
@@ -2231,10 +2581,137 @@ pub async fn get_transactions_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<TransactionReportData> {
+    get_transactions_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_transactions_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<TransactionReportData> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let (start_ts_owned, end_ts_owned) = date_bounds_naive(start_date, end_date);
     let start_ts = start_ts_owned.as_str();
     let end_ts = end_ts_owned.as_str();
+    let search_like = detail.search_like();
+    let status_filter = detail.status.as_deref();
+    let method_filter = detail.method.as_deref();
+    let has_detail_filter = !detail.is_empty();
+
+    if has_detail_filter {
+        let (rows, sum_row) = tokio::join!(
+            db::query!(
+                "SELECT inv.id::text AS id, inv.invoice_number,
+                        COALESCE(p.name, 'Pelanggan Walk-in') AS patient_name,
+                        COALESCE(b.name, '-') AS branch_name,
+                        inv.status,
+                        COALESCE(inv.subtotal, 0)::float8 AS subtotal,
+                        COALESCE(inv.discount_total, 0)::float8 AS discount_amount,
+                        inv.discount_reason,
+                        COALESCE(inv.grand_total, 0)::float8 AS grand_total,
+                        COALESCE(inv.paid_amount, 0)::float8 AS paid_amount,
+                        GREATEST(COALESCE(inv.grand_total, 0) - COALESCE(inv.paid_amount, 0), 0)::float8 AS balance_due,
+                        to_char(inv.issued_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS+07:00') AS issued_at
+                 FROM invoices inv
+                 LEFT JOIN patients p ON p.id = inv.patient_id
+                 LEFT JOIN branches b ON b.id = inv.branch_id
+                 WHERE ({branch_id}::uuid IS NULL OR inv.branch_id = {branch_id})
+                   AND inv.issued_at >= {start_ts}::timestamp
+                   AND inv.issued_at <= {end_ts}::timestamp
+                   AND ({status_filter}::text IS NULL OR inv.status = {status_filter})
+                   AND ({search_like}::text IS NULL
+                        OR inv.invoice_number ILIKE {search_like}
+                        OR COALESCE(p.name, 'Pelanggan Walk-in') ILIKE {search_like})
+                   AND ({method_filter}::text IS NULL OR EXISTS (
+                        SELECT 1 FROM payment_allocations pa
+                        INNER JOIN payments pm ON pm.id = pa.payment_id
+                        WHERE pa.invoice_id = inv.id
+                          AND pm.status = 'succeeded'
+                          AND pm.payment_method = {method_filter}
+                   ))
+                 ORDER BY inv.issued_at DESC, inv.id DESC
+                 LIMIT {limit} OFFSET {offset}"
+            )
+            .select(),
+            db::query!(
+                "SELECT COUNT(*)::bigint AS total_invoices,
+                        COALESCE(SUM(inv.grand_total), 0)::float8 AS total_grand,
+                        COALESCE(SUM(inv.paid_amount), 0)::float8 AS total_paid,
+                        COALESCE(SUM(GREATEST(COALESCE(inv.grand_total, 0) - COALESCE(inv.paid_amount, 0), 0)), 0)::float8 AS total_outstanding,
+                        COUNT(*) FILTER (WHERE inv.status = 'paid')::bigint AS paid_count,
+                        COUNT(*) FILTER (WHERE inv.status IN ('unpaid', 'partial'))::bigint AS unpaid_count
+                 FROM invoices inv
+                 LEFT JOIN patients p ON p.id = inv.patient_id
+                 WHERE ({branch_id}::uuid IS NULL OR inv.branch_id = {branch_id})
+                   AND inv.issued_at >= {start_ts}::timestamp
+                   AND inv.issued_at <= {end_ts}::timestamp
+                   AND ({status_filter}::text IS NULL OR inv.status = {status_filter})
+                   AND ({search_like}::text IS NULL
+                        OR inv.invoice_number ILIKE {search_like}
+                        OR COALESCE(p.name, 'Pelanggan Walk-in') ILIKE {search_like})
+                   AND ({method_filter}::text IS NULL OR EXISTS (
+                        SELECT 1 FROM payment_allocations pa
+                        INNER JOIN payments pm ON pm.id = pa.payment_id
+                        WHERE pa.invoice_id = inv.id
+                          AND pm.status = 'succeeded'
+                          AND pm.payment_method = {method_filter}
+                   ))"
+            )
+            .select(),
+        );
+        let mapped: Vec<TransactionReportRow> = rows
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| TransactionReportRow {
+                id: r.try_get("id").unwrap_or_default(),
+                invoice_number: r.try_get("invoice_number").unwrap_or_default(),
+                patient_name: r.try_get("patient_name").unwrap_or_else(|_| "Walk-in".to_string()),
+                branch_name: r.try_get("branch_name").unwrap_or_else(|_| "-".to_string()),
+                status: r.try_get("status").unwrap_or_default(),
+                subtotal: r.try_get("subtotal").unwrap_or(0.0),
+                discount_amount: r.try_get("discount_amount").unwrap_or(0.0),
+                discount_reason: r.try_get("discount_reason").ok().flatten(),
+                grand_total: r.try_get("grand_total").unwrap_or(0.0),
+                paid_amount: r.try_get("paid_amount").unwrap_or(0.0),
+                balance_due: r.try_get("balance_due").unwrap_or(0.0),
+                issued_at: r.try_get("issued_at").unwrap_or_default(),
+            })
+            .collect();
+        let sum = sum_row.unwrap_or_default().into_iter().next();
+        let total_invoices = sum
+            .as_ref()
+            .and_then(|r| r.try_get::<i64>("total_invoices").ok())
+            .unwrap_or(0);
+        let (rows, pagination) = finish_page(mapped, p, per, total_invoices);
+        let summary = TransactionReportSummary {
+            total_invoices,
+            total_grand: sum.as_ref().and_then(|r| r.try_get("total_grand").ok()).unwrap_or(0.0),
+            total_paid: sum.as_ref().and_then(|r| r.try_get("total_paid").ok()).unwrap_or(0.0),
+            total_outstanding: sum
+                .as_ref()
+                .and_then(|r| r.try_get("total_outstanding").ok())
+                .unwrap_or(0.0),
+            paid_count: sum.as_ref().and_then(|r| r.try_get("paid_count").ok()).unwrap_or(0),
+            unpaid_count: sum.as_ref().and_then(|r| r.try_get("unpaid_count").ok()).unwrap_or(0),
+        };
+        return Ok(TransactionReportData {
+            rows,
+            pagination,
+            summary,
+            chart_series: Vec::new(),
+        });
+    }
 
     let fetch_daily = || {
         db::query!(
@@ -2455,76 +2932,76 @@ pub async fn get_expenses_report(
     page: Option<i64>,
     per_page: Option<i64>,
 ) -> laravel::Result<(Vec<ExpenseReportRow>, ReportPagination)> {
+    get_expenses_report_filtered(
+        branch_id,
+        start_date,
+        end_date,
+        page,
+        per_page,
+        &ReportDetailFilter::default(),
+    )
+    .await
+}
+
+pub async fn get_expenses_report_filtered(
+    branch_id: Option<Uuid>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+    detail: &ReportDetailFilter,
+) -> laravel::Result<(Vec<ExpenseReportRow>, ReportPagination)> {
     let (p, per, limit, offset) = normalize_page(page, per_page);
     let sd = start_date.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let ed = end_date.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let search_like = detail.search_like();
+    let status_filter = detail.status.as_deref();
 
     let (rows, total_count) = tokio::join!(
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT ex.id::text AS id, ex.invoice_number AS document_number,
-                            COALESCE(b.name, '-') AS branch_name,
-                            COALESCE(ec.name, 'Umum') AS category, ex.title AS description,
-                            COALESCE(ex.amount, 0)::float8 AS amount,
-                            ex.status, ex.recorded_on::text AS expense_date
-                     FROM expenses ex
-                     LEFT JOIN branches b ON b.id = ex.branch_id
-                     LEFT JOIN expense_categories ec ON ec.id = ex.category_id
-                     WHERE ex.branch_id = {bid}
-                       AND ex.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
-                       AND ex.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
-                     ORDER BY ex.recorded_on DESC, ex.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            } else {
-                db::query!(
-                    "SELECT ex.id::text AS id, ex.invoice_number AS document_number,
-                            COALESCE(b.name, '-') AS branch_name,
-                            COALESCE(ec.name, 'Umum') AS category, ex.title AS description,
-                            COALESCE(ex.amount, 0)::float8 AS amount,
-                            ex.status, ex.recorded_on::text AS expense_date
-                     FROM expenses ex
-                     LEFT JOIN branches b ON b.id = ex.branch_id
-                     LEFT JOIN expense_categories ec ON ec.id = ex.category_id
-                     WHERE ex.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
-                       AND ex.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
-                     ORDER BY ex.recorded_on DESC, ex.id DESC
-                     LIMIT {limit} OFFSET {offset}"
-                )
-                .select()
-                .await
-                .unwrap_or_default()
-            }
+            db::query!(
+                "SELECT ex.id::text AS id, ex.invoice_number AS document_number,
+                        COALESCE(b.name, '-') AS branch_name,
+                        COALESCE(ec.name, 'Umum') AS category, ex.title AS description,
+                        COALESCE(ex.amount, 0)::float8 AS amount,
+                        ex.status, ex.recorded_on::text AS expense_date
+                 FROM expenses ex
+                 LEFT JOIN branches b ON b.id = ex.branch_id
+                 LEFT JOIN expense_categories ec ON ec.id = ex.category_id
+                 WHERE ({branch_id}::uuid IS NULL OR ex.branch_id = {branch_id})
+                   AND ex.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
+                   AND ex.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
+                   AND ({status_filter}::text IS NULL OR ex.status = {status_filter})
+                   AND ({search_like}::text IS NULL
+                        OR ex.invoice_number ILIKE {search_like}
+                        OR COALESCE(ec.name, 'Umum') ILIKE {search_like}
+                        OR ex.title ILIKE {search_like})
+                 ORDER BY ex.recorded_on DESC, ex.id DESC
+                 LIMIT {limit} OFFSET {offset}"
+            )
+            .select()
+            .await
+            .unwrap_or_default()
         },
         async {
-            if let Some(bid) = branch_id {
-                db::query!(
-                    "SELECT COUNT(*)::bigint FROM expenses ex
-                     WHERE ex.branch_id = {bid}
-                       AND ex.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
-                       AND ex.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            } else {
-                db::query!(
-                    "SELECT COUNT(*)::bigint FROM expenses ex
-                     WHERE ex.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
-                       AND ex.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)"
-                )
-                .scalar::<i64>()
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-            }
+            db::query!(
+                "SELECT COUNT(*)::bigint
+                 FROM expenses ex
+                 LEFT JOIN expense_categories ec ON ec.id = ex.category_id
+                 WHERE ({branch_id}::uuid IS NULL OR ex.branch_id = {branch_id})
+                   AND ex.recorded_on >= COALESCE({sd}::date, '1900-01-01'::date)
+                   AND ex.recorded_on <= COALESCE({ed}::date, '2999-12-31'::date)
+                   AND ({status_filter}::text IS NULL OR ex.status = {status_filter})
+                   AND ({search_like}::text IS NULL
+                        OR ex.invoice_number ILIKE {search_like}
+                        OR COALESCE(ec.name, 'Umum') ILIKE {search_like}
+                        OR ex.title ILIKE {search_like})"
+            )
+            .scalar::<i64>()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0)
         },
     );
 

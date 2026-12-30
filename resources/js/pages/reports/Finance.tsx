@@ -47,7 +47,14 @@ export default function FinanceReport({
     chart_series: FinanceChartPoint[];
     method_breakdown: PaymentMethodBreakdown[];
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        status?: string | null;
+        category?: string | null;
+    };
 }) {
     const exportPdf = () => {
         downloadTablePdf({
@@ -200,6 +207,30 @@ export default function FinanceReport({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialStatus={filters.status}
+                initialCategory={filters.category}
+                searchPlaceholder="Cari No. Dokumen / Kategori / Keterangan..."
+                categoryFilter={{
+                    label: 'Jenis Transaksi',
+                    options: [
+                        { value: 'Pemasukan', label: 'Pemasukan' },
+                        { value: 'Deposit', label: 'Deposit' },
+                        { value: 'Pengeluaran', label: 'Pengeluaran' },
+                        { value: 'Saldo Anggota', label: 'Saldo Anggota' },
+                    ],
+                }}
+                statusFilter={{
+                    label: 'Status',
+                    options: [
+                        { value: 'succeeded', label: 'Sukses (Kasir)' },
+                        { value: 'posted', label: 'Tercatat (Posted)' },
+                        { value: 'paid', label: 'Lunas (Online)' },
+                        { value: 'approved', label: 'Disetujui (Biaya)' },
+                        { value: 'pending', label: 'Menunggu (Biaya)' },
+                        { value: 'rejected', label: 'Ditolak (Biaya)' },
+                    ],
+                }}
                 onExportPdf={exportPdf}
                 onExportCsv={exportCsv}
             />

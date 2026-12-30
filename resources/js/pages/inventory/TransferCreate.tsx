@@ -1,10 +1,12 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { toast } from '@/components/feedback/toast';
 import { SelectSearch } from '@/components/forms/select-search';
 import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader } from '@/components/layout/page-header';
 import { Button } from '@/components/ui/button';
+import { formatNumber } from '@/lib/formatters';
+import { formatValidationErrorSummary } from '@/lib/validation-id';
 
 interface OptionItem {
     id: string;
@@ -17,12 +19,23 @@ interface ProductOption {
     name: string;
 }
 
+interface WarehouseStockRow {
+    warehouseId: string;
+    productId: string;
+    onHandQty: number;
+    reservedQty: number;
+    quarantinedQty: number;
+    availableQty: number;
+}
+
 export default function TransferCreate({
     warehouses,
     products,
+    stocks = [],
 }: {
     warehouses: OptionItem[];
     products: ProductOption[];
+    stocks?: WarehouseStockRow[];
 }) {
     const [sourceId, setSourceId] = useState(warehouses[0]?.id ?? '');
     const [destId, setDestId] = useState(warehouses[1]?.id ?? warehouses[0]?.id ?? '');
@@ -30,6 +43,24 @@ export default function TransferCreate({
         { product_id: products[0]?.id ?? '', qty_sent: 1 },
     ]);
     const [submitting, setSubmitting] = useState(false);
+
+    const stockMap = useMemo(() => {
+        const map = new Map<string, WarehouseStockRow>();
+        for (const row of stocks) {
+            map.set(`${row.warehouseId}:${row.productId}`, row);
+        }
+        return map;
+    }, [stocks]);
+
+    const getStock = (warehouseId: string, productId: string): WarehouseStockRow =>
+        stockMap.get(`${warehouseId}:${productId}`) ?? {
+            warehouseId,
+            productId,
+            onHandQty: 0,
+            reservedQty: 0,
+            quarantinedQty: 0,
+            availableQty: 0,
+        };
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
@@ -50,7 +81,7 @@ export default function TransferCreate({
                     toast.success('Dokumen Mutasi (BKB) berhasil dibuat.');
                     router.visit('/inventory/mutations');
                 },
-                onError: () => toast.error('Gagal membuat mutasi stok.'),
+                onError: (errors) => toast.error('Gagal membuat mutasi stok.', formatValidationErrorSummary(errors)),
                 onFinish: () => setSubmitting(false),
             },
         );
@@ -72,7 +103,7 @@ export default function TransferCreate({
             />
             <form
                 onSubmit={handleSubmit}
-                className="max-w-4xl space-y-4 rounded-xl border border-slate-200 bg-white p-5"
+                className="w-full max-w-full space-y-4 rounded-xl border border-slate-200 bg-white p-5"
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <SelectSearch
@@ -102,57 +133,117 @@ export default function TransferCreate({
                             + Tambah Item
                         </Button>
                     </div>
-                    {lines.map((line, idx) => (
-                        <div
-                            key={idx}
-                            className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-white p-2.5 sm:grid-cols-12 sm:items-end"
-                        >
-                            <div className="sm:col-span-8">
-                                <SelectSearch
-                                    label="Produk"
-                                    value={line.product_id}
-                                    onChange={(pid) =>
-                                        setLines((prev) =>
-                                            prev.map((r, i) => (i === idx ? { ...r, product_id: pid } : r)),
-                                        )
-                                    }
-                                    options={products.map((p) => ({ value: p.id, label: `${p.sku} — ${p.name}` }))}
-                                    createHref="/inventory/products/create"
-                                    createLabel="Tambah Produk Baru"
-                                />
-                            </div>
-                            <div className="sm:col-span-3">
-                                <label className="mb-1 block text-xs font-medium text-slate-700">Qty Kirim</label>
-                                <input
-                                    type="number"
-                                    min={1}
-                                    value={line.qty_sent}
-                                    onChange={(e) =>
-                                        setLines((prev) =>
-                                            prev.map((r, i) =>
-                                                i === idx
-                                                    ? { ...r, qty_sent: Math.max(1, Number(e.target.value) || 1) }
-                                                    : r,
-                                            ),
-                                        )
-                                    }
-                                    className="h-9 w-full rounded-lg border border-slate-300 px-2.5 text-sm"
-                                />
-                            </div>
-                            <div className="sm:col-span-1">
-                                {lines.length > 1 && (
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="danger"
-                                        onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
-                                    >
-                                        ×
-                                    </Button>
+                    {lines.map((line, idx) => {
+                        const src = getStock(sourceId, line.product_id);
+                        const dst = getStock(destId, line.product_id);
+                        const overStock = line.qty_sent > src.availableQty;
+                        return (
+                            <div key={idx} className="space-y-2.5 rounded-lg border border-slate-200 bg-white p-3">
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 sm:items-end">
+                                    <div className="sm:col-span-8">
+                                        <SelectSearch
+                                            label="Produk"
+                                            value={line.product_id}
+                                            onChange={(pid) =>
+                                                setLines((prev) =>
+                                                    prev.map((r, i) => (i === idx ? { ...r, product_id: pid } : r)),
+                                                )
+                                            }
+                                            options={products.map((p) => {
+                                                const st = getStock(sourceId, p.id);
+                                                return {
+                                                    value: p.id,
+                                                    label: `${p.sku} — ${p.name}`,
+                                                    description: `Stok Asal Tersedia: ${formatNumber(st.availableQty)} pcs (Fisik: ${formatNumber(st.onHandQty)})`,
+                                                };
+                                            })}
+                                            createHref="/inventory/products/create"
+                                            createLabel="Tambah Produk Baru"
+                                        />
+                                    </div>
+                                    <div className="sm:col-span-3">
+                                        <label className="mb-1 block text-xs font-medium text-slate-700">
+                                            Qty Kirim
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            value={line.qty_sent}
+                                            onChange={(e) =>
+                                                setLines((prev) =>
+                                                    prev.map((r, i) =>
+                                                        i === idx
+                                                            ? {
+                                                                  ...r,
+                                                                  qty_sent: Math.max(1, Number(e.target.value) || 1),
+                                                              }
+                                                            : r,
+                                                    ),
+                                                )
+                                            }
+                                            className="h-9 w-full rounded-lg border border-slate-300 px-2.5 text-sm"
+                                        />
+                                    </div>
+                                    <div className="sm:col-span-1">
+                                        {lines.length > 1 && (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="danger"
+                                                onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                                            >
+                                                ×
+                                            </Button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700">
+                                        <span>
+                                            <strong>Stok Awal Asal:</strong>{' '}
+                                            <span
+                                                className={
+                                                    src.availableQty > 0
+                                                        ? 'font-semibold text-emerald-700'
+                                                        : 'font-semibold text-[var(--color-danger)]'
+                                                }
+                                            >
+                                                {formatNumber(src.availableQty)} tersedia
+                                            </span>{' '}
+                                            (Fisik: {formatNumber(src.onHandQty)}, Reservasi:{' '}
+                                            {formatNumber(src.reservedQty)}, Karantina:{' '}
+                                            {formatNumber(src.quarantinedQty)})
+                                        </span>
+                                        <span>
+                                            <strong>Stok Awal Tujuan:</strong> {formatNumber(dst.availableQty)} tersedia
+                                            (Fisik: {formatNumber(dst.onHandQty)})
+                                        </span>
+                                    </div>
+                                    <div className="font-medium text-slate-800 tabular-nums">
+                                        Estimasi setelah kirim: Asal{' '}
+                                        <span
+                                            className={
+                                                overStock ? 'font-bold text-[var(--color-danger)]' : 'font-semibold'
+                                            }
+                                        >
+                                            {formatNumber(src.availableQty - line.qty_sent)}
+                                        </span>{' '}
+                                        · Tujuan{' '}
+                                        <span className="font-semibold text-teal-700">
+                                            {formatNumber(dst.availableQty + line.qty_sent)}
+                                        </span>
+                                    </div>
+                                </div>
+                                {overStock && (
+                                    <p className="text-xs font-medium text-[var(--color-danger)]">
+                                        Qty kirim ({formatNumber(line.qty_sent)}) melebihi stok tersedia di gudang asal
+                                        (maks. {formatNumber(src.availableQty)} pcs).
+                                    </p>
                                 )}
                             </div>
-                        </div>
-                    ))}
+                        );
+                    })}
                 </div>
                 <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
                     <Link href="/inventory/mutations">

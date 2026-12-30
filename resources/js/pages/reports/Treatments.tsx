@@ -37,7 +37,14 @@ export default function TreatmentsReport({
     rows: TreatmentRow[];
     summary: Summary;
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        status?: string | null;
+        category?: string | null;
+    };
 }) {
     const exportPdf = () => {
         downloadTablePdf({
@@ -151,6 +158,27 @@ export default function TreatmentsReport({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialStatus={filters.status}
+                initialCategory={filters.category}
+                searchPlaceholder="Cari No. Referensi / Nama Pelaksana..."
+                categoryFilter={{
+                    label: 'Sumber Komisi',
+                    options: [
+                        { value: 'consultation', label: 'Konsultasi Dokter' },
+                        { value: 'treatment', label: 'Tindakan / Perawatan' },
+                        { value: 'referral', label: 'Rekomendasi' },
+                        { value: 'product', label: 'Produk' },
+                    ],
+                }}
+                statusFilter={{
+                    label: 'Status Komisi',
+                    options: [
+                        { value: 'earned', label: 'Terhitung (Earned)' },
+                        { value: 'paid', label: 'Sudah Dibayar' },
+                        { value: 'voided', label: 'Dibatalkan' },
+                    ],
+                }}
                 onExportPdf={exportPdf}
                 onExportCsv={exportCsv}
             />

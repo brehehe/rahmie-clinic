@@ -26,7 +26,13 @@ export default function ExpensesReport({
 }: {
     rows: Row[];
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        status?: string | null;
+    };
 }) {
     const totalExpense = rows.reduce((s, r) => s + r.amount, 0);
 
@@ -80,6 +86,17 @@ export default function ExpensesReport({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialStatus={filters.status}
+                searchPlaceholder="Cari No. Dokumen / Kategori / Keterangan..."
+                statusFilter={{
+                    label: 'Status Persetujuan',
+                    options: [
+                        { value: 'pending', label: 'Menunggu' },
+                        { value: 'approved', label: 'Disetujui' },
+                        { value: 'rejected', label: 'Ditolak' },
+                    ],
+                }}
                 onExportPdf={() =>
                     downloadTablePdf({
                         filename: 'laporan-biaya.pdf',

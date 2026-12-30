@@ -36,7 +36,14 @@ export default function VisitsReport({
     rows: VisitRow[];
     summary: Summary;
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        status?: string | null;
+        category?: string | null;
+    };
 }) {
     const exportPdf = () => {
         downloadTablePdf({
@@ -162,6 +169,30 @@ export default function VisitsReport({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialStatus={filters.status}
+                initialCategory={filters.category}
+                searchPlaceholder="Cari Nama / Kode Pasien / Poli..."
+                categoryFilter={{
+                    label: 'Tujuan Kunjungan',
+                    options: [
+                        { value: 'consultation', label: 'Konsultasi Dokter' },
+                        { value: 'treatment', label: 'Treatment / Layanan' },
+                        { value: 'both', label: 'Konsultasi + Treatment' },
+                        { value: 'pharmacy', label: 'Apotek' },
+                    ],
+                }}
+                statusFilter={{
+                    label: 'Status Antrean',
+                    options: [
+                        { value: 'waiting', label: 'Menunggu' },
+                        { value: 'in_examination', label: 'Sedang Diperiksa' },
+                        { value: 'examined', label: 'Selesai Diperiksa' },
+                        { value: 'in_treatment', label: 'Dalam Tindakan' },
+                        { value: 'completed', label: 'Selesai' },
+                        { value: 'cancelled', label: 'Dibatalkan' },
+                    ],
+                }}
                 onExportPdf={exportPdf}
                 onExportCsv={exportCsv}
             />

@@ -26,7 +26,13 @@ export default function TreatmentsDetailReport({
 }: {
     rows: Row[];
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        status?: string | null;
+    };
 }) {
     const totalAmount = rows.reduce((s, r) => s + r.price, 0);
 
@@ -70,6 +76,17 @@ export default function TreatmentsDetailReport({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialStatus={filters.status}
+                searchPlaceholder="Cari No. Order / Pasien / Tindakan / Pelaksana..."
+                statusFilter={{
+                    label: 'Status Tindakan',
+                    options: [
+                        { value: 'pending', label: 'Menunggu' },
+                        { value: 'in_progress', label: 'Sedang Dikerjakan' },
+                        { value: 'completed', label: 'Selesai' },
+                    ],
+                }}
                 onExportPdf={() =>
                     downloadTablePdf({
                         filename: 'laporan-perawatan-detail.pdf',

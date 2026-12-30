@@ -36,7 +36,7 @@ export default function InventoryReport({
     rows: InventoryRow[];
     summary: Summary;
     warehouses: Array<{ id: string; name: string }>;
-    filters: { warehouse_id?: string | null };
+    filters: { warehouse_id?: string | null; search?: string | null; status?: string | null };
 }) {
     const exportPdf = () => {
         downloadTablePdf({
@@ -139,6 +139,17 @@ export default function InventoryReport({
                 optionParamName="warehouse_id"
                 optionAllLabel="Semua Gudang"
                 initialOptionId={filters.warehouse_id}
+                initialSearch={filters.search}
+                initialStatus={filters.status}
+                searchPlaceholder="Cari SKU / Nama Produk..."
+                statusFilter={{
+                    label: 'Kondisi Stok',
+                    options: [
+                        { value: 'low', label: 'Stok Menipis (≤ Min)' },
+                        { value: 'empty', label: 'Stok Habis (0)' },
+                        { value: 'available', label: 'Stok Aman (> Min)' },
+                    ],
+                }}
                 showDateRange={false}
                 onExportPdf={exportPdf}
                 onExportCsv={exportCsv}

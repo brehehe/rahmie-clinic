@@ -39,7 +39,13 @@ export default function MutationsDetailReport({
 }: {
     rows: Row[];
     warehouses: Array<{ id: string; name: string }>;
-    filters: { warehouse_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        warehouse_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        category?: string | null;
+    };
 }) {
     const columns: ColumnDef<Row>[] = [
         {
@@ -93,6 +99,22 @@ export default function MutationsDetailReport({
                 initialOptionId={filters.warehouse_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialCategory={filters.category}
+                searchPlaceholder="Cari No. Dokumen / SKU / Produk..."
+                categoryFilter={{
+                    label: 'Jenis Mutasi',
+                    options: [
+                        { value: 'purchase_in', label: 'Penerimaan (LPB)' },
+                        { value: 'sale_out', label: 'Penjualan / Apotek' },
+                        { value: 'transfer_in', label: 'Mutasi Masuk' },
+                        { value: 'transfer_out', label: 'Mutasi Keluar' },
+                        { value: 'opname_adjustment', label: 'Penyesuaian Opname' },
+                        { value: 'manual_in', label: 'Stok Masuk Manual' },
+                        { value: 'manual_out', label: 'Stok Keluar Manual' },
+                        { value: 'treatment_usage', label: 'Pemakaian Tindakan' },
+                    ],
+                }}
                 onExportPdf={() =>
                     downloadTablePdf({
                         filename: 'laporan-mutasi-produk-detail.pdf',

@@ -154,6 +154,8 @@ interface ExamineProps {
         status: string;
         finalized_at?: string | null;
     } | null;
+    can_edit_finalized?: boolean;
+    edit_locked_reason?: string | null;
     treatments: TreatmentOption[];
     products: ProductOption[];
     billing?: {
@@ -281,6 +283,8 @@ async function compressImageToDataUrl(file: File): Promise<string> {
 export default function Examine({
     visit,
     record,
+    can_edit_finalized = false,
+    edit_locked_reason = null,
     treatments,
     products,
     billing: billingSnapshot,
@@ -298,7 +302,10 @@ export default function Examine({
     const isPrescriptionDispensed = existing_prescriptions.some(
         (p) => p.prescriptionStatus === 'dispensed' || p.prescriptionStatus === 'handed_over',
     );
-    const isFinalized = record?.status === 'finalized' || visit.status === 'completed' || isPrescriptionDispensed;
+    const isFinalized = record?.status === 'finalized';
+    const isLocked = isFinalized
+        ? !can_edit_finalized
+        : visit.status === 'completed' || visit.status === 'cancelled' || isPrescriptionDispensed;
     const [activeTab, setActiveTab] = useState<'soap' | 'treatments' | 'prescriptions' | 'photos' | 'history'>('soap');
     const [viewerState, setViewerState] = useState<{ photos: ViewerPhoto[]; index: number } | null>(null);
     const [cameraOpen, setCameraOpen] = useState(false);
@@ -415,15 +422,15 @@ export default function Examine({
     const draftPricesIncomplete =
         treatmentRows.some((row) => !treatmentMap.has(row.treatmentId)) ||
         prescriptionEstimates.some((estimate) => !estimate.complete);
-    const treatmentTotal = isFinalized
+    const treatmentTotal = isLocked
         ? billing.billedTreatmentTotal + billing.unbilledTreatmentTotal
         : draftTreatmentTotal;
-    const prescriptionTotal = isFinalized ? billing.billedPrescriptionTotal : draftPrescriptionTotal;
-    const grandTotal = isFinalized
+    const prescriptionTotal = isLocked ? billing.billedPrescriptionTotal : draftPrescriptionTotal;
+    const grandTotal = isLocked
         ? billing.invoiceTotal + billing.unbilledTreatmentTotal
         : treatmentTotal + prescriptionTotal + billing.otherTotal;
-    const hasPendingTreatments = isFinalized && billing.unbilledTreatmentCount > 0;
-    const isEstimate = !isFinalized || hasPendingTreatments;
+    const hasPendingTreatments = isLocked && billing.unbilledTreatmentCount > 0;
+    const isEstimate = !isLocked || hasPendingTreatments;
 
     const depositCoverageItems = useMemo(() => {
         return patient_deposits
@@ -433,7 +440,7 @@ export default function Examine({
                 if (dep.serviceType === 'treatment') {
                     const tr = treatments.find((t) => t.name.trim().toLowerCase() === key);
                     if (!tr) return null;
-                    const matchedQty = isFinalized
+                    const matchedQty = isLocked
                         ? existing_treatments
                               .filter((item) => item.treatmentName.trim().toLowerCase() === key)
                               .reduce((sum, item) => sum + item.qty, 0)
@@ -458,7 +465,7 @@ export default function Examine({
                 }
                 const prod = products.find((p) => p.name.trim().toLowerCase() === key);
                 if (!prod) return null;
-                const matchedQty = isFinalized
+                const matchedQty = isLocked
                     ? existing_prescriptions
                           .filter((item) => !item.isCompounded && item.productName.trim().toLowerCase() === key)
                           .reduce((sum, item) => sum + item.qty, 0)
@@ -482,7 +489,7 @@ export default function Examine({
         nonRacikanRows,
         existing_treatments,
         existing_prescriptions,
-        isFinalized,
+        isLocked,
     ]);
 
     const estimatedDepositCovered = Math.min(
@@ -751,6 +758,10 @@ export default function Examine({
             toast.error('Resep obat belum lengkap', finalizeRxErrors[0]);
             return;
         }
+        if (isFinalized) {
+            submitExamination(true);
+            return;
+        }
         setConfirmFinalizeOpen(true);
     };
 
@@ -839,7 +850,7 @@ export default function Examine({
         );
     };
 
-    const treatmentCount = isFinalized ? existing_treatments.length : treatmentRows.length;
+    const treatmentCount = isLocked ? existing_treatments.length : treatmentRows.length;
     const tabs = [
         { id: 'soap', label: 'SOAP, Vital & Diagnosa' },
         { id: 'treatments', label: `Tindakan (${treatmentCount})` },
@@ -863,8 +874,16 @@ export default function Examine({
                             ← Antrean
                         </Link>
                         <StatusBadge
-                            label={isFinalized ? 'Final' : record ? 'Draft' : 'Pemeriksaan Baru'}
-                            tone={isFinalized ? 'success' : 'warning'}
+                            label={
+                                isFinalized
+                                    ? isLocked
+                                        ? 'Final (Terkunci)'
+                                        : 'Final (Bisa Diubah Sebelum Bayar)'
+                                    : record
+                                      ? 'Draft'
+                                      : 'Pemeriksaan Baru'
+                            }
+                            tone={isFinalized ? (isLocked ? 'success' : 'info') : 'warning'}
                         />
                     </div>
                 }
@@ -937,7 +956,7 @@ export default function Examine({
                                     <span className="font-mono text-[11px] text-slate-600">
                                         {formatRupiah(dep.balance)}
                                     </span>
-                                    {!isFinalized && matchedTreatment && !alreadyInTreatment && (
+                                    {!isLocked && matchedTreatment && !alreadyInTreatment && (
                                         <button
                                             type="button"
                                             onClick={() => {
@@ -960,7 +979,7 @@ export default function Examine({
                                             + Masukkan ke Tindakan
                                         </button>
                                     )}
-                                    {!isFinalized && matchedProduct && !alreadyInRx && (
+                                    {!isLocked && matchedProduct && !alreadyInRx && (
                                         <button
                                             type="button"
                                             onClick={() => {
@@ -996,7 +1015,7 @@ export default function Examine({
                 </section>
             )}
 
-            {(!isFinalized || billingSnapshot) && (
+            {(!isLocked || billingSnapshot) && (
                 <section
                     className="mb-4 rounded-xl border border-slate-200 bg-white p-4"
                     aria-label="Ringkasan biaya kunjungan"
@@ -1057,7 +1076,7 @@ export default function Examine({
                             </div>
                         </div>
                     )}
-                    {!isFinalized && (
+                    {!isLocked && (
                         <p className="mt-3 text-xs text-slate-600">
                             {draftPricesIncomplete
                                 ? 'Estimasi mencakup item yang sudah memiliki harga katalog.'
@@ -1070,7 +1089,7 @@ export default function Examine({
                             {formatRupiah(billing.unbilledTreatmentTotal)}.
                         </p>
                     )}
-                    {isFinalized && !isEstimate && !billing.hasInvoice && (
+                    {isLocked && !isEstimate && !billing.hasInvoice && (
                         <p className="mt-3 text-xs text-slate-600">Belum ada tagihan aktif untuk kunjungan ini.</p>
                     )}
                 </section>
@@ -1089,7 +1108,7 @@ export default function Examine({
                             ? `Peringatan Alergi Pasien (${allergies.length}):`
                             : 'Kajian Alergi Pasien: Belum tercatat (verifikasi sebelum meresepkan obat)'}
                     </div>
-                    {!isFinalized && (
+                    {!isLocked && (
                         <Button type="button" size="sm" variant="outline" onClick={() => setAllergyFormOpen((v) => !v)}>
                             {allergyFormOpen ? 'Tutup Form Alergi' : '+ Catat Alergi'}
                         </Button>
@@ -1108,7 +1127,7 @@ export default function Examine({
                                     {a.severity === 'severe' ? 'Berat' : a.severity === 'mild' ? 'Ringan' : 'Sedang'})
                                     {a.reaction ? ` — ${a.reaction}` : ''}
                                 </span>
-                                {!isFinalized && (
+                                {!isLocked && (
                                     <button
                                         type="button"
                                         aria-label={`Hapus alergi ${a.allergen}`}
@@ -1132,7 +1151,7 @@ export default function Examine({
                     </div>
                 )}
 
-                {allergyFormOpen && !isFinalized && (
+                {allergyFormOpen && !isLocked && (
                     <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:grid-cols-12 sm:items-end">
                         <div className="sm:col-span-4">
                             <label htmlFor="allergy-name" className="mb-1 block font-medium text-slate-700">
@@ -1251,7 +1270,7 @@ export default function Examine({
                                     <input
                                         id="chief_complaint"
                                         type="text"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.chief_complaint}
                                         onChange={(e) => setData('chief_complaint', e.target.value)}
                                         placeholder="Contoh: Jerawat meradang di pipi sejak 2 minggu"
@@ -1265,7 +1284,7 @@ export default function Examine({
                                     <input
                                         id="medical_history"
                                         type="text"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.medical_history}
                                         onChange={(e) => setData('medical_history', e.target.value)}
                                         placeholder="Contoh: Tidak hamil, riwayat kulit sensitif"
@@ -1277,7 +1296,7 @@ export default function Examine({
                                         <textarea
                                             id="subjective"
                                             rows={3}
-                                            disabled={isFinalized}
+                                            disabled={isLocked}
                                             value={data.subjective}
                                             onChange={(e) => setData('subjective', e.target.value)}
                                             placeholder="Uraikan onset, durasi, skincare yang dipakai, faktor pencetus..."
@@ -1301,7 +1320,7 @@ export default function Examine({
                                     <input
                                         id="blood_pressure"
                                         type="text"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.blood_pressure}
                                         onChange={(e) => setData('blood_pressure', e.target.value)}
                                         placeholder="120/80"
@@ -1316,7 +1335,7 @@ export default function Examine({
                                     <input
                                         id="heart_rate"
                                         type="number"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.heart_rate}
                                         onChange={(e) => setData('heart_rate', e.target.value)}
                                         placeholder="80"
@@ -1331,7 +1350,7 @@ export default function Examine({
                                     <input
                                         id="temperature_c"
                                         type="text"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.temperature_c}
                                         onChange={(e) => setData('temperature_c', e.target.value)}
                                         placeholder="36.5"
@@ -1346,7 +1365,7 @@ export default function Examine({
                                     <input
                                         id="weight_kg"
                                         type="text"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.weight_kg}
                                         onChange={(e) => setData('weight_kg', e.target.value)}
                                         placeholder="55"
@@ -1361,7 +1380,7 @@ export default function Examine({
                                     <input
                                         id="height_cm"
                                         type="text"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.height_cm}
                                         onChange={(e) => setData('height_cm', e.target.value)}
                                         placeholder="162"
@@ -1374,7 +1393,7 @@ export default function Examine({
                                 <SelectSearch
                                     id="fitzpatrick_type"
                                     label="Tipe Kulit Fitzpatrick"
-                                    disabled={isFinalized}
+                                    disabled={isLocked}
                                     value={data.fitzpatrick_type}
                                     onChange={(val) => setData('fitzpatrick_type', val)}
                                     emptyOptionLabel="— Pilih Tipe —"
@@ -1390,7 +1409,7 @@ export default function Examine({
                                 <SelectSearch
                                     id="skin_type"
                                     label="Jenis Kulit"
-                                    disabled={isFinalized}
+                                    disabled={isLocked}
                                     value={data.skin_type}
                                     onChange={(val) => setData('skin_type', val)}
                                     emptyOptionLabel="— Pilih Jenis —"
@@ -1406,7 +1425,7 @@ export default function Examine({
                                     <input
                                         id="skin_problems"
                                         type="text"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.skin_problems}
                                         onChange={(e) => setData('skin_problems', e.target.value)}
                                         placeholder="Komedo, papul, pustul, hiperpigmentasi..."
@@ -1423,7 +1442,7 @@ export default function Examine({
                                         <textarea
                                             id="objective"
                                             rows={3}
-                                            disabled={isFinalized}
+                                            disabled={isLocked}
                                             value={data.objective}
                                             onChange={(e) => setData('objective', e.target.value)}
                                             placeholder="Deskripsi status lokalis, efloresensi kulit, kondisi wajah..."
@@ -1445,7 +1464,7 @@ export default function Examine({
                                     <input
                                         id="icd10_code"
                                         list="icd10-presets"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.icd10_code}
                                         onChange={(e) => setData('icd10_code', e.target.value)}
                                         placeholder="Pilih atau ketik kode ICD-10 (mis. L70.0)"
@@ -1461,7 +1480,7 @@ export default function Examine({
                                     <input
                                         id="differential_diagnosis"
                                         type="text"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.differential_diagnosis}
                                         onChange={(e) => setData('differential_diagnosis', e.target.value)}
                                         placeholder="Opsional"
@@ -1480,7 +1499,7 @@ export default function Examine({
                                         <textarea
                                             id="assessment_diagnosis"
                                             rows={2}
-                                            disabled={isFinalized}
+                                            disabled={isLocked}
                                             value={data.assessment_diagnosis}
                                             onChange={(e) => setData('assessment_diagnosis', e.target.value)}
                                             placeholder="Diagnosa klinis pasien..."
@@ -1497,7 +1516,7 @@ export default function Examine({
                                     <textarea
                                         id="plan"
                                         rows={3}
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.plan}
                                         onChange={(e) => setData('plan', e.target.value)}
                                         placeholder="Rencana tindakan, edukasi pasca perawatan, sunscreen, dll."
@@ -1508,7 +1527,7 @@ export default function Examine({
                                     <textarea
                                         id="contraindications"
                                         rows={3}
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.contraindications}
                                         onChange={(e) => setData('contraindications', e.target.value)}
                                         placeholder="Hal yang harus dihindari saat tindakan / pasca tindakan"
@@ -1523,7 +1542,7 @@ export default function Examine({
                                     <input
                                         id="follow_up_date"
                                         type="date"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.follow_up_date}
                                         onChange={(e) => setData('follow_up_date', e.target.value)}
                                         className="min-h-10 w-full rounded-[var(--radius-control)] border border-[var(--color-control-border)] px-3 text-sm"
@@ -1533,7 +1552,7 @@ export default function Examine({
                                     <input
                                         id="clinical_notes"
                                         type="text"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={data.clinical_notes}
                                         onChange={(e) => setData('clinical_notes', e.target.value)}
                                         placeholder="Catatan internal klinis"
@@ -1549,7 +1568,7 @@ export default function Examine({
                     <Card>
                         <CardHeader>
                             <CardTitle>Daftar Tindakan Medis</CardTitle>
-                            {!isFinalized && (
+                            {!isLocked && (
                                 <Button
                                     type="button"
                                     size="sm"
@@ -1569,11 +1588,11 @@ export default function Examine({
 
                         {treatmentCount === 0 ? (
                             <p className="py-6 text-center text-sm text-slate-600">
-                                {isFinalized
+                                {isLocked
                                     ? 'Tidak ada tindakan pada kunjungan ini.'
                                     : 'Belum ada tindakan. Pilih Tambah Tindakan untuk mengisi.'}
                             </p>
-                        ) : isFinalized ? (
+                        ) : isLocked ? (
                             <ul className="divide-y divide-slate-200">
                                 {existing_treatments.map((item) => (
                                     <li key={item.id} className="flex flex-wrap justify-between gap-3 py-3">
@@ -1691,7 +1710,7 @@ export default function Examine({
 
                 {activeTab === 'prescriptions' && (
                     <ResepSection
-                        isFinalized={isFinalized}
+                        isFinalized={isLocked}
                         products={products}
                         patientName={visit.patient?.name ?? 'Pasien'}
                         patientCode={visit.patient?.patient_code ?? '—'}
@@ -1701,7 +1720,7 @@ export default function Examine({
                         doctorName={doctor_name}
                         branchName={branch_name}
                         allergiesCount={allergies.length}
-                        prescriptionTotal={isFinalized && !billingSnapshot ? null : prescriptionTotal}
+                        prescriptionTotal={isLocked && !billingSnapshot ? null : prescriptionTotal}
                         nonRacikanEstimates={nonRacikanEstimates}
                         racikanEstimates={racikanEstimates}
                         nonRacikan={nonRacikanRows}
@@ -1765,7 +1784,7 @@ export default function Examine({
                                                             <span className="truncate font-medium text-slate-700">
                                                                 {ph.bodyArea || 'Wajah'}
                                                             </span>
-                                                            {!isFinalized && (
+                                                            {!isLocked && (
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => handleDeleteSavedPhoto(ph.id)}
@@ -1793,7 +1812,7 @@ export default function Examine({
                                     <label className="mb-1 block text-xs font-medium text-slate-700">Jenis Foto</label>
                                     <SelectSearch
                                         hideLabel
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={quickPhotoType}
                                         onChange={(val) => setQuickPhotoType(val as 'before' | 'after' | 'progress')}
                                         options={[
@@ -1807,7 +1826,7 @@ export default function Examine({
                                     <label className="mb-1 block text-xs font-medium text-slate-700">Area</label>
                                     <SelectSearch
                                         hideLabel
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={quickPhotoArea}
                                         onChange={(val) => setQuickPhotoArea(val)}
                                         options={BODY_AREAS.map((area) => ({
@@ -1820,7 +1839,7 @@ export default function Examine({
                                     <label className="mb-1 block text-xs font-medium text-slate-700">Keterangan</label>
                                     <input
                                         type="text"
-                                        disabled={isFinalized}
+                                        disabled={isLocked}
                                         value={quickPhotoCaption}
                                         onChange={(e) => setQuickPhotoCaption(e.target.value)}
                                         placeholder="Opsional (mis. Hari ke-7)"
@@ -1835,7 +1854,7 @@ export default function Examine({
                                         <input
                                             type="file"
                                             accept="image/*"
-                                            disabled={isFinalized}
+                                            disabled={isLocked}
                                             onChange={(e) => handleFileSelect(e, record ? 'quick' : 'draft')}
                                             className="block min-w-0 flex-1 text-xs text-slate-600 file:mr-2 file:rounded-lg file:border-0 file:bg-teal-50 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-teal-700 hover:file:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-60"
                                         />
@@ -1843,7 +1862,7 @@ export default function Examine({
                                             type="button"
                                             size="sm"
                                             variant="secondary"
-                                            disabled={isFinalized}
+                                            disabled={isLocked}
                                             onClick={() => setCameraOpen(true)}
                                         >
                                             Kamera
@@ -2079,14 +2098,26 @@ export default function Examine({
                     </Card>
                 )}
 
-                {!isFinalized && activeTab !== 'history' && (
+                {isLocked && edit_locked_reason && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+                        {edit_locked_reason}
+                    </div>
+                )}
+                {!isLocked && activeTab !== 'history' && (
                     <div className="space-y-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                            <span>
-                                Kolom bertanda <span className="font-semibold text-rose-600">*</span> wajib dilengkapi
-                                sebelum <strong>Finalisasi Rekam Medis</strong> (bisa disimpan sementara via{' '}
-                                <strong>Simpan Draft</strong>).
-                            </span>
+                            {isFinalized ? (
+                                <span className="text-teal-800">
+                                    Rekam medis sudah difinalisasi, namun masih dapat diperbarui selama tagihan belum
+                                    dibayar dan tindakan/resep belum diproses.
+                                </span>
+                            ) : (
+                                <span>
+                                    Kolom bertanda <span className="font-semibold text-rose-600">*</span> wajib
+                                    dilengkapi sebelum <strong>Finalisasi Rekam Medis</strong> (bisa disimpan sementara
+                                    via <strong>Simpan Draft</strong>).
+                                </span>
+                            )}
                         </div>
                         {showValidationErrors &&
                             (Object.keys(finalizeSoapErrors).length > 0 ||
@@ -2114,16 +2145,18 @@ export default function Examine({
                             </div>
                         )}
                         <div className="flex flex-wrap items-center justify-end gap-2.5">
-                            <Button type="submit" variant="outline" disabled={processing || isVisitUncalled}>
-                                Simpan Draft
-                            </Button>
+                            {!isFinalized && (
+                                <Button type="submit" variant="outline" disabled={processing || isVisitUncalled}>
+                                    Simpan Draft
+                                </Button>
+                            )}
                             <Button
                                 type="button"
                                 variant="primary"
                                 disabled={processing || isVisitUncalled}
                                 onClick={handleFinalizeClick}
                             >
-                                Finalisasi Rekam Medis
+                                {isFinalized ? 'Update Rekam Medis' : 'Finalisasi Rekam Medis'}
                             </Button>
                         </div>
                     </div>

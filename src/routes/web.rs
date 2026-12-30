@@ -63,6 +63,7 @@ pub fn routes(route: &mut Router) {
         auth_routes.get("/treatments/master", treatments::master);
         auth_routes.post("/treatments/master", treatments::store_master);
         auth_routes.post("/treatments/master/{treatment}/update", treatments::update_master);
+        auth_routes.post("/treatments/master/{treatment}/stock", treatments::adjust_master_stock);
         auth_routes.get("/treatments/commissions", treatments::commissions);
 
         auth_routes.get("/pharmacy/orders", pharmacy::index);

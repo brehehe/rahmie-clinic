@@ -7,11 +7,20 @@ import { AppShell } from '@/components/layout/app-shell';
 import { PageHeader } from '@/components/layout/page-header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { EmployeeCommissionFields, type TreatmentCommissionOverrideDraft } from './components/EmployeeCommissionFields';
 
 interface HrOption {
     id: string;
     name: string;
     extra?: string | null;
+}
+
+interface EmployeeTreatmentCommissionRow {
+    treatmentId: string;
+    treatmentCode: string;
+    treatmentName: string;
+    commissionRate: number;
+    recommendationRate: number | null;
 }
 
 interface EmployeeDetail {
@@ -27,6 +36,10 @@ interface EmployeeDetail {
     isActive: boolean;
     roleIds: string[];
     branchIds: string[];
+    consultationCommissionRate: number | null;
+    treatmentCommissionRate: number | null;
+    recommendationCommissionRate: number | null;
+    treatmentCommissions: EmployeeTreatmentCommissionRow[];
 }
 
 export default function EmployeeEdit({
@@ -34,11 +47,13 @@ export default function EmployeeEdit({
     branches,
     departments,
     positions,
+    treatments = [],
 }: {
     employee: EmployeeDetail;
     branches: HrOption[];
     departments: HrOption[];
     positions: HrOption[];
+    treatments?: HrOption[];
 }) {
     const [name, setName] = useState(employee.name);
     const [phone, setPhone] = useState(employee.phone ?? '');
@@ -51,6 +66,22 @@ export default function EmployeeEdit({
     const [departmentId, setDepartmentId] = useState(employee.departmentId ?? '');
     const [positionId, setPositionId] = useState(employee.positionId ?? '');
     const [isActive, setIsActive] = useState(employee.isActive);
+    const [consultationRate, setConsultationRate] = useState(
+        employee.consultationCommissionRate !== null ? String(employee.consultationCommissionRate) : '',
+    );
+    const [treatmentRate, setTreatmentRate] = useState(
+        employee.treatmentCommissionRate !== null ? String(employee.treatmentCommissionRate) : '',
+    );
+    const [recommendationRate, setRecommendationRate] = useState(
+        employee.recommendationCommissionRate !== null ? String(employee.recommendationCommissionRate) : '',
+    );
+    const [treatmentOverrides, setTreatmentOverrides] = useState<TreatmentCommissionOverrideDraft[]>(() =>
+        (employee.treatmentCommissions ?? []).map((c) => ({
+            treatment_id: c.treatmentId,
+            commission_rate: String(c.commissionRate),
+            recommendation_rate: c.recommendationRate !== null ? String(c.recommendationRate) : '',
+        })),
+    );
     const [submitting, setSubmitting] = useState(false);
 
     const selectedDepartmentName = useMemo(
@@ -87,6 +118,16 @@ export default function EmployeeEdit({
                 department_id: departmentId || null,
                 position_id: positionId || null,
                 is_active: isActive,
+                consultation_commission_rate: consultationRate.trim() ? Number(consultationRate) : null,
+                treatment_commission_rate: treatmentRate.trim() ? Number(treatmentRate) : null,
+                recommendation_commission_rate: recommendationRate.trim() ? Number(recommendationRate) : null,
+                treatment_commissions: treatmentOverrides
+                    .filter((o) => o.treatment_id && o.commission_rate.trim() !== '')
+                    .map((o) => ({
+                        treatment_id: o.treatment_id,
+                        commission_rate: Number(o.commission_rate),
+                        recommendation_rate: o.recommendation_rate.trim() ? Number(o.recommendation_rate) : null,
+                    })),
             },
             {
                 onSuccess: () => toast.success('Data karyawan berhasil diperbarui.'),
@@ -113,7 +154,7 @@ export default function EmployeeEdit({
 
             <form
                 onSubmit={handleSubmit}
-                className="max-w-3xl space-y-5 rounded-xl border border-slate-200 bg-white p-5"
+                className="w-full max-w-full space-y-5 rounded-xl border border-slate-200 bg-white p-5"
             >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div className="sm:col-span-2">
@@ -208,6 +249,18 @@ export default function EmployeeEdit({
                         )}
                     </div>
                 )}
+
+                <EmployeeCommissionFields
+                    consultationRate={consultationRate}
+                    onChangeConsultationRate={setConsultationRate}
+                    treatmentRate={treatmentRate}
+                    onChangeTreatmentRate={setTreatmentRate}
+                    recommendationRate={recommendationRate}
+                    onChangeRecommendationRate={setRecommendationRate}
+                    overrides={treatmentOverrides}
+                    onChangeOverrides={setTreatmentOverrides}
+                    treatments={treatments}
+                />
 
                 <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
                     <Link href={`/hr/employees/${employee.id}`}>

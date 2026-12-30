@@ -27,7 +27,13 @@ export default function PharmacyDetailReport({
 }: {
     rows: Row[];
     branches: Array<{ id: string; name: string }>;
-    filters: { branch_id?: string | null; start_date?: string | null; end_date?: string | null };
+    filters: {
+        branch_id?: string | null;
+        start_date?: string | null;
+        end_date?: string | null;
+        search?: string | null;
+        category?: string | null;
+    };
 }) {
     const totalAmount = rows.reduce((s, r) => s + r.subtotal, 0);
 
@@ -77,6 +83,16 @@ export default function PharmacyDetailReport({
                 initialOptionId={filters.branch_id}
                 initialStartDate={filters.start_date}
                 initialEndDate={filters.end_date}
+                initialSearch={filters.search}
+                initialCategory={filters.category}
+                searchPlaceholder="Cari No. Bill / Pelanggan / Produk..."
+                categoryFilter={{
+                    label: 'Jenis Penjualan',
+                    options: [
+                        { value: 'direct', label: 'Penjualan Langsung' },
+                        { value: 'prescription', label: 'Resep Dokter' },
+                    ],
+                }}
                 onExportPdf={() =>
                     downloadTablePdf({
                         filename: 'laporan-penjualan-apotek-detail.pdf',
